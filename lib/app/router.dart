@@ -32,6 +32,20 @@ class AppRoutes {
   static const bt = '/s-bt';
 }
 
+/// 原型 go(id) 只是切换 .screen.active 的 display，换屏是瞬时的、无任何转场动画。
+/// 这里用零时长 PageRouteBuilder 1:1 复刻该行为：底部 Tab、顶栏返回、首页六宫格
+/// 等所有导航共用同一条路由，避免 MaterialPageRoute 在 Android 上默认的
+/// 「新页从右往左滑入」让平级 Tab 切换 / 返回看起来像进入下一级页面。
+class InstantPageRoute<T> extends PageRouteBuilder<T> {
+  InstantPageRoute({required Widget page, super.settings})
+      : super(
+          pageBuilder: (_, _, _) => page,
+          transitionsBuilder: (_, _, _, child) => child,
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+        );
+}
+
 class AppRouter {
   static Route<dynamic>? onGenerateRoute(RouteSettings settings) {
     final Widget page = switch (settings.name) {
@@ -50,6 +64,6 @@ class AppRouter {
       AppRoutes.bt => const BtPage(),
       _ => const HomePage(),
     };
-    return MaterialPageRoute(builder: (_) => page, settings: settings);
+    return InstantPageRoute(page: page, settings: settings);
   }
 }
