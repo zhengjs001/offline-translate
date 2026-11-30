@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "note": "一期样例包清单（桩）。体积按 06 规格实测字节数；文件名与体积不硬编码在代码里，由 manifest 驱动（决策 #6）。",
+  "packages": [
+    {"id": "asr.qwen3-asr-0.6b", "kind": "asr", "variant": "int8", "version": "1.0.0", "versionCode": 100, "totalBytes": 804728593, "state": "idle"},
+    {"id": "tts.kokoro-82m", "kind": "tts", "variant": "fp32", "version": "1.0.0", "versionCode": 100, "totalBytes": 353719767, "state": "idle"},
+    {"id": "mt.qwen3-0.6b", "kind": "mt", "variant": "int8", "version": "1.0.0", "versionCode": 100, "totalBytes": 1234673399, "state": "idle"},
+    {"id": "mt.qwen3-0.6b", "kind": "mt", "variant": "int8g", "version": "1.0.0", "versionCode": 100, "totalBytes": 767926131, "state": "idle"}
+  ]
+}

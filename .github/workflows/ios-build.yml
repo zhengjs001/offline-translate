@@ -1,0 +1,92 @@
+name: Build iOS IPA
+
+# 触发方式：
+#   1) 手动：Actions 页 → Build iOS IPA → Run workflow，可选分发方式 ad-hoc / appstore
+#   2) 推 tag：git tag ios-v1.0.0 && git push origin ios-v1.0.0
+# 签名材料全部从 GitHub Secrets 读取，不在仓库里存放证书/描述文件。
+on:
+  workflow_dispatch:
+    inputs:
+      export_method:
+        description: '分发方式：adhoc=真机安装 / appstore=TestFlight 或上架'
+        required: true
+        default: 'adhoc'
+        type: choice
+        options:
+          - adhoc
+          - appstore
+  push:
+    tags:
+      - 'ios-*'
+
+env:
+  EXPORT_METHOD: ${{ github.event.inputs.export_method || 'adhoc' }}
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Setup Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+
+      - name: Install CocoaPods
+        run: gem install cocoapods --no-document
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Import signing materials (cert + profile)
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_PROFILE_BASE64: ${{ secrets.APPLE_PROFILE_BASE64 }}
+          APPLE_PROFILE_NAME: ${{ secrets.APPLE_PROFILE_NAME }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: ${{ env.EXPORT_METHOD }}
+        run: chmod +x ios/ci_sign.sh && bash ios/ci_sign.sh
+
+      - name: CocoaPods install
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Build IPA
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist \
+            --build-number=${{ github.run_number }}
+
+      - name: Rename IPA with version
+        run: |
+          IPA=$(find build/ios/ipa -name '*.ipa' | head -1)
+          NAME=$(basename "$IPA" .ipa)
+          mv "$IPA" "build/ios/ipa/${NAME}-${{ github.run_number }}-${EXPORT_METHOD}.ipa"
+          echo "IPA_PATH=build/ios/ipa/${NAME}-${{ github.run_number }}-${EXPORT_METHOD}.ipa" >> "$GITHUB_ENV"
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-translate-ipa-${{ github.run_number }}-${EXPORT_METHOD}
+          path: build/ios/ipa/*.ipa
+          retention-days: 90
+
+      - name: Publish GitHub Release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/ios/ipa/*.ipa
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

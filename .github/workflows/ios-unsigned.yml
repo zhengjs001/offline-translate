@@ -1,0 +1,58 @@
+name: Build iOS IPA (Unsigned)
+
+# 产出「未签名 IPA」，下载后用爱思助手签名安装。
+# 无需任何 Apple 证书 / GitHub Secrets——全流程零配置。
+# 触发：Actions 页 → Build iOS IPA (Unsigned) → Run workflow
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Install CocoaPods
+        run: gem install cocoapods --no-document
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: CocoaPods install
+        working-directory: ios
+        run: pod install --repo-update
+
+      # --no-codesign 产出 build/ios/iphoneos/Runner.app（未签名），
+      # 再手工压成标准 IPA（Payload/Runner.app），交给爱思签名。
+      - name: Build iOS app (no codesign)
+        run: flutter build ios --release --no-codesign
+
+      - name: Pack unsigned IPA
+        run: |
+          set -euo pipefail
+          APP="build/ios/iphoneos/Runner.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::Runner.app not found at $APP"
+            exit 1
+          fi
+          STAGE="$RUNNER_TEMP/ipa-stage"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE/Payload"
+          cp -R "$APP" "$STAGE/Payload/Runner.app"
+          (cd "$STAGE" && zip -qry "$GITHUB_WORKSPACE/build/ios/offline-translate-unsigned.ipa" Payload)
+          ls -lh build/ios/offline-translate-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: offline-translate-unsigned
+          path: build/ios/offline-translate-unsigned.ipa
+          retention-days: 90

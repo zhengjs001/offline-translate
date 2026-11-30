@@ -1,0 +1,133 @@
+import 'package:flutter/material.dart';
+
+/// 1:1 对齐 高保真原型.html 的 CSS 变量（:root 深色 / html[data-theme="light"] 浅色）。
+/// 所有色值、圆角、间距均取自原型内联 CSS，勿随意改动。
+class Tokens {
+  Tokens._();
+
+  // ---- 浅色（html[data-theme="light"]）----
+  static const lightAccent = Color(0xFF2AA88F);
+  static const lightAccentDeep = Color(0xFF1F8A73);
+  static const lightAccentSoft = Color(0x1A2AA88F); // rgba(42,168,143,.10)
+  static const lightAccentLine = Color(0x4D2AA88F); // rgba(42,168,143,.30)
+  static const lightBg = Color(0xFFF5F6F8);
+  static const lightPanel = Color(0xFFFFFFFF);
+  static const lightPanel2 = Color(0xFFEEF0F3);
+  static const lightCard = Color(0xFFFFFFFF);
+  static const lightCard2 = Color(0xFFF3F4F7);
+  static const lightLine = Color(0xFFE4E7EC);
+  static const lightLine2 = Color(0x1F000000); // rgba(0,0,0,.12) --line-2
+  static const lightT1 = Color(0xFF1A1D21);
+  static const lightT2 = Color(0xFF5B616B);
+  static const lightT3 = Color(0xFF8A9099);
+
+  // ---- 深色（:root）----
+  static const darkAccent = Color(0xFF1F9D82);
+  static const darkAccentDeep = Color(0xFF178068);
+  static const darkAccentSoft = Color(0x241F9D82); // rgba(31,157,130,.14)
+  static const darkAccentLine = Color(0x5C1F9D82); // rgba(31,157,130,.36)
+  static const darkBg = Color(0xFF0B0C0E);
+  static const darkPanel = Color(0xFF0E1013);
+  static const darkPanel2 = Color(0xFF141519);
+  static const darkCard = Color(0xFF131519);
+  static const darkCard2 = Color(0xFF181B20);
+  static const darkLine = Color(0xFF21242A);
+  static const darkLine2 = Color(0x24FFFFFF); // rgba(255,255,255,.14) --line-2
+  static const darkT1 = Color(0xFFF3F4F6);
+  static const darkT2 = Color(0xFF8B9099);
+  static const darkT3 = Color(0xFF5F656D);
+
+  // ---- 固定色：原型写死 rgba，不随主题变化 ----
+  static const white05 = Color(0x0DFFFFFF); // rgba(255,255,255,.05) 顶栏返回按钮底
+  static const white06 = Color(0x0FFFFFFF); // rgba(255,255,255,.06) 圆形播放按钮 / ghost 按钮底
+
+  // ---- 功能色（两套共用）----
+  static const ok = Color(0xFF34D399);
+  static const warn = Color(0xFFF5B453);
+  static const danger = Color(0xFFFF5A5A);
+  static const battery = Color(0xFF5EC99A);
+
+  // ---- 圆角（--r:18px / --r-sm:12px）----
+  static const r = 18.0;
+  static const rSm = 12.0;
+  static const rCard = 18.0; // .card
+  static const rHero = 24.0; // .hero
+  static const rDock = 22.0; // .dock-cell
+  static const rNoise = 20.0; // .noise-card
+  static const rDlg = 22.0; // .dlg / .sheet
+
+  // ---- 间距（原型 .body / .topnav / .tabbar）----
+  static const bodyPadH = 18.0;
+  static const bodyPadBottom = 28.0;
+  static const bodyHasTabBottom = 96.0;
+  static const bodyHasSafeTop = 56.0;
+  static const topnavPadTop = 52.0;
+  static const topnavPadH = 16.0;
+  static const topnavPadBottom = 10.0;
+  static const tabbarHeight = 76.0;
+  static const secMarginTop = 22.0;
+  static const secMarginBottom = 12.0;
+
+  /// 从 BuildContext 读取当前主题下的原型色板。
+  static Palette of(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    return dark ? Palette.dark : Palette.light;
+  }
+}
+
+class Palette {
+  final Color accent, accentDeep, accentSoft, accentLine;
+  final Color bg, panel, panel2, card, card2, line, line2;
+  final Color t1, t2, t3;
+
+  const Palette({
+    required this.accent,
+    required this.accentDeep,
+    required this.accentSoft,
+    required this.accentLine,
+    required this.bg,
+    required this.panel,
+    required this.panel2,
+    required this.card,
+    required this.card2,
+    required this.line,
+    required this.line2,
+    required this.t1,
+    required this.t2,
+    required this.t3,
+  });
+
+  static const light = Palette(
+    accent: Tokens.lightAccent,
+    accentDeep: Tokens.lightAccentDeep,
+    accentSoft: Tokens.lightAccentSoft,
+    accentLine: Tokens.lightAccentLine,
+    bg: Tokens.lightBg,
+    panel: Tokens.lightPanel,
+    panel2: Tokens.lightPanel2,
+    card: Tokens.lightCard,
+    card2: Tokens.lightCard2,
+    line: Tokens.lightLine,
+    line2: Tokens.lightLine2,
+    t1: Tokens.lightT1,
+    t2: Tokens.lightT2,
+    t3: Tokens.lightT3,
+  );
+
+  static const dark = Palette(
+    accent: Tokens.darkAccent,
+    accentDeep: Tokens.darkAccentDeep,
+    accentSoft: Tokens.darkAccentSoft,
+    accentLine: Tokens.darkAccentLine,
+    bg: Tokens.darkBg,
+    panel: Tokens.darkPanel,
+    panel2: Tokens.darkPanel2,
+    card: Tokens.darkCard,
+    card2: Tokens.darkCard2,
+    line: Tokens.darkLine,
+    line2: Tokens.darkLine2,
+    t1: Tokens.darkT1,
+    t2: Tokens.darkT2,
+    t3: Tokens.darkT3,
+  );
+}

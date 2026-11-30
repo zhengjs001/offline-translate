@@ -1,0 +1,413 @@
+import 'package:flutter/material.dart';
+
+import '../../app/router.dart';
+import '../../app/tokens.dart';
+import '../../core/languages.dart';
+import 'proto_icon.dart';
+
+/// W4 共享弹窗，1:1 对齐 高保真原型.html 的 .dlg-mask / .sheet-mask 体系。
+/// 文案与原型 I18N.zh 逐字一致。
+
+/// 原型 .dlg-mask / .dlg：图标 + 标题 + 说明 + 按钮。
+/// icon / subtitle / cancelText 均可省略（清缓存只有标题+双按钮，全部完成只有单按钮）。
+class ProtoDialog extends StatelessWidget {
+  final String? icon;
+  final String title;
+  final String? subtitle;
+  final String? cancelText;
+  final String okText;
+  final VoidCallback? onCancel;
+  final VoidCallback onOk;
+  /// 遮罩点击：默认走 onCancel；保存确认传出 pop(null) 表示放弃离开。
+  final VoidCallback? onMaskTap;
+
+  const ProtoDialog({
+    super.key,
+    this.icon = 'doc',
+    required this.title,
+    this.subtitle,
+    this.cancelText = '取消',
+    required this.okText,
+    this.onCancel,
+    required this.onOk,
+    this.onMaskTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Tokens.of(context);
+    return GestureDetector(
+      onTap: onMaskTap ?? onCancel ?? () => Navigator.of(context).pop(),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        color: const Color(0x9E000000), // rgba(0,0,0,.62)
+        alignment: Alignment.center,
+        padding: const EdgeInsets.all(30),
+        child: GestureDetector(
+          onTap: () {},
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+            decoration: BoxDecoration(
+              color: p.panel2,
+              border: Border.all(color: p.line),
+              borderRadius: BorderRadius.circular(22),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (icon != null) ...[
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: BoxDecoration(color: p.accentSoft, borderRadius: BorderRadius.circular(14)),
+                    child: ProtoIconWidget(icon!, size: 22, color: p.accent),
+                  ),
+                  const SizedBox(height: 14),
+                ],
+                Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
+                if (subtitle != null) ...[
+                  const SizedBox(height: 6),
+                  Text(subtitle!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.6, color: p.t2)),
+                ],
+                SizedBox(height: subtitle == null ? 6 : 18),
+                Row(
+                  children: [
+                    if (cancelText != null) ...[
+                      Expanded(child: _DlgBtn(label: cancelText!, primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
+                      const SizedBox(width: 10),
+                    ],
+                    Expanded(child: _DlgBtn(label: okText, primary: true, p: p, onTap: onOk)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DlgBtn extends StatelessWidget {
+  final String label;
+  final bool primary;
+  final Palette p;
+  final VoidCallback onTap;
+  const _DlgBtn({required this.label, required this.primary, required this.p, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 18),
+        decoration: BoxDecoration(
+          color: primary ? p.accent : p.t3.withValues(alpha: 0.06),
+          border: primary ? null : Border.all(color: p.line),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Center(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: primary ? Colors.white : p.t1))),
+      ),
+    );
+  }
+}
+
+/// 原型 .sheet-mask / .sheet：底部选择窗，点选项即选中，含取消。
+class ProtoSheet extends StatelessWidget {
+  final String title;
+  final List<(String label, bool selected)> options;
+  final ValueChanged<int> onSelected;
+  final String cancelText;
+
+  const ProtoSheet({
+    super.key,
+    required this.title,
+    required this.options,
+    required this.onSelected,
+    this.cancelText = '取消',
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Tokens.of(context);
+    return GestureDetector(
+      onTap: () => Navigator.of(context).pop(),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        color: const Color(0x80000000), // rgba(0,0,0,.5)
+        alignment: Alignment.bottomCenter,
+        child: GestureDetector(
+          onTap: () {},
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.only(left: 16, right: 16, top: 18, bottom: 22),
+            decoration: BoxDecoration(color: p.panel, borderRadius: const BorderRadius.vertical(top: Radius.circular(22))),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
+                const SizedBox(height: 6),
+                for (var i = 0; i < options.length; i++)
+                  GestureDetector(
+                    onTap: () => onSelected(i),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15),
+                      // 原型 .sheet-list button:last-child{border-bottom:0}
+                      decoration: BoxDecoration(
+                        border: i == options.length - 1 ? null : Border(bottom: BorderSide(color: p.line)),
+                      ),
+                      child: Row(
+                        children: [
+                          Text(
+                            options[i].$1,
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: options[i].$2 ? FontWeight.w600 : FontWeight.w400,
+                              color: options[i].$2 ? p.accent : p.t1,
+                            ),
+                          ),
+                          const Spacer(),
+                          if (options[i].$2) ProtoIconWidget('check', size: 18, color: p.accent),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: 14),
+                GestureDetector(
+                  onTap: () => Navigator.of(context).pop(),
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(14)),
+                    child: Center(child: Text(cancelText, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.t1))),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 原型 #langMask：语种选择弹层（搜索 + 动态计数 + 点选即生效）。
+class LangPicker extends StatefulWidget {
+  final String title;
+  final String currentCode;
+  final ValueChanged<Language> onSelected;
+
+  const LangPicker({
+    super.key,
+    required this.title,
+    required this.currentCode,
+    required this.onSelected,
+  });
+
+  @override
+  State<LangPicker> createState() => _LangPickerState();
+}
+
+class _LangPickerState extends State<LangPicker> {
+  final _controller = TextEditingController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Tokens.of(context);
+    final all = Languages.available();
+    final filter = _controller.text.trim().toLowerCase();
+    final matched = filter.isEmpty
+        ? all
+        : all.where((l) => l.zh.toLowerCase().contains(filter) || l.en.toLowerCase().contains(filter) || l.code.contains(filter)).toList();
+    final countText = filter.isEmpty ? '共 ${all.length} 种' : '匹配 ${matched.length} / ${all.length} 种';
+
+    return GestureDetector(
+      onTap: () => Navigator.of(context).pop(),
+      behavior: HitTestBehavior.opaque,
+      child: Container(
+        color: const Color(0x9E000000),
+        padding: const EdgeInsets.symmetric(horizontal: 18),
+        alignment: Alignment.center,
+        child: GestureDetector(
+          onTap: () {},
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+            decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.baseline,
+                  textBaseline: TextBaseline.alphabetic,
+                  children: [
+                    Text(widget.title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
+                    const SizedBox(width: 10),
+                    Text(countText, style: TextStyle(fontSize: 12, color: p.t3)),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: BoxDecoration(color: p.t3.withValues(alpha: 0.06), border: Border.all(color: p.line), borderRadius: BorderRadius.circular(12)),
+                  child: Row(
+                    children: [
+                      ProtoIconWidget('search', size: 16, color: p.t3),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _controller,
+                          onChanged: (_) => setState(() {}),
+                          style: TextStyle(fontSize: 13.5, color: p.t1),
+                          decoration: InputDecoration(
+                            hintText: '搜索语言',
+                            hintStyle: TextStyle(fontSize: 13.5, color: p.t3),
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 300),
+                  child: matched.isEmpty
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 26),
+                          child: Text('未找到匹配的语言', style: TextStyle(fontSize: 13, color: p.t3)),
+                        )
+                      : ListView.separated(
+                          shrinkWrap: true,
+                          itemCount: matched.length,
+                          separatorBuilder: (_, _) => const SizedBox(height: 2),
+                          itemBuilder: (_, i) {
+                            final l = matched[i];
+                            final on = l.code == widget.currentCode;
+                            return GestureDetector(
+                              onTap: () => widget.onSelected(l),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+                                decoration: BoxDecoration(borderRadius: BorderRadius.circular(10)),
+                                child: Row(
+                                  children: [
+                                    Text(l.zh, style: TextStyle(fontSize: 14, fontWeight: on ? FontWeight.w600 : FontWeight.w400, color: on ? p.accent : p.t1)),
+                                    const Spacer(),
+                                    if (on) ProtoIconWidget('check', size: 13, color: p.accent),
+                                  ],
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 显示拦截弹窗，返回 'connect' / 'download' / null（取消）。
+Future<String?> showGateDialog(
+  BuildContext context, {
+  required String icon,
+  required String title,
+  required String subtitle,
+  required String okText,
+}) async {
+  return showDialog<String>(
+    context: context,
+    // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
+    barrierColor: Colors.transparent,
+    builder: (_) => Material(
+      // showDialog 的路由无 Material 祖先时，部分 Android 机型会给 Text 套上
+      // 平台默认 textAppearance（纯黄下划线/边框），显式 Material + transparent 消除。
+      color: Colors.transparent,
+      child: ProtoDialog(
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        okText: okText,
+        onCancel: () => Navigator.of(context).pop(),
+        onOk: () => Navigator.of(context).pop(okText == '去连接' ? 'connect' : 'download'),
+      ),
+    ),
+  );
+}
+
+/// 语种选择：返回选中语种。
+Future<Language?> showLangPicker(BuildContext context, {required String title, required String currentCode}) {
+  return showDialog<Language>(
+    context: context,
+    // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
+    barrierColor: Colors.transparent,
+    builder: (_) => Material(
+      color: Colors.transparent,
+      child: LangPicker(
+        title: title,
+        currentCode: currentCode,
+        onSelected: (l) => Navigator.of(context).pop(l),
+      ),
+    ),
+  );
+}
+
+/// 未保存确认：true=保存并返回，false=不保存，null=放弃离开。
+Future<bool?> showSaveConfirm(BuildContext context) {
+  return showDialog<bool>(
+    context: context,
+    // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
+    barrierColor: Colors.transparent,
+    builder: (_) => Material(
+      color: Colors.transparent,
+      child: ProtoDialog(
+        icon: 'doc',
+        title: '保存本次翻译？',
+        subtitle: '当前有未保存的翻译内容，返回前是否保存到历史记录？',
+        cancelText: '不保存',
+        okText: '保存并返回',
+        // 原型 L1503：点遮罩 = 放弃离开（null），与「不保存」false 区分。
+        onMaskTap: () => Navigator.of(context).pop(null),
+        onCancel: () => Navigator.of(context).pop(false),
+        onOk: () => Navigator.of(context).pop(true),
+      ),
+    ),
+  );
+}
+
+/// 全部下载完成提示层：原型 L1055-1064 只有一个「知道了」，L1827 确认后回首页。
+Future<void> showAllDoneDialog(BuildContext context) {
+  final navigator = Navigator.of(context);
+  return showDialog<void>(
+    context: context,
+    // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
+    barrierColor: Colors.transparent,
+    builder: (_) => Material(
+      color: Colors.transparent,
+      child: ProtoDialog(
+        icon: 'check',
+        title: '全部下载完成',
+        subtitle: '所有离线资源已下载完成，可以离线使用。',
+        cancelText: null,
+        okText: '知道了',
+        onOk: () {
+          navigator.pop();
+          navigator.pushReplacementNamed(AppRoutes.home);
+        },
+      ),
+    ),
+  );
+}
