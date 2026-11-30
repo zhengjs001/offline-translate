@@ -6,7 +6,7 @@ class AppStrings {
   static const supportedLocales = [Locale('zh'), Locale('en')];
 
   static const _zh = <String, String>{
-    'appName': '离线翻译',
+    'appName': '译了么',
     'tabHome': '首页',
     'tabNoise': '白噪音',
     'tabMe': '我的',
@@ -32,7 +32,7 @@ class AppStrings {
   };
 
   static const _en = <String, String>{
-    'appName': 'Offline Translate',
+    'appName': 'Yileme',
     'tabHome': 'Home',
     'tabNoise': 'Noise',
     'tabMe': 'Me',

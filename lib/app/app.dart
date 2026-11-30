@@ -38,7 +38,7 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp> {
       child: AnimatedBuilder(
         animation: _appState,
         builder: (context, child) => MaterialApp(
-          title: '离线翻译',
+          title: '译了么',
           debugShowCheckedModeBanner: false,
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,

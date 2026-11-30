@@ -262,7 +262,7 @@ void main() {
   });
 
   test('i18n 中英字典可用', () {
-    expect(AppStrings(const Locale('zh')).t('appName'), '离线翻译');
+    expect(AppStrings(const Locale('zh')).t('appName'), '译了么');
     expect(AppStrings(const Locale('en')).t('appName'), 'Offline Translate');
   });
 
