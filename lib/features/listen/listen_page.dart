@@ -7,6 +7,7 @@ import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -45,7 +46,7 @@ class _ListenPageState extends State<ListenPage> {
     final pair = state.langPair(AppRoutes.listen);
     final picked = await showLangPicker(
       context,
-      title: isSrc ? '选择源语言' : '选择目标语言',
+      title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: isSrc ? pair.$1 : pair.$2,
     );
     if (picked != null && mounted) {
@@ -55,7 +56,10 @@ class _ListenPageState extends State<ListenPage> {
 
   String _langName(String code) {
     final l = Languages.fallback.where((e) => e.code == code).toList();
-    return l.isEmpty ? '未知语种' : (l.first.code == 'en' ? l.first.en : l.first.zh);
+    if (l.isEmpty) return context.t('picker.unknown');
+    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
+    if (l.first.code == 'en') return l.first.en;
+    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
   }
 
   void _startTimer() {
@@ -87,7 +91,7 @@ class _ListenPageState extends State<ListenPage> {
         child: Column(
           children: [
             ProtoTopNav(
-              title: '同声听译',
+              title: context.t('listen.title'),
               routeName: AppRoutes.home,
               showConnBadge: true,
               connected: AppScope.of(context).deviceConnected,
@@ -112,14 +116,14 @@ class _ListenPageState extends State<ListenPage> {
                     ),
                     Expanded(
                       child: _bubbles.isEmpty
-                          ? Center(child: Text('点击下方麦克风，开始录音翻译', style: TextStyle(fontSize: 13, color: p.t3)))
+                          ? Center(child: Text(context.t('listen.empty'), style: TextStyle(fontSize: 13, color: p.t3)))
                           : ListView.separated(
                               itemCount: _bubbles.length,
                               separatorBuilder: (_, _) => const SizedBox(height: 14),
                               itemBuilder: (_, i) => ChatBubble(
                                 src: _bubbles[i].src,
                                 mt: _bubbles[i].mt,
-                                onSpeak: () => showProtoToast(context, '播报：${_bubbles[i].mt}'),
+                                onSpeak: () => showProtoToast(context, context.t('toast.speak', {'x': _bubbles[i].mt})),
                               ),
                             ),
                     ),
@@ -182,14 +186,14 @@ class _ListenPageState extends State<ListenPage> {
                 _recState = 'stopped';
                 _timer?.cancel();
               }),
-              child: const Text('结束录制', style: TextStyle(fontSize: 14, color: Tokens.danger)),
+              child: Text(context.t('listen.stopRec'), style: const TextStyle(fontSize: 14, color: Tokens.danger)),
             )
           else if (_recState == 'idle')
             Column(
               children: [
                 micButton(),
                 const SizedBox(height: 10),
-                Text('开始录音', style: TextStyle(fontSize: 11, color: p.t3)),
+                Text(context.t('listen.start'), style: TextStyle(fontSize: 11, color: p.t3)),
               ],
             )
           else
@@ -198,7 +202,7 @@ class _ListenPageState extends State<ListenPage> {
               children: [
                 GestureDetector(
                   onTap: () => setState(() { _recState = 'idle'; _bubbles.clear(); }),
-                  child: const Text('重新录音', style: TextStyle(fontSize: 14, color: Colors.grey)),
+                  child: Text(context.t('listen.resume'), style: const TextStyle(fontSize: 14, color: Colors.grey)),
                 ),
                 const SizedBox(width: 20),
                 micButton(),
@@ -208,7 +212,7 @@ class _ListenPageState extends State<ListenPage> {
                     _bubbles.add((src: '你好，很高兴认识你', mt: 'Hello, nice to meet you.'));
                     _recState = 'idle';
                   }),
-                  child: Text('完成', style: TextStyle(fontSize: 14, color: p.accent)),
+                  child: Text(context.t('listen.done'), style: TextStyle(fontSize: 14, color: p.accent)),
                 ),
               ],
             ),

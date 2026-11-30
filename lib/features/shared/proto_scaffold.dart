@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
+import '../../core/l10n/app_strings.dart';
 import 'proto_icon.dart';
 
 /// 原型 .topnav：返回 + 标题 + 可选右侧连接徽标；padding 52px/16px/10px，背景 panel。
@@ -62,7 +63,7 @@ class ProtoTopNav extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 6),
-            Text(connected ? '已连接' : '未连接', style: TextStyle(fontSize: 11, color: connected ? p.t2 : p.t3)),
+            Text(connected ? context.t('conn.on') : context.t('conn.off'), style: TextStyle(fontSize: 11, color: connected ? p.t2 : p.t3)),
           ],
         ],
       ),
@@ -75,10 +76,11 @@ class ProtoTabBar extends StatelessWidget {
   final int currentIndex; // 0 home / 1 noise / 2 me
   const ProtoTabBar({super.key, required this.currentIndex});
 
+  // label 存 i18n key，渲染时由 context.t() 取当前界面语言。
   static const _tabs = [
-    ('home', '首页', AppRoutes.home),
-    ('noise', '白噪音', AppRoutes.noise),
-    ('me', '我的', AppRoutes.me),
+    ('home', 'dock.home', AppRoutes.home),
+    ('noise', 'dock.noise', AppRoutes.noise),
+    ('me', 'dock.me', AppRoutes.me),
   ];
 
   @override
@@ -137,7 +139,7 @@ class _TabItem extends StatelessWidget {
           const SizedBox(height: 13),
           ProtoIconWidget(icon, size: 22, color: selected ? p.accent : p.t3),
           const SizedBox(height: 4),
-          Text(label, style: TextStyle(fontSize: 10.5, color: selected ? p.accent : p.t3)),
+          Text(context.t(label), style: TextStyle(fontSize: 10.5, color: selected ? p.accent : p.t3)),
         ],
       ),
     );

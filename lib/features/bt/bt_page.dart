@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/router.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_widgets.dart';
 
@@ -63,7 +64,7 @@ class _BtPageState extends State<BtPage> {
                   alignment: Alignment.centerLeft,
                   child: Padding(
                     padding: const EdgeInsets.only(top: 6, bottom: 18),
-                    child: Text('蓝牙', style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700, color: ink)),
+                    child: Text(context.t('bt.bluetooth'), style: TextStyle(fontSize: 30, fontWeight: FontWeight.w700, color: ink)),
                   ),
                 ),
               ),
@@ -75,14 +76,14 @@ class _BtPageState extends State<BtPage> {
                     children: [
                       _Row(
                         icon: null,
-                        title: '蓝牙',
+                        title: context.t('bt.bluetooth'),
                         trailing: GestureDetector(
                           onTap: () {
                             setState(() => _btOn = !_btOn);
                             if (!_btOn) {
                               // 原型 L1403：关闭即断开设备并提示。
                               AppScope.of(context).disconnectDevice();
-                              showProtoToast(context, '蓝牙已关闭，设备未连接');
+                              showProtoToast(context, context.t('toast.btOff'));
                             }
                           },
                           // 原型 L534-537：52x30 / 蓝 #2E7CF6 / 灰 #D3D7DC / knob 24。
@@ -111,14 +112,14 @@ class _BtPageState extends State<BtPage> {
                           ),
                         ),
                       ),
-                      _Row(title: '设备名称', subtitle: '米米的 REDMI K80', chevron: true, ink: ink, sub: sub, divider: divider),
+                      _Row(title: context.t('bt.name'), subtitle: context.t('bt.myDevice'), chevron: true, ink: ink, sub: sub, divider: divider),
                     ],
                   ),
                 ),
               ),
               Padding(
                 padding: const EdgeInsets.only(top: 18, bottom: 10, left: 20),
-                child: Align(alignment: Alignment.centerLeft, child: Text('已保存的设备', style: TextStyle(fontSize: 13, color: sub))),
+                child: Align(alignment: Alignment.centerLeft, child: Text(context.t('bt.savedGroup'), style: TextStyle(fontSize: 13, color: sub))),
               ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -134,18 +135,18 @@ class _BtPageState extends State<BtPage> {
                             icon: d.$1,
                             iconColor: d.$3 ? link : const Color(0xFF5A6168),
                             title: d.$2,
-                            subtitle: '已保存',
+                            subtitle: context.t('bt.saved'),
                             chevron: true,
                             ink: ink,
                             sub: sub,
                             divider: divider,
                             onTap: () {
                               if (!_btOn) {
-                                showProtoToast(context, '请先开启蓝牙');
+                                showProtoToast(context, context.t('toast.btOnFirst'));
                                 return;
                               }
                               AppScope.of(context).connectDevice();
-                              showProtoToast(context, '已连接 ${d.$2}');
+                              showProtoToast(context, context.t('toast.connected', {'x': d.$2}));
                               // 原型 L1411-1413：连接成功提示后 600ms 回首页。
                               final navigator = Navigator.of(context);
                               Future.delayed(const Duration(milliseconds: 600), () {

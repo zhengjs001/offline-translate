@@ -4,6 +4,7 @@ import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
@@ -19,6 +20,25 @@ class HistoryPage extends StatelessWidget {
         _ => 'mic',
       };
 
+  /// 历史条目是保存时的快照数据；切到英文界面时在展示层做姓名替换。
+  /// 中文界面直接返回原文，保证既有文案与 golden 不变。
+  static String localizeHistory(String raw, BuildContext context) {
+    if (!AppStrings.of(context).isEn) return raw;
+    var s = raw;
+    for (final e in const {
+      '文字翻译': 'hist.text',
+      '拍照翻译': 'hist.camera',
+      '面对面': 'hist.face',
+      '同声听译': 'hist.listen',
+    }.entries) {
+      s = s.replaceAll(e.key, context.t(e.value));
+    }
+    s = s.replaceAll('中文', context.t('lang.zh'));
+    s = s.replaceAllMapped(RegExp(r'(\d+) 句'),
+        (m) => context.t('hist.sentenceShort', {'n': m.group(1)!}));
+    return s;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
@@ -27,7 +47,7 @@ class HistoryPage extends StatelessWidget {
       animation: state,
       builder: (context, _) {
         final saved = state.history
-            .map((e) => (_iconFor(e.type), e.summary, e.meta))
+            .map((e) => (_iconFor(e.type), localizeHistory(e.summary, context), localizeHistory(e.meta, context)))
             .toList();
         final rows = saved;
         return Scaffold(
@@ -35,10 +55,10 @@ class HistoryPage extends StatelessWidget {
           body: SafeArea(top: false,
             child: Column(
               children: [
-                ProtoTopNav(title: '历史记录', routeName: AppRoutes.home),
+                ProtoTopNav(title: context.t('hist.title'), routeName: AppRoutes.home),
                 Expanded(
                   child: rows.isEmpty
-                      ? Center(child: Text('暂无翻译记录，完成翻译后会保存在这里', style: TextStyle(fontSize: 13, color: p.t3)))
+                      ? Center(child: Text(context.t('hist.empty'), style: TextStyle(fontSize: 13, color: p.t3)))
                       : ListView.separated(
                           padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
                           itemCount: rows.length,

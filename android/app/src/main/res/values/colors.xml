@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- accentSoft #2AA88F 10% 叠白，与关于页 logo 底板一致 -->
+    <color name="ic_launcher_background">#EAF6F4</color>
+</resources>

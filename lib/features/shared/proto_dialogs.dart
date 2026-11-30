@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/languages.dart';
+import '../../core/l10n/app_strings.dart';
 import 'proto_icon.dart';
 
 /// W4 共享弹窗，1:1 对齐 高保真原型.html 的 .dlg-mask / .sheet-mask 体系。
@@ -15,6 +16,7 @@ class ProtoDialog extends StatelessWidget {
   final String title;
   final String? subtitle;
   final String? cancelText;
+  final bool showCancel;
   final String okText;
   final VoidCallback? onCancel;
   final VoidCallback onOk;
@@ -26,7 +28,8 @@ class ProtoDialog extends StatelessWidget {
     this.icon = 'doc',
     required this.title,
     this.subtitle,
-    this.cancelText = '取消',
+    this.cancelText,
+    this.showCancel = true,
     required this.okText,
     this.onCancel,
     required this.onOk,
@@ -73,8 +76,8 @@ class ProtoDialog extends StatelessWidget {
                 SizedBox(height: subtitle == null ? 6 : 18),
                 Row(
                   children: [
-                    if (cancelText != null) ...[
-                      Expanded(child: _DlgBtn(label: cancelText!, primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
+                    if (showCancel) ...[
+                      Expanded(child: _DlgBtn(label: cancelText ?? context.t('commonCancel'), primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
                       const SizedBox(width: 10),
                     ],
                     Expanded(child: _DlgBtn(label: okText, primary: true, p: p, onTap: onOk)),
@@ -118,14 +121,14 @@ class ProtoSheet extends StatelessWidget {
   final String title;
   final List<(String label, bool selected)> options;
   final ValueChanged<int> onSelected;
-  final String cancelText;
+  final String? cancelText;
 
   const ProtoSheet({
     super.key,
     required this.title,
     required this.options,
     required this.onSelected,
-    this.cancelText = '取消',
+    this.cancelText,
   });
 
   @override
@@ -180,7 +183,7 @@ class ProtoSheet extends StatelessWidget {
                     width: double.infinity,
                     padding: const EdgeInsets.all(14),
                     decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(14)),
-                    child: Center(child: Text(cancelText, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.t1))),
+                    child: Center(child: Text(cancelText ?? context.t('commonCancel'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.t1))),
                   ),
                 ),
               ],
@@ -226,7 +229,9 @@ class _LangPickerState extends State<LangPicker> {
     final matched = filter.isEmpty
         ? all
         : all.where((l) => l.zh.toLowerCase().contains(filter) || l.en.toLowerCase().contains(filter) || l.code.contains(filter)).toList();
-    final countText = filter.isEmpty ? '共 ${all.length} 种' : '匹配 ${matched.length} / ${all.length} 种';
+    final countText = filter.isEmpty
+        ? context.t('picker.all', {'tot': '${all.length}'})
+        : context.t('picker.match', {'n': '${matched.length}', 'tot': '${all.length}'});
 
     return GestureDetector(
       onTap: () => Navigator.of(context).pop(),
@@ -268,7 +273,7 @@ class _LangPickerState extends State<LangPicker> {
                           onChanged: (_) => setState(() {}),
                           style: TextStyle(fontSize: 13.5, color: p.t1),
                           decoration: InputDecoration(
-                            hintText: '搜索语言',
+                            hintText: context.t('picker.ph'),
                             hintStyle: TextStyle(fontSize: 13.5, color: p.t3),
                             border: InputBorder.none,
                             isDense: true,
@@ -285,7 +290,7 @@ class _LangPickerState extends State<LangPicker> {
                   child: matched.isEmpty
                       ? Padding(
                           padding: const EdgeInsets.symmetric(vertical: 26),
-                          child: Text('未找到匹配的语言', style: TextStyle(fontSize: 13, color: p.t3)),
+                          child: Text(context.t('picker.empty'), style: TextStyle(fontSize: 13, color: p.t3)),
                         )
                       : ListView.separated(
                           shrinkWrap: true,
@@ -301,7 +306,7 @@ class _LangPickerState extends State<LangPicker> {
                                 decoration: BoxDecoration(borderRadius: BorderRadius.circular(10)),
                                 child: Row(
                                   children: [
-                                    Text(l.zh, style: TextStyle(fontSize: 14, fontWeight: on ? FontWeight.w600 : FontWeight.w400, color: on ? p.accent : p.t1)),
+                                    Text(AppStrings.of(context).isEn ? l.en : l.zh, style: TextStyle(fontSize: 14, fontWeight: on ? FontWeight.w600 : FontWeight.w400, color: on ? p.accent : p.t1)),
                                     const Spacer(),
                                     if (on) ProtoIconWidget('check', size: 13, color: p.accent),
                                   ],
@@ -327,6 +332,7 @@ Future<String?> showGateDialog(
   required String title,
   required String subtitle,
   required String okText,
+  required String result,
 }) async {
   return showDialog<String>(
     context: context,
@@ -342,7 +348,7 @@ Future<String?> showGateDialog(
         subtitle: subtitle,
         okText: okText,
         onCancel: () => Navigator.of(context).pop(),
-        onOk: () => Navigator.of(context).pop(okText == '去连接' ? 'connect' : 'download'),
+        onOk: () => Navigator.of(context).pop(result),
       ),
     ),
   );
@@ -371,14 +377,14 @@ Future<bool?> showSaveConfirm(BuildContext context) {
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
     barrierColor: Colors.transparent,
-    builder: (_) => Material(
+    builder: (ctx) => Material(
       color: Colors.transparent,
       child: ProtoDialog(
         icon: 'doc',
-        title: '保存本次翻译？',
-        subtitle: '当前有未保存的翻译内容，返回前是否保存到历史记录？',
-        cancelText: '不保存',
-        okText: '保存并返回',
+        title: ctx.t('sv.title'),
+        subtitle: ctx.t('sv.sub'),
+        cancelText: ctx.t('sv.discard'),
+        okText: ctx.t('sv.save'),
         // 原型 L1503：点遮罩 = 放弃离开（null），与「不保存」false 区分。
         onMaskTap: () => Navigator.of(context).pop(null),
         onCancel: () => Navigator.of(context).pop(false),
@@ -395,14 +401,14 @@ Future<void> showAllDoneDialog(BuildContext context) {
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
     barrierColor: Colors.transparent,
-    builder: (_) => Material(
+    builder: (ctx) => Material(
       color: Colors.transparent,
       child: ProtoDialog(
         icon: 'check',
-        title: '全部下载完成',
-        subtitle: '所有离线资源已下载完成，可以离线使用。',
-        cancelText: null,
-        okText: '知道了',
+        title: ctx.t('done.title'),
+        subtitle: ctx.t('done.sub'),
+        showCancel: false,
+        okText: ctx.t('done.ok'),
         onOk: () {
           navigator.pop();
           navigator.pushReplacementNamed(AppRoutes.home);

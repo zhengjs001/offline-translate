@@ -96,11 +96,11 @@ class MePage extends StatelessWidget {
       builder: (_) => Material(
         color: Colors.transparent,
         child: ProtoSheet(
-          title: '语言 · Language',
+          title: context.t('me.langSheet'),
           options: [
-            ('跟随系统', state.appLang == AppLang.follow),
-            ('简体中文', state.appLang == AppLang.zh),
-            ('English', state.appLang == AppLang.en),
+            (context.t('langApp.follow'), state.appLang == AppLang.follow),
+            (context.t('langApp.zh'), state.appLang == AppLang.zh),
+            (context.t('langApp.en'), state.appLang == AppLang.en),
           ],
           onSelected: (i) => Navigator.of(context).pop(i),
         ),
@@ -125,8 +125,8 @@ class MePage extends StatelessWidget {
         child: ProtoDialog(
           // 原型 L1046-1054：无图标、无副标题，只有标题 + 取消/清除。
           icon: null,
-          title: '清除缓存',
-          okText: '清除',
+          title: context.t('cache.title'),
+          okText: context.t('cache.confirm'),
           onCancel: () => Navigator.of(context).pop(false),
           onOk: () => Navigator.of(context).pop(true),
         ),
@@ -134,7 +134,7 @@ class MePage extends StatelessWidget {
     );
     if (ok == true && context.mounted) {
       state.clearCache();
-      showProtoToast(context, '缓存已清理');
+      showProtoToast(context, context.t('toast.cacheCleared'));
     }
   }
 }

@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/l10n/app_strings.dart';
+
 import '../../app/tokens.dart';
 import 'noise_audio.dart';
 import '../shared/proto_icon.dart';
@@ -24,23 +26,24 @@ class _NoisePageState extends State<NoisePage> {
   late final NoiseAudio _audio;
   Timer? _countdownTimer;
 
+  // 第三项 / label 存 i18n key，渲染时由 context.t() 取当前界面语言。
   static const scenes = [
-    ('rain', 'rain', '雨声'),
-    ('wave', 'wave2', '海浪'),
-    ('fire', 'fire', '篝火'),
-    ('forest', 'tree', '森林鸟鸣'),
-    ('cricket', 'bars', '夏夜虫鸣'),
-    ('cafe', 'cup', '咖啡馆'),
-    ('wind', 'wind', '林间微风'),
-    ('stream', 'wave', '潺潺溪流'),
-    ('thunder', 'bolt', '雷雨'),
-    ('night', 'moon', '静夜'),
+    ('rain', 'rain', 'noise.rain'),
+    ('wave', 'wave2', 'noise.wave'),
+    ('fire', 'fire', 'noise.fire'),
+    ('forest', 'tree', 'noise.forest'),
+    ('cricket', 'bars', 'noise.cricket'),
+    ('cafe', 'cup', 'noise.cafe'),
+    ('wind', 'wind', 'noise.wind'),
+    ('stream', 'wave', 'noise.stream'),
+    ('thunder', 'bolt', 'noise.thunder'),
+    ('night', 'moon', 'noise.night'),
   ];
   static const List<({String label, int minutes})> timers = [
-    (label: '不定时', minutes: 0),
-    (label: '15 分钟', minutes: 15),
-    (label: '30 分钟', minutes: 30),
-    (label: '60 分钟', minutes: 60),
+    (label: 'noise.none', minutes: 0),
+    (label: 'noise.min15', minutes: 15),
+    (label: 'noise.min30', minutes: 30),
+    (label: 'noise.min60', minutes: 60),
   ];
 
   String _scene = 'rain';
@@ -111,7 +114,7 @@ class _NoisePageState extends State<NoisePage> {
                       child: Column(
                         children: [
                           // 原型 L651：<div class="sec" style="margin-top:0">
-                          const SecHeader(title: '白噪音', marginTop: 0),
+                          SecHeader(title: context.t('noise.scene'), marginTop: 0),
                           GridView.count(
                             crossAxisCount: 2,
                             shrinkWrap: true,
@@ -123,7 +126,7 @@ class _NoisePageState extends State<NoisePage> {
                               for (final s in scenes)
                                 _NoiseCard(
                                   icon: s.$2,
-                                  label: s.$3,
+                                  label: context.t(s.$3),
                                   selected: s.$1 == _scene,
                                   playing: s.$1 == _scene && _playing,
                                   p: p,
@@ -178,7 +181,7 @@ class _NoisePageState extends State<NoisePage> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         // 原型 L656：.timer-panel .sec{margin:0 0 10px}
-        const SecHeader(title: '定时关闭', marginTop: 0, marginBottom: 10),
+        SecHeader(title: context.t('noise.timer'), marginTop: 0, marginBottom: 10),
         Wrap(
           spacing: 8,
           children: [
@@ -196,7 +199,7 @@ class _NoisePageState extends State<NoisePage> {
                     borderRadius: BorderRadius.circular(99),
                   ),
                   child: Text(
-                    t.label,
+                    context.t(t.label),
                     style: TextStyle(fontSize: 12, color: _timer == t.minutes ? p.accent : p.t2),
                   ),
                 ),
@@ -211,10 +214,10 @@ class _NoisePageState extends State<NoisePage> {
     final mm = (_remaining ~/ 60).toString().padLeft(2, '0');
     final ss = (_remaining % 60).toString().padLeft(2, '0');
     final timerText = !_playing
-        ? '已停止 · 点播放按钮开始'
+        ? context.t('noise.stoppedHint')
         : _timer == 0
-            ? '不定时 · 持续播放'
-            : '将在 $mm:$ss 后自动关闭';
+            ? context.t('noise.noneCont')
+            : context.t('noise.autoClose', {'t': '$mm:$ss'});
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       decoration: BoxDecoration(
@@ -230,7 +233,7 @@ class _NoisePageState extends State<NoisePage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('$_sceneName · ${_playing ? "正在播放" : "已停止"}',
+                Text('${context.t(_sceneName)} · ${_playing ? context.t('noise.playing') : context.t('noise.stopped')}',
                     style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.t1)),
                 const SizedBox(height: 3),
                 Text(timerText, style: TextStyle(fontSize: 10, color: p.t3)),
@@ -247,7 +250,7 @@ class _NoisePageState extends State<NoisePage> {
                 border: Border.all(color: p.line2),
                 borderRadius: BorderRadius.circular(10),
               ),
-              child: Text(_playing ? '停止' : '播放', style: TextStyle(fontSize: 12, color: p.t1)),
+              child: Text(_playing ? context.t('noise.stop') : context.t('noise.play'), style: TextStyle(fontSize: 12, color: p.t1)),
             ),
           ),
         ],
@@ -375,7 +378,9 @@ class _NoiseCard extends StatelessWidget {
                 ),
                 const SizedBox(height: 11),
                 // 原型 L454：.noise-card .nt b{font-size:13.5px}，<b> 默认 700
-                Text(label, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.t1)),
+                // 英文场景名更长，锁单行避免卡片内 Column 溢出（中文界面外观不变）。
+                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.t1)),
               ],
             ),
             Positioned(

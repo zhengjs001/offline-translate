@@ -10,7 +10,7 @@
 	<string>__TEAM_ID__</string>
 	<key>provisioningProfiles</key>
 	<dict>
-		<key>com.kunjing.offlineTranslate</key>
+		<key>com.kunjing.yileme</key>
 		<string>__PROFILE_NAME__</string>
 	</dict>
 	<key>uploadSymbols</key>

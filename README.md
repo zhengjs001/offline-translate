@@ -1,9 +1,9 @@
-# 离线翻译（offline_translate）
+# 译了么（offline_translate）
 
 独立离线翻译 APP，主目录新建工程（决策 #2，**不复用 `lixianFy APP_Bak/flutter_app`**）。
 
-- 包名：`com.kunjing.offline_translate`
-- 展示名：离线翻译
+- 包名：`com.kunjing.yileme`（2026-11-30 由 `com.kunjing.offline_translate` 改；Dart 包名仍为 `offline_translate`，仅内部标识）
+- 展示名：译了么（2026-11-30 由「离线翻译」更名）
 - 一期范围：12 屏 UI 对齐 + 白噪音真实出声（W12 前移）；翻译相关引擎全为桩
 - 二期范围：两条管线、资源包真实下载、原生推理、蓝牙、真机验证与上架
 - 范围 / 分期见 `../产品需求/doc/04-开发方案.md`；技术规格见 `../产品需求/doc/03-技术方案.md`

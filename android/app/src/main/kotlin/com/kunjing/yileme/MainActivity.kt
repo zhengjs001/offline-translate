@@ -1,4 +1,4 @@
-package com.kunjing.offline_translate
+package com.kunjing.yileme
 
 import io.flutter.embedding.android.FlutterActivity
 

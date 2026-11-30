@@ -46,3 +46,8 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+# 发布签名（严禁提交）：密钥库 + 口令
+android/key.properties
+**/*.jks
+**/*.keystore

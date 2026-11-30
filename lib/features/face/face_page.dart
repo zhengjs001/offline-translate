@@ -5,6 +5,7 @@ import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -45,7 +46,7 @@ class _FacePageState extends State<FacePage> {
     final pair = state.langPair(AppRoutes.face);
     final picked = await showLangPicker(
       context,
-      title: isSrc ? '选择源语言' : '选择目标语言',
+      title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: isSrc ? pair.$1 : pair.$2,
     );
     if (picked != null && mounted) {
@@ -55,7 +56,10 @@ class _FacePageState extends State<FacePage> {
 
   String _langName(String code) {
     final l = Languages.fallback.where((e) => e.code == code).toList();
-    return l.isEmpty ? '未知语种' : (l.first.code == 'en' ? l.first.en : l.first.zh);
+    if (l.isEmpty) return context.t('picker.unknown');
+    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
+    if (l.first.code == 'en') return l.first.en;
+    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
   }
 
   @override
@@ -67,7 +71,7 @@ class _FacePageState extends State<FacePage> {
         child: Column(
           children: [
             ProtoTopNav(
-              title: '面对面翻译',
+              title: context.t('face.title'),
               routeName: AppRoutes.home,
               showConnBadge: true,
               connected: AppScope.of(context).deviceConnected,
@@ -99,7 +103,7 @@ class _FacePageState extends State<FacePage> {
                       child: _rows.isEmpty
                           ? Center(
                               child: Text(
-                                '点击下方麦克风，开始对话翻译',
+                                context.t('face.empty'),
                                 style: TextStyle(fontSize: 13, color: p.t3),
                               ),
                             )
@@ -175,9 +179,9 @@ class _FacePageState extends State<FacePage> {
       padding: const EdgeInsets.only(bottom: 28, top: 20),
       child: Row(
         children: [
-          Expanded(child: _micBtn(label: '我 · 中文', side: 'left', p: p)),
+          Expanded(child: _micBtn(label: context.t('face.left'), side: 'left', p: p)),
           const SizedBox(width: 14),
-          Expanded(child: _micBtn(label: '对方 · English', side: 'right', p: p)),
+          Expanded(child: _micBtn(label: context.t('face.right'), side: 'right', p: p)),
         ],
       ),
     );

@@ -1,0 +1,9 @@
+name: Probe MacLatest
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: macos-latest
+    steps:
+      - name: echo
+        run: echo "mac-ok"

@@ -263,7 +263,7 @@ void main() {
 
   test('i18n 中英字典可用', () {
     expect(AppStrings(const Locale('zh')).t('appName'), '译了么');
-    expect(AppStrings(const Locale('en')).t('appName'), 'Offline Translate');
+    expect(AppStrings(const Locale('en')).t('appName'), 'Yileme');
   });
 
   test('W4 下载状态机：idle → downloading → paused → resume → done → remove', () {

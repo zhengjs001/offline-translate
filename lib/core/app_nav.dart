@@ -4,6 +4,7 @@ import '../app/router.dart';
 import '../features/shared/proto_dialogs.dart';
 import '../features/shared/proto_widgets.dart';
 import 'app_state.dart';
+import 'l10n/app_strings.dart';
 
 /// W4 统一导航守卫，1:1 复刻原型 go(id) 的校验顺序：
 ///   1) 下载中离开资源页 → 拦截提示
@@ -52,7 +53,7 @@ class AppNav {
 
     // 1) 下载锁：资源下载中不允许离开资源页（TC-RS-11）
     if (current == AppRoutes.resources && target != AppRoutes.resources && state.downloadInProgress) {
-      showProtoToast(context, '资源下载中，请等待全部完成后再离开');
+      showProtoToast(context, context.t('res.locking'));
       return false;
     }
 
@@ -61,9 +62,10 @@ class AppNav {
       final action = await showGateDialog(
         context,
         icon: 'bluetooth',
-        title: '设备未连接',
-        subtitle: '请先连接蓝牙外设，完成配对后才能使用该功能。',
-        okText: '去连接',
+        title: context.t('gd.devTitle'),
+        subtitle: context.t('gd.devSub'),
+        okText: context.t('gd.connect'),
+        result: 'connect',
       );
       if (action == 'connect' && context.mounted) {
         await navigator.pushNamed(AppRoutes.bt);
@@ -76,14 +78,15 @@ class AppNav {
       final action = await showGateDialog(
         context,
         icon: 'download',
-        title: '离线资源未下载',
-        subtitle: '首次使用需先下载离线翻译资源，下载完成后即可离线使用。',
-        okText: '去下载',
+        title: context.t('gd.resTitle2'),
+        subtitle: context.t('gd.resSub2'),
+        okText: context.t('gd.download'),
+        result: 'download',
       );
       if (action == 'download' && context.mounted) {
         state.markEnteredResViaGate();
         state.batchDownload();
-        showProtoToast(context, '正在下载所需离线资源…');
+        showProtoToast(context, context.t('toast.downloading'));
         await navigator.pushReplacementNamed(AppRoutes.resources);
       }
       return false;
@@ -96,7 +99,7 @@ class AppNav {
       if (save == true && context.mounted) {
         _saveCurrent(context, state, current);
         _onSaved[current]?.call();
-        showProtoToast(context, '已保存到历史记录');
+        showProtoToast(context, context.t('toast.savedHist'));
       }
     }
 

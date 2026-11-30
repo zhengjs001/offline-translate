@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../../core/l10n/app_strings.dart';
+
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_state.dart';
@@ -113,10 +115,11 @@ class _ResourcesPageState extends State<ResourcesPage> {
   }
 
   /// 每项 .= 名称, $2/$3/$4 = 三格 (b,i) meta（对齐原型 .engine .meta 三列 grid）, $5 = 说明。
+  // meta / 说明存 i18n key，$1 为产品名（不翻译）。
   static const engines = [
-    ('ML Kit Translate', ('59 种', '语种覆盖'), ('≈30 MB', '/ 语种'), ('中低端', '可运行'), '日常可用；非英语经英语中转；无 GMS 国产机型可能拉不到包。'),
-    ('Qwen3-0.6B', ('119 语言', '含方言'), ('约 470 MB', 'Q4 整包'), ('低端机', '可运行'), '高资源语种勉强可用，长尾小语种质量一般；整包不可按语种拆。'),
-    ('Qwen3-1.7B', ('119 语言', '含方言'), ('约 1.1 GB', 'Q4 整包'), ('6GB+', '中高端'), '常用语种较自然，长尾一般；长上下文需压 KV Cache。'),
+    ('ML Kit Translate', ('mt1.m1b', 'mt1.m1i'), ('mt1.m2b', 'mt1.m2i'), ('mt1.m3b', 'mt1.m3i'), 'mt1.desc'),
+    ('Qwen3-0.6B', ('mt2.m1b', 'mt2.m1i'), ('mt2.m2b', 'mt2.m2i'), ('mt2.m3b', 'mt2.m3i'), 'mt2.desc'),
+    ('Qwen3-1.7B', ('mt3.m1b', 'mt3.m1i'), ('mt3.m2b', 'mt3.m2i'), ('mt3.m3b', 'mt3.m3i'), 'mt3.desc'),
   ];
 
   @override
@@ -127,7 +130,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            ProtoTopNav(title: '资源包管理', routeName: AppRoutes.home),
+            ProtoTopNav(title: context.t('res.title'), routeName: AppRoutes.home),
             Expanded(
               child: AnimatedBuilder(
                 animation: _state,
@@ -138,15 +141,15 @@ class _ResourcesPageState extends State<ResourcesPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SecHeader(title: '语音识别 ASR', fixedTag: '固定引擎', model: 'Qwen3-ASR 0.6B'),
+                        SecHeader(title: context.t('res.asr'), fixedTag: context.t('res.fixed'), model: 'Qwen3-ASR 0.6B'),
                         _fixedCard(p: p, id: 'asr', meta: [
-                          ('多语种', '流式 + LID'), ('约 512 MB', 'INT8'), ('中端', '可运行'),
+                          ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
-                        SecHeader(title: '语音合成 TTS', fixedTag: '固定引擎', model: 'Kokoro-82M'),
+                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: 'Kokoro-82M'),
                         _fixedCard(p: p, id: 'tts', meta: [
-                          ('非自回归', '低延迟'), ('约 170 MB', 'INT8'), ('CPU 友好', '小语种补音素表'),
+                          ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
-                        SecHeader(title: '翻译引擎 MT', chipTag: '三选一'),
+                        SecHeader(title: context.t('res.mt'), chipTag: context.t('res.three')),
                         _mtSelect(p: p),
                         const SizedBox(height: 12),
                         KeyedSubtree(key: _mtDetailKey, child: _engineCard(p: p)),
@@ -195,11 +198,11 @@ class _ResourcesPageState extends State<ResourcesPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(b, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.t1), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(context.t(b), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.t1), maxLines: 1, overflow: TextOverflow.ellipsis),
           const SizedBox(height: 2),
           // 原型 .meta i 是单行；Android 中文字体比浏览器宽，10px 下 7 字会换行。
           // 锁 maxLines:1 并给 9px，保证「小语种补音素表」等长词单行显示。
-          Text(i, style: TextStyle(fontSize: 9, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(context.t(i), style: TextStyle(fontSize: 9, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
         ],
       ),
     );
@@ -209,7 +212,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     final status = _state.status(id);
     if (status == PkgStatus.idle) {
       return Row(children: [
-        _Btn(label: '下载', icon: 'download', primary: true, p: p, onTap: () => _state.startDownload(id)),
+        _Btn(label: context.t('res.download'), icon: 'download', primary: true, p: p, onTap: () => _state.startDownload(id)),
       ]);
     }
     if (status == PkgStatus.downloading || status == PkgStatus.paused) {
@@ -221,32 +224,32 @@ class _ResourcesPageState extends State<ResourcesPage> {
           const SizedBox(height: 10),
           Row(children: [
             _Btn(
-              label: status == PkgStatus.downloading ? '暂停' : '继续',
+              label: status == PkgStatus.downloading ? context.t('res.pause') : context.t('res.resume'),
               // 原型 L1927/L1979：暂停态继续按钮为 primary 实心。
               primary: status == PkgStatus.paused,
               p: p,
               onTap: () => status == PkgStatus.downloading ? _state.pause(id) : _state.resume(id),
             ),
             const SizedBox(width: 8),
-            _Btn(label: '取消', primary: false, p: p, onTap: () => _state.cancelDownload(id)),
+            _Btn(label: context.t('res.cancel'), primary: false, p: p, onTap: () => _state.cancelDownload(id)),
           ]),
         ],
       );
     }
     // done
     return Row(children: [
-      _Btn(label: '检查更新', primary: false, p: p, onTap: () => showProtoToast(context, '已是最新版本')),
+      _Btn(label: context.t('res.update'), primary: false, p: p, onTap: () => showProtoToast(context, context.t('toast.latest'))),
       const Spacer(),
       // 原型 L1844-1845 / L1934：按包大小输出占用 MB。
-      Text('占用 ${id == 'asr' ? '512' : '170'} MB', style: TextStyle(fontSize: 11, color: p.t2)),
+      Text(context.t('res.usedMB', {'n': id == 'asr' ? '512' : '170'}), style: TextStyle(fontSize: 11, color: p.t2)),
       const SizedBox(width: 8),
       _Btn(
-        label: '删除',
+        label: context.t('res.remove'),
         primary: false,
         p: p,
         onTap: () {
           _state.removePackage(id);
-          showProtoToast(context, '已删除 ${id == 'asr' ? 'Qwen3-ASR 0.6B' : 'Kokoro-82M'}');
+          showProtoToast(context, context.t('toast.removed', {'x': id == 'asr' ? 'Qwen3-ASR 0.6B' : 'Kokoro-82M'}));
         },
       ),
     ]);
@@ -303,7 +306,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text('选择翻译引擎', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
+                      Text(context.t('res.mtPicker'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
                       const SizedBox(height: 14),
                       for (var i = 0; i < engines.length; i++) ...[
                         _mtPickerRow(i: i, p: p, navigator: navigator, setDlgState: setDlgState),
@@ -373,7 +376,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     if (i == 0) {
       return _LangBtn(
         btnKey: const ValueKey('mt-lang-btn-langs'),
-        label: '按语种下载',
+        label: context.t('res.byLang'),
         p: p,
         onTap: () {
           navigator.pop();
@@ -386,15 +389,15 @@ class _ResourcesPageState extends State<ResourcesPage> {
     switch (st) {
       case PkgStatus.done:
         // 原型 <span class="st" style="color:var(--ok)">已下载</span>：纯绿字，不可点。
-        return Text('已下载', style: TextStyle(fontSize: 11, color: p.accent));
+        return Text(context.t('res.installed'), style: TextStyle(fontSize: 11, color: p.accent));
       case PkgStatus.downloading:
         // 原型 <button class="lang-btn" disabled>下载中</button>。
-        return _LangBtn(btnKey: ValueKey('mt-lang-btn-$i'), label: '下载中', p: p, enabled: false, onTap: () {});
+        return _LangBtn(btnKey: ValueKey('mt-lang-btn-$i'), label: context.t('res.downloading'), p: p, enabled: false, onTap: () {});
       case PkgStatus.paused:
         // 原型 data-mt-act="resume"：继续下载 + 选中 + 刷新选项，不关弹窗。
         return _LangBtn(
           btnKey: ValueKey('mt-lang-btn-$i'),
-          label: '继续',
+          label: context.t('res.resume'),
           p: p,
           onTap: () {
             _resumeMt(i);
@@ -406,7 +409,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
         // 原型 primary「⬇ 下载」：data-mt-act="download" → chooseMt（选中 + 下载 + 关闭）。
         return _LangBtn(
           btnKey: ValueKey('mt-lang-btn-$i'),
-          label: '下载',
+          label: context.t('res.download'),
           icon: 'download',
           primary: true,
           p: p,
@@ -434,7 +437,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Widget _mtActions(Palette p, int i) {
     final st = _mtStatus[i] ?? PkgStatus.idle;
     if (st == PkgStatus.idle) {
-      return Row(children: [_Btn(label: '下载', icon: 'download', primary: true, p: p, onTap: () => _startMtDownload(i))]);
+      return Row(children: [_Btn(label: context.t('res.download'), icon: 'download', primary: true, p: p, onTap: () => _startMtDownload(i))]);
     }
     if (st == PkgStatus.downloading || st == PkgStatus.paused) {
       final pct = (_mtProgress[i] ?? 0).round();
@@ -445,24 +448,24 @@ class _ResourcesPageState extends State<ResourcesPage> {
           const SizedBox(height: 10),
           Row(children: [
             _Btn(
-              label: st == PkgStatus.downloading ? '暂停' : '继续',
+              label: st == PkgStatus.downloading ? context.t('res.pause') : context.t('res.resume'),
               primary: st == PkgStatus.paused,
               p: p,
               onTap: () => st == PkgStatus.downloading ? _pauseMt(i) : _resumeMt(i),
             ),
             const SizedBox(width: 8),
-            _Btn(label: '取消', primary: false, p: p, onTap: () => _cancelMt(i)),
+            _Btn(label: context.t('res.cancel'), primary: false, p: p, onTap: () => _cancelMt(i)),
           ]),
         ],
       );
     }
     return Row(children: [
-      _Btn(label: '检查更新', primary: false, p: p, onTap: () => showProtoToast(context, '已是最新版本')),
+      _Btn(label: context.t('res.update'), primary: false, p: p, onTap: () => showProtoToast(context, context.t('toast.latest'))),
       const Spacer(),
-      Text('占用 ${i == 1 ? '470' : '1150'} MB', style: TextStyle(fontSize: 11, color: p.t2)),
+      Text(context.t('res.usedMB', {'n': i == 1 ? '470' : '1150'}), style: TextStyle(fontSize: 11, color: p.t2)),
       const SizedBox(width: 8),
       _Btn(
-        label: '删除',
+        label: context.t('res.remove'),
         primary: false,
         p: p,
         onTap: () {
@@ -470,7 +473,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
             _mtStatus[i] = PkgStatus.idle;
             _mtProgress[i] = 0;
           });
-          showProtoToast(context, '已删除 ${engines[i].$1}');
+          showProtoToast(context, context.t('toast.removed', {'x': engines[i].$1}));
         },
       ),
     ]);
@@ -499,7 +502,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                   border: Border.all(color: p.line2),
                   borderRadius: BorderRadius.circular(99),
                 ),
-                child: Text('按语种下载', style: TextStyle(fontSize: 10, color: p.t2)),
+                child: Text(context.t('res.byLang'), style: TextStyle(fontSize: 10, color: p.t2)),
               ),
           ]),
           const SizedBox(height: 12),
@@ -511,13 +514,13 @@ class _ResourcesPageState extends State<ResourcesPage> {
             Expanded(child: _metaCell(b: e.$4.$1, i: e.$4.$2, p: p)),
           ]),
           const SizedBox(height: 12),
-          Text(e.$5, style: TextStyle(fontSize: 11.5, height: 1.6, color: p.t2)),
+          Text(context.t(e.$5), style: TextStyle(fontSize: 11.5, height: 1.6, color: p.t2)),
           const SizedBox(height: 14),
           // 原型 L1951-1967：google 引擎在说明下方整块「离线语种包」；qwen 为整包操作。
           if (_mt == 0) _langSearchBox(p) else _mtActions(p, _mt),
           if (_mt == 0) ...[
             const SizedBox(height: 10),
-            Text('离线语种包 · 点选下载，≈30 MB / 语种', style: TextStyle(fontSize: 11, color: p.t3)),
+            Text(context.t('res.langTitle'), style: TextStyle(fontSize: 11, color: p.t3)),
             const SizedBox(height: 10),
             _langChips(p),
           ],
@@ -543,7 +546,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
             onChanged: (_) => setState(() {}),
             style: TextStyle(fontSize: 13, color: p.t1),
             decoration: InputDecoration(
-              hintText: '搜索语言名称或代码',
+              hintText: context.t('res.searchPh'),
               hintStyle: TextStyle(fontSize: 13, color: p.t3),
               border: InputBorder.none,
               isDense: true,
@@ -565,7 +568,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     if (matched.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 16),
-        child: Text('未找到匹配的语言', style: TextStyle(fontSize: 12, color: p.t3)),
+        child: Text(context.t('res.langEmpty'), style: TextStyle(fontSize: 12, color: p.t3)),
       );
     }
     return Column(
@@ -578,8 +581,8 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Widget _langChip(Language l, Palette p) {
     final st = _langStatus[l.code] ?? PkgStatus.idle;
     final statusText = switch (st) {
-      PkgStatus.downloading => '下载中',
-      PkgStatus.done => '已下载',
+      PkgStatus.downloading => context.t('res.downloading'),
+      PkgStatus.done => context.t('res.installed'),
       _ => '',
     };
     return Container(
@@ -595,7 +598,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(l.zh, style: TextStyle(fontSize: 13, height: 1.2, color: p.t1)),
+              Text(AppStrings.of(context).isEn ? l.en : l.zh, style: TextStyle(fontSize: 13, height: 1.2, color: p.t1)),
               if (statusText.isNotEmpty) ...[
                 const SizedBox(height: 2),
                 Text(statusText, style: TextStyle(fontSize: 10, color: st == PkgStatus.done ? p.accent : p.t3)),
@@ -605,14 +608,14 @@ class _ResourcesPageState extends State<ResourcesPage> {
         ),
         const SizedBox(width: 10),
         _Btn(
-          label: st == PkgStatus.idle ? '下载' : st == PkgStatus.downloading ? '下载中' : '检查更新',
+          label: st == PkgStatus.idle ? context.t('res.download') : st == PkgStatus.downloading ? context.t('res.downloading') : context.t('res.update'),
           icon: st == PkgStatus.idle ? 'download' : null,
           primary: st == PkgStatus.idle,
           enabled: st != PkgStatus.downloading,
           p: p,
           onTap: st == PkgStatus.idle
               ? () => _startLangDownload(l.code)
-              : () => showProtoToast(context, '已是最新版本'),
+              : () => showProtoToast(context, context.t('toast.latest')),
         ),
       ]),
     );

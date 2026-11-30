@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../app/router.dart';
 import '../../app/tokens.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
@@ -17,7 +18,7 @@ class AboutPage extends StatelessWidget {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            ProtoTopNav(title: '关于', routeName: AppRoutes.me),
+            ProtoTopNav(title: context.t('about.title'), routeName: AppRoutes.me),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
@@ -35,23 +36,23 @@ class AboutPage extends StatelessWidget {
                       child: ProtoIconWidget('aboutLogo', size: 46, color: p.accent),
                     ),
                     const SizedBox(height: 22),
-                    Text('译了么', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: p.t1)),
+                    Text(context.t('about.brandFull'), style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: p.t1)),
                     const SizedBox(height: 8),
-                    Text('版本 1.0.0', style: TextStyle(fontSize: 13, color: p.t2)),
+                    Text(context.t('about.versionLine'), style: TextStyle(fontSize: 13, color: p.t2)),
                     const SizedBox(height: 28),
                     Container(
                       decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(18)),
                       child: Column(
                         children: [
-                          _AboutRow(label: '用户协议', p: p),
-                          _AboutRow(label: '隐私政策', withTopBorder: true, p: p),
+                          _AboutRow(label: context.t('about.agreement'), p: p),
+                          _AboutRow(label: context.t('about.privacy'), withTopBorder: true, p: p),
                         ],
                       ),
                     ),
                     const SizedBox(height: 36),
-                    Text('离线也能顺畅沟通', style: TextStyle(fontSize: 12, letterSpacing: 0.6, color: p.t3)),
+                    Text(context.t('about.slogan'), style: TextStyle(fontSize: 12, letterSpacing: 0.6, color: p.t3)),
                     const SizedBox(height: 10),
-                    Text('© 2026 译了么', style: TextStyle(fontSize: 12, color: p.t3)),
+                    Text(context.t('about.copyright'), style: TextStyle(fontSize: 12, color: p.t3)),
                   ],
                 ),
               ),

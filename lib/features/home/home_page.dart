@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
@@ -86,7 +87,7 @@ class _HeroCard extends StatelessWidget {
                         children: [
                           Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: Tokens.ok)),
                           const SizedBox(width: 6),
-                          Text('在线', style: TextStyle(fontSize: 12, color: p.t2)),
+                          Text(context.t('home.online'), style: TextStyle(fontSize: 12, color: p.t2)),
                         ],
                       ),
                       const SizedBox(height: 10),
@@ -254,13 +255,14 @@ class _Dock extends StatelessWidget {
   final Palette p;
   const _Dock({required this.p});
 
+  // 第二项存 i18n key，渲染时由 context.t() 取当前界面语言。
   static const items = [
-    ('interpret', '同声听译', AppRoutes.listen),
-    ('chat', '面对面', AppRoutes.face),
-    ('keyboard', '文字翻译', AppRoutes.text),
-    ('camera', '拍照翻译', AppRoutes.camera),
-    ('folder', '资源包', AppRoutes.resources),
-    ('clock', '历史记录', AppRoutes.history),
+    ('interpret', 'dock.listen', AppRoutes.listen),
+    ('chat', 'dock.face', AppRoutes.face),
+    ('keyboard', 'dock.text', AppRoutes.text),
+    ('camera', 'dock.camera', AppRoutes.camera),
+    ('folder', 'dock.resources', AppRoutes.resources),
+    ('clock', 'dock.history', AppRoutes.history),
   ];
 
   @override
@@ -288,7 +290,7 @@ class _Dock extends StatelessWidget {
                 children: [
                   ProtoIconWidget(item.$1, size: 26, color: p.t1),
                   const SizedBox(height: 12),
-                  Text(item.$2, style: TextStyle(fontSize: 13, color: p.t2)),
+                  Text(context.t(item.$2), style: TextStyle(fontSize: 13, color: p.t2)),
                 ],
               ),
             ),

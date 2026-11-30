@@ -5,6 +5,7 @@ import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -49,7 +50,7 @@ class _TextPageState extends State<TextPage> {
     final current = isSrc ? pair.$1 : pair.$2;
     final picked = await showLangPicker(
       context,
-      title: isSrc ? '选择源语言' : '选择目标语言',
+      title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: current,
     );
     if (picked != null && mounted) {
@@ -59,7 +60,10 @@ class _TextPageState extends State<TextPage> {
 
   String _langName(String code) {
     final l = Languages.fallback.where((e) => e.code == code).toList();
-    return l.isEmpty ? '未知语种' : (l.first.code == 'en' ? l.first.en : l.first.zh);
+    if (l.isEmpty) return context.t('picker.unknown');
+    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
+    if (l.first.code == 'en') return l.first.en;
+    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
   }
 
   @override
@@ -70,7 +74,7 @@ class _TextPageState extends State<TextPage> {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            const ProtoTopNav(title: '文字翻译', routeName: AppRoutes.home),
+            ProtoTopNav(title: context.t('text.title'), routeName: AppRoutes.home),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
@@ -104,7 +108,7 @@ class _TextPageState extends State<TextPage> {
                         maxLines: null,
                         style: TextStyle(fontSize: 15, color: p.t1, height: 1.5),
                         decoration: InputDecoration(
-                          hintText: '输入要翻译的文字…',
+                          hintText: context.t('text.placeholder'),
                           hintStyle: TextStyle(fontSize: 15, color: p.t3),
                           border: InputBorder.none,
                           isDense: true,
@@ -116,11 +120,11 @@ class _TextPageState extends State<TextPage> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        _SmallBtn(label: '清空', primary: false, p: p, onTap: () => setState(() { _controller.clear(); _result = ''; _saved = false; })),
+                        _SmallBtn(label: context.t('text.clear'), primary: false, p: p, onTap: () => setState(() { _controller.clear(); _result = ''; _saved = false; })),
                         const SizedBox(width: 10),
-                        _SmallBtn(label: '翻译', primary: true, p: p, onTap: () {
+                        _SmallBtn(label: context.t('text.go'), primary: true, p: p, onTap: () {
                           if (_controller.text.trim().isEmpty) {
-                            showProtoToast(context, '请输入要翻译的文字');
+                            showProtoToast(context, context.t('text.emptySrc'));
                             return;
                           }
                           setState(() => _result = 'Hello, nice to meet you.');
@@ -139,13 +143,13 @@ class _TextPageState extends State<TextPage> {
                         borderRadius: BorderRadius.circular(18),
                       ),
                       child: _result.isEmpty
-                          ? Text('译文将显示在这里', style: TextStyle(fontSize: 13, color: p.t3))
+                          ? Text(context.t('text.empty'), style: TextStyle(fontSize: 13, color: p.t3))
                           : Row(
                               children: [
                                 Expanded(child: Text(_result, style: TextStyle(fontSize: 15, height: 1.6, color: p.t1))),
                                 const SizedBox(width: 12),
                                 GestureDetector(
-                                  onTap: () => showProtoToast(context, '播报：$_result'),
+                                  onTap: () => showProtoToast(context, context.t('toast.speak', {'x': _result})),
                                   child: Container(
                                     width: 36,
                                     height: 36,
@@ -164,11 +168,11 @@ class _TextPageState extends State<TextPage> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        _SmallBtn(label: '复制译文', primary: false, p: p, onTap: () {
+                        _SmallBtn(label: context.t('text.copy'), primary: false, p: p, onTap: () {
                           if (_result.isEmpty) {
-                            showProtoToast(context, '暂无译文可复制');
+                            showProtoToast(context, context.t('text.emptyCopy'));
                           } else {
-                            showProtoToast(context, '已复制到剪贴板');
+                            showProtoToast(context, context.t('toast.copied'));
                           }
                         }),
                       ],

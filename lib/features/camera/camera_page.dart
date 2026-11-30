@@ -5,6 +5,7 @@ import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
+import '../../core/l10n/app_strings.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -39,7 +40,7 @@ class _CameraPageState extends State<CameraPage> {
     final pair = state.langPair(AppRoutes.camera);
     final picked = await showLangPicker(
       context,
-      title: isSrc ? '选择源语言' : '选择目标语言',
+      title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: isSrc ? pair.$1 : pair.$2,
     );
     if (picked != null && mounted) {
@@ -49,17 +50,20 @@ class _CameraPageState extends State<CameraPage> {
 
   String _langName(String code) {
     final l = Languages.fallback.where((e) => e.code == code).toList();
-    return l.isEmpty ? '未知语种' : (l.first.code == 'en' ? l.first.en : l.first.zh);
+    if (l.isEmpty) return context.t('picker.unknown');
+    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
+    if (l.first.code == 'en') return l.first.en;
+    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
   }
 
   /// TC-CM-05：一张照片只生成一条历史；重拍后才作为新记录。
   void _savePhoto() {
     if (!_shot) {
-      showProtoToast(context, '请先拍摄识别');
+      showProtoToast(context, context.t('toast.shootFirst'));
       return;
     }
     if (_saved) {
-      showProtoToast(context, '已保存到历史记录');
+      showProtoToast(context, context.t('toast.savedHist'));
       return;
     }
     final now = DateTime.now();
@@ -75,7 +79,7 @@ class _CameraPageState extends State<CameraPage> {
       key: 'camera-shot-$stamp',
     ));
     setState(() => _saved = true);
-    showProtoToast(context, '已保存到相册');
+    showProtoToast(context, context.t('toast.savedAlbum'));
   }
 
   @override
@@ -86,7 +90,7 @@ class _CameraPageState extends State<CameraPage> {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            const ProtoTopNav(title: '拍照翻译', routeName: AppRoutes.home),
+            ProtoTopNav(title: context.t('camera.title'), routeName: AppRoutes.home),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
@@ -112,9 +116,9 @@ class _CameraPageState extends State<CameraPage> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          _ActionBtn(label: '重拍', icon: 'camera', primary: false, p: p, onTap: () => setState(() { _shot = false; _saved = false; })),
+                          _ActionBtn(label: context.t('camera.reshoot'), icon: 'camera', primary: false, p: p, onTap: () => setState(() { _shot = false; _saved = false; })),
                           const SizedBox(width: 12),
-                          _ActionBtn(label: '保存图片', icon: 'download', primary: true, p: p, onTap: _savePhoto),
+                          _ActionBtn(label: context.t('camera.save'), icon: 'download', primary: true, p: p, onTap: _savePhoto),
                         ],
                       ),
                     ),
@@ -158,7 +162,7 @@ class _CameraPageState extends State<CameraPage> {
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 30),
                     child: Text(
-                      '对准画面中的文字，点击拍摄识别',
+                      context.t('camera.empty'),
                       textAlign: TextAlign.center,
                       style: TextStyle(fontSize: 13, color: p.t3),
                     ),
