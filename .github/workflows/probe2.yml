@@ -1,0 +1,9 @@
+name: Probe Windows
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: windows-latest
+    steps:
+      - name: echo
+        run: echo "windows-ok"
