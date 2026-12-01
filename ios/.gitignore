@@ -27,6 +27,16 @@ Flutter/flutter_export_environment.sh
 ServiceDefinitions.json
 Runner/GeneratedPluginRegistrant.*
 
+# 签名材料与 CI 运行时生成物 —— 绝不入库
+ExportOptions.plist
+*.p12
+*.cer
+*.mobileprovision
+*.csr
+*.key
+AuthKey_*.p8
+private_keys/
+
 # Exceptions to above rules.
 !default.mode1v3
 !default.mode2v3

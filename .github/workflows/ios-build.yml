@@ -23,6 +23,14 @@ on:
         options:
           - 'false'
           - 'true'
+      signing_mode:
+        description: '签名方式：manual=用 Secrets 的 p12+描述文件 / auto=用 ASC API Key 自动生成（需 Admin 权限）'
+        required: false
+        default: 'manual'
+        type: choice
+        options:
+          - manual
+          - auto
   push:
     tags:
       - 'ios-*'
@@ -52,10 +60,15 @@ jobs:
       - name: Install CocoaPods
         run: gem install cocoapods --no-document
 
+      - name: Install fastlane (auto signing only)
+        if: ${{ github.event.inputs.signing_mode == 'auto' }}
+        run: gem install fastlane --no-document
+
       - name: Flutter pub get
         run: flutter pub get
 
       - name: Import signing materials (cert + profile)
+        if: ${{ github.event.inputs.signing_mode != 'auto' }}
         env:
           APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
@@ -64,6 +77,17 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           EXPORT_METHOD: ${{ env.EXPORT_METHOD }}
         run: chmod +x ios/ci_sign.sh && bash ios/ci_sign.sh
+
+      - name: Auto signing via App Store Connect API Key
+        if: ${{ github.event.inputs.signing_mode == 'auto' }}
+        env:
+          ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          chmod +x ios/ci_auto_sign.sh
+          bash ios/ci_auto_sign.sh
 
       - name: CocoaPods install
         working-directory: ios
@@ -87,12 +111,40 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: offline-translate-ipa-${{ github.run_number }}-${EXPORT_METHOD}
+          name: offline-translate-ipa-${{ github.run_number }}-${{ env.EXPORT_METHOD }}
           path: build/ios/ipa/*.ipa
           retention-days: 90
 
+      # auto 模式首次构建会把生成的证书/描述文件回传，填入 Secrets 后切回 manual，
+      # 避免每次都新建证书把账号的 3 张 Distribution 配额用光。
+      - name: Export generated signing materials
+        if: ${{ always() && github.event.inputs.signing_mode == 'auto' }}
+        run: |
+          if [ ! -f "$RUNNER_TEMP/ios_dist.p12" ]; then
+            echo "本次没有导出 p12，跳过"
+            exit 0
+          fi
+          mkdir -p signing-out
+          cp "$RUNNER_TEMP/ios_dist.p12" signing-out/ios_dist.p12
+          cp "$PROFILE_FILE" signing-out/appstore.mobileprovision 2>/dev/null || true
+          {
+            echo "profile_name=$PROFILE_REAL_NAME"
+            echo "p12_password=${CERT_EXPORT_PASSWORD:-ci-export-pass}"
+            echo "note=auto 模式生成的签名材料；下载后立即填入 GitHub Secrets，再把该 artifact 删除"
+          } > signing-out/signing-info.txt
+          ls -l signing-out
+
+      - name: Upload signing materials artifact
+        if: ${{ always() && github.event.inputs.signing_mode == 'auto' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: signing-materials-${{ github.run_number }}
+          path: signing-out/
+          if-no-files-found: ignore
+          retention-days: 1
+
       - name: Upload to TestFlight
-        if: ${{ github.event.inputs.upload_testflight == 'true' && github.event.inputs.export_method == 'appstore' }}
+        if: ${{ github.event.inputs.upload_testflight == 'true' && (github.event.inputs.export_method == 'appstore' || github.event.inputs.signing_mode == 'auto') }}
         env:
           ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
