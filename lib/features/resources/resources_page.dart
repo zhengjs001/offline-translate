@@ -172,6 +172,8 @@ class _ResourcesPageState extends State<ResourcesPage> {
       decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(Tokens.r)),
       child: Column(
         children: [
+          // 原型 .card 内的 meta 网格是 margin:12px 0，卡片上内边距之外再加 12。
+          const SizedBox(height: 12),
           Row(
             children: [
               for (final m in meta) ...[
@@ -198,11 +200,13 @@ class _ResourcesPageState extends State<ResourcesPage> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(context.t(b), style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: p.t1), maxLines: 1, overflow: TextOverflow.ellipsis),
-          const SizedBox(height: 2),
+          Text(context.t(b), style: TextStyle(fontSize: 13, height: 1.5, fontWeight: FontWeight.w600, color: p.t1), maxLines: 1, overflow: TextOverflow.ellipsis),
+          // 原型 meta 格实测高 59（9 内边距 + 13px 标题 + 10px 小字 + 9 内边距）；
+          // 行高与间距按下表对齐，避免卡片整体比原型矮 6px。
+          const SizedBox(height: 6),
           // 原型 .meta i 是单行；Android 中文字体比浏览器宽，10px 下 7 字会换行。
           // 锁 maxLines:1 并给 9px，保证「小语种补音素表」等长词单行显示。
-          Text(context.t(i), style: TextStyle(fontSize: 9, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(context.t(i), style: TextStyle(fontSize: 9, height: 1.5, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
         ],
       ),
     );
@@ -237,11 +241,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
       );
     }
     // done
+    // 原型 L1844-1845 / L1934：按包大小输出占用 MB；接入真实引擎后取实际包体量。
+    final usedMb = _state.usedMB(id) ?? (id == 'asr' ? 512 : 170);
     return Row(children: [
       _Btn(label: context.t('res.update'), primary: false, p: p, onTap: () => showProtoToast(context, context.t('toast.latest'))),
       const Spacer(),
-      // 原型 L1844-1845 / L1934：按包大小输出占用 MB。
-      Text(context.t('res.usedMB', {'n': id == 'asr' ? '512' : '170'}), style: TextStyle(fontSize: 11, color: p.t2)),
+      Text(context.t('res.usedMB', {'n': '$usedMb'}), style: TextStyle(fontSize: 11, color: p.t2)),
       const SizedBox(width: 8),
       _Btn(
         label: context.t('res.remove'),
@@ -705,8 +710,9 @@ class _Btn extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (icon != null) ...[ProtoIconWidget(icon!, size: 13, color: primary ? Colors.white : p.t2), const SizedBox(width: 5)],
-              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: primary ? Colors.white : p.t1)),
+              if (icon != null) ...[ProtoIconWidget(icon!, size: 13, color: primary ? Colors.white : p.t2), const SizedBox(width: 8)],
+              // 原型 .btn 为 letter-spacing:.02em
+              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: 0.24, color: primary ? Colors.white : p.t1)),
             ],
           ),
         ),

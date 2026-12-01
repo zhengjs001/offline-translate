@@ -83,6 +83,17 @@ class AppState extends ChangeNotifier {
 
   bool get hasRealDownloader => _downloader != null;
 
+  /// 已下载资源包的真实占用（MB）。
+  ///
+  /// 仅 done 态有效：此时 `totalBytes` 已被 manifest 校正为真值，且每个文件
+  /// 都按该大小落盘，等价于磁盘占用。未接入引擎（测试 / golden）时返回 null，
+  /// 由 UI 回落到原型示例值。
+  int? usedMB(String uiId) {
+    final t = _downloader?.task(_taskId(uiId));
+    if (t == null || t.state != DlState.done || t.totalBytes <= 0) return null;
+    return (t.totalBytes / (1024 * 1024)).round();
+  }
+
   /// 引擎任务态 → UI 包状态（下载中 / 暂停 / 完成共用一套映射）。
   void _applyTask(String key, DlTask t) {
     _pkgs[key] = switch (t.state) {
