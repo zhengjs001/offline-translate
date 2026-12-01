@@ -25,7 +25,7 @@
       "variant": "fp32",
       "version": "1.0.0",
       "versionCode": 100,
-      "totalBytes": 353746785,
+      "totalBytes": 353719767,
       "minDeviceRamMb": 4500,
       "default": true,
       "priority": 1,
