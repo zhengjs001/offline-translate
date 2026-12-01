@@ -190,11 +190,43 @@ class ModelDownloader {
           t.state = DlState.done;
           t.receivedBytes = t.totalBytes;
         }
+        // 磁盘真值校正：状态文件里的 receivedBytes 会落后于分片实际大小
+        // （persist 有节流），不校正会让重启后的百分比明显偏低。
+        if (t.state != DlState.done) {
+          final onDisk = await _bytesOnDisk(t);
+          t.receivedBytes = onDisk;
+          // 分片被系统清理 / 用户清缓存：别再假装还留着断点。
+          if (onDisk <= 0 && t.state == DlState.paused) t.state = DlState.idle;
+        }
         _tasks[t.id] = t;
       }
     } catch (_) {
       // 损坏的持久化文件：丢弃，从空开始；不阻塞启动。
     }
+  }
+
+  /// 任务当前在磁盘上真正落了多少字节（已完成文件 + 首个未完成文件的分片）。
+  ///
+  /// 多文件包按 manifest 顺序下载，因此「第一个不完整文件」之后的一定没开始。
+  Future<int> _bytesOnDisk(DlTask t) async {
+    if (!t.isMultiFile) {
+      final f = fileFor(t.id);
+      if (await f.exists()) return await f.length();
+      final p = partFor(t.id);
+      return await p.exists() ? await p.length() : 0;
+    }
+    var acc = 0;
+    for (final f in t.files) {
+      final ff = fileOf(t.id, f.path);
+      if (await ff.exists() && await ff.length() == f.size) {
+        acc += f.size;
+        continue;
+      }
+      final pp = partOf(t.id, f.path);
+      if (await pp.exists()) acc += await pp.length();
+      break;
+    }
+    return acc;
   }
 
   /// 串行化写盘：多个 _persist 并发对同一文件 writeAsString 会互相截断，

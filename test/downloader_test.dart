@@ -298,6 +298,82 @@ void main() {
       await dl.dispose();
       await srv.stop();
     });
+
+    test('重启恢复：进度以磁盘真值为准，不被落后的状态文件带偏', () async {
+      final a = _randomBytes(40 * 1024);
+      final b = _randomBytes(60 * 1024);
+      final dl1 = ModelDownloader(rootDir: tmp);
+      final task = DlTask(
+        id: 'asr',
+        url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
+        sha256: null,
+        totalBytes: 0,
+      )..files = [
+          DlFile(path: 'a.bin', size: a.length, sha256: 'a' * 64),
+          DlFile(path: 'b.bin', size: b.length, sha256: 'b' * 64),
+        ];
+      dl1.upsert(task);
+
+      // 磁盘现场：a.bin 已完成，b.bin 只写了 15KB；状态文件却只记了 4KB。
+      await dl1.fileOf('asr', 'a.bin').parent.create(recursive: true);
+      await dl1.fileOf('asr', 'a.bin').writeAsBytes(a);
+      await dl1.partOf('asr', 'b.bin').writeAsBytes(b.sublist(0, 15 * 1024));
+      await File('${tmp.path}/_tasks.json').writeAsString(jsonEncode([
+        {
+          'id': 'asr',
+          'url': 'http://127.0.0.1:1/pkg/manifest.json',
+          'sha256': null,
+          'totalBytes': a.length + b.length,
+          'receivedBytes': 4 * 1024,
+          'state': 'downloading',
+          'files': [
+            {'path': 'a.bin', 'size': a.length, 'sha256': 'a' * 64},
+            {'path': 'b.bin', 'size': b.length, 'sha256': 'b' * 64},
+          ],
+        }
+      ]));
+      await dl1.dispose();
+
+      final dl2 = ModelDownloader(rootDir: tmp);
+      await dl2.restore();
+      final t = dl2.task('asr')!;
+      expect(t.state, DlState.paused, reason: '被杀的活跃任务应可续传，不是从头再来');
+      expect(t.receivedBytes, a.length + 15 * 1024,
+          reason: '进度应等于磁盘上已落盘字节（完成文件 + 当前分片）');
+
+      await dl2.dispose();
+    });
+
+    test('重启恢复：分片被清掉时回 idle，不假装还有断点', () async {
+      final dl1 = ModelDownloader(rootDir: tmp);
+      dl1.upsert(DlTask(
+        id: 'asr',
+        url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
+        sha256: null,
+        totalBytes: 100,
+      )..files = [DlFile(path: 'a.bin', size: 100, sha256: 'a' * 64)]);
+      await File('${tmp.path}/_tasks.json').writeAsString(jsonEncode([
+        {
+          'id': 'asr',
+          'url': 'http://127.0.0.1:1/pkg/manifest.json',
+          'sha256': null,
+          'totalBytes': 100,
+          'receivedBytes': 60,
+          'state': 'paused',
+          'files': [
+            {'path': 'a.bin', 'size': 100, 'sha256': 'a' * 64},
+          ],
+        }
+      ]));
+      await dl1.dispose();
+
+      final dl2 = ModelDownloader(rootDir: tmp);
+      await dl2.restore();
+      expect(dl2.task('asr')!.state, DlState.idle);
+      expect(dl2.task('asr')!.receivedBytes, 0);
+
+      await dl2.dispose();
+    });
   });
 }
 

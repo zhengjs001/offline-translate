@@ -68,30 +68,33 @@ class AppState extends ChangeNotifier {
     _dlSub = downloader.changes.listen((t) {
       final key = _revIdMap[t.id] ?? t.id;
       if (!_pkgs.containsKey(key)) return;
-      _pkgs[key] = switch (t.state) {
-        DlState.idle => PkgStatus.idle,
-        DlState.downloading => PkgStatus.downloading,
-        DlState.paused => PkgStatus.paused,
-        DlState.verifying => PkgStatus.downloading,
-        DlState.done => PkgStatus.done,
-        DlState.failed => PkgStatus.idle,
-      };
-      _progress[key] = t.progress * 100;
+      _applyTask(key, t);
       notifyListeners();
     });
-    // 把恢复出的完成态同步到 UI。
+    // 把恢复出的状态（含 paused 断点）同步到 UI：
+    // 只同步 done 会让「杀进程后重启」看起来像从没下过，用户以为白下了。
     for (final entry in idMap.entries) {
       final t = downloader.task(entry.value);
-      if (t == null) continue;
-      if (t.state == DlState.done) {
-        _pkgs[entry.key] = PkgStatus.done;
-        _progress[entry.key] = 100;
-      }
+      if (t == null || t.state == DlState.idle) continue;
+      _applyTask(entry.key, t);
     }
     notifyListeners();
   }
 
   bool get hasRealDownloader => _downloader != null;
+
+  /// 引擎任务态 → UI 包状态（下载中 / 暂停 / 完成共用一套映射）。
+  void _applyTask(String key, DlTask t) {
+    _pkgs[key] = switch (t.state) {
+      DlState.idle => PkgStatus.idle,
+      DlState.downloading => PkgStatus.downloading,
+      DlState.paused => PkgStatus.paused,
+      DlState.verifying => PkgStatus.downloading,
+      DlState.done => PkgStatus.done,
+      DlState.failed => PkgStatus.idle,
+    };
+    _progress[key] = t.progress * 100;
+  }
 
   /// UI id → 引擎任务 id（未映射时同名）。
   String _taskId(String uiId) => _idMap[uiId] ?? uiId;
