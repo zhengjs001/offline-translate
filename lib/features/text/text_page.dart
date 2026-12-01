@@ -6,13 +6,17 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/text_utils.dart';
+import '../../domain/pipeline_a.dart';
+import '../../engine/mlkit_engine.dart';
+import '../../engine/translator_engine.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
 /// 高保真原型 s-text：语种栏 + 输入框 + 清空/翻译 + 译文区 + 复制，1:1 还原。
-/// 一期交互全桩（原型桩译文），离开未保存确认见 W4。
+/// 二期 W7：翻译走真实管线 A（ML Kit 引擎 + 清洗分片），失败按原因提示。
 class TextPage extends StatefulWidget {
   const TextPage({super.key});
 
@@ -24,6 +28,10 @@ class _TextPageState extends State<TextPage> {
   final _controller = TextEditingController();
   String _result = '';
   bool _saved = false;
+  bool _busy = false;
+  /// W7：真实引擎与管线（懒创建，页面销毁释放，避免常驻内存）。
+  final TranslatorEngine _engine = MlkitTranslatorEngine();
+  late final PipelineA _pipeline = PipelineA(_engine);
 
   @override
   void initState() {
@@ -33,14 +41,79 @@ class _TextPageState extends State<TextPage> {
       AppRoutes.text,
       () => !_saved && (_result.isNotEmpty || _controller.text.trim().isNotEmpty),
       onSaved: () => setState(() => _saved = true),
+      onSave: _saveToHistory,
     );
+  }
+
+  /// W7：保存真实原文与译文到历史（覆盖 AppNav 的桩保存）。
+  void _saveToHistory() {
+    final state = AppScope.of(context);
+    final src = _controller.text.trim();
+    if (src.isEmpty && _result.isEmpty) return;
+    final pair = state.langPair(AppRoutes.text);
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final hhmm = '${two(now.hour)}:${two(now.minute)}';
+    final summary = '文字翻译 · ${pair.$1}→${pair.$2}';
+    state.addHistory(HistoryEntry(
+      type: '文字翻译',
+      summary: summary,
+      meta: '${_pipelineSourceChunks()} 句 · $hhmm',
+      src: src,
+      mt: _result,
+      key: 'text-$hhmm',
+    ));
+  }
+
+  int _pipelineSourceChunks() {
+    final n = TextUtils.chunk(_controller.text.trim()).length;
+    return n < 1 ? 1 : n;
   }
 
   @override
   void dispose() {
     AppNav.unregisterUnsaved(AppRoutes.text);
+    _engine.dispose();
     _controller.dispose();
     super.dispose();
+  }
+
+  /// W7：真实翻译。失败按原因给出可定位提示，不静默吞错。
+  Future<void> _translate() async {
+    final input = _controller.text.trim();
+    if (input.isEmpty) {
+      showProtoToast(context, context.t('text.emptySrc'));
+      return;
+    }
+    if (_busy) return;
+    final state = AppScope.of(context);
+    final pair = state.langPair(AppRoutes.text);
+    setState(() => _busy = true);
+    try {
+      final r = await _pipeline.translateText(
+        input,
+        sourceLang: pair.$1,
+        targetLang: pair.$2,
+      );
+      if (!mounted) return;
+      if (r.isOk) {
+        setState(() {
+          _result = r.translation!;
+          _saved = false;
+        });
+        return;
+      }
+      final msg = switch (r.failure) {
+        TranslateFailure.engineUnavailable => context.t('mt.engineUnavailable'),
+        TranslateFailure.langUnsupported => context.t('mt.langUnsupported'),
+        TranslateFailure.timeout => context.t('mt.timeout'),
+        TranslateFailure.badInput => context.t('text.emptySrc'),
+        _ => context.t('mt.failed'),
+      };
+      if (mounted) showProtoToast(context, msg);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   /// 打开语种弹窗（选择源 / 目标），结果写入全局状态。
@@ -122,13 +195,12 @@ class _TextPageState extends State<TextPage> {
                       children: [
                         _SmallBtn(label: context.t('text.clear'), primary: false, p: p, onTap: () => setState(() { _controller.clear(); _result = ''; _saved = false; })),
                         const SizedBox(width: 10),
-                        _SmallBtn(label: context.t('text.go'), primary: true, p: p, onTap: () {
-                          if (_controller.text.trim().isEmpty) {
-                            showProtoToast(context, context.t('text.emptySrc'));
-                            return;
-                          }
-                          setState(() => _result = 'Hello, nice to meet you.');
-                        }),
+                        _SmallBtn(
+                          label: _busy ? context.t('mt.translating') : context.t('text.go'),
+                          primary: true,
+                          p: p,
+                          onTap: _busy ? () {} : _translate,
+                        ),
                       ],
                     ),
                     const SizedBox(height: 14),

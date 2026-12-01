@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
@@ -38,17 +39,33 @@ void main() {
     expect(find.byType(ProtoTabBar), findsNothing, reason: '二级页不应显示底部 Tab');
   });
 
-  testWidgets('TC-TX-04：桩译文展示但不立即写历史', (tester) async {
+  testWidgets('TC-TX-04：翻译不立即写历史（W7 真实管线，无 GMS 走降级）', (tester) async {
+    // W7 后文字页走真实 ML Kit 引擎。widget 测试里真实平台通道的消息回调
+    // 依赖真实事件循环（FakeAsync 内不会返回），因此显式 mock 通道，
+    // 让探测「同步失败」，等价于真机无 GMS 的降级路径。
+    const channel = MethodChannel('google_mlkit_on_device_translator');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      throw PlatformException(code: 'error', message: 'GMS unavailable');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
     final state = AppState()..prepareReady();
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.text);
 
     await tester.enterText(find.byType(TextField), '你好');
     await tester.tap(find.text('翻译'));
-    await tester.pumpAndSettle();
+    await tester.pump(); // 触发异步翻译
+    await tester.pump(const Duration(milliseconds: 300)); // 等待引擎探测失败返回
 
-    expect(find.text('Hello, nice to meet you.'), findsWidgets);
+    expect(find.textContaining('不支持离线翻译'), findsWidgets,
+        reason: '无 GMS 时应明确提示暂不支持离线，而非静默失败');
+    expect(find.text('译文将显示在这里'), findsOneWidget, reason: '失败时不应产生译文');
     expect(state.history, isEmpty, reason: 'TC-TX-04：译文不立即写入历史');
+
+    // 冲掉 toast 的 1800ms 定时器，避免 pending timer 断言。
+    await tester.pump(const Duration(milliseconds: 1900));
   });
 
   testWidgets('TC-LS-03/07：录音计时走动，结束生成气泡', (tester) async {
@@ -106,14 +123,12 @@ void main() {
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.camera);
 
-    // 先拍摄（点预览图），再保存两次
-    final preview = find.ancestor(
-      of: find.byType(Image),
-      matching: find.byType(GestureDetector),
-    );
+    // 先拍摄（点预览区，原型 .cam-img 默认隐藏），再保存两次
+    final preview = find.byKey(const Key('camera-preview'));
     expect(preview, findsOneWidget, reason: '应找到拍照预览手势区');
     await tester.tap(preview);
     await tester.pump();
+    expect(find.byType(Image), findsOneWidget, reason: '拍摄后应显示照片');
     await tester.tap(find.text('保存图片'));
     await tester.pumpAndSettle();
     expect(state.history.length, 1);

@@ -26,16 +26,26 @@ class AppNav {
   static final Map<String, bool Function()> _unsaved = {};
   /// 保存成功后通知页面清除未保存标记。
   static final Map<String, VoidCallback> _onSaved = {};
+  /// 页面自定义保存逻辑（二期 W7：保存真实原文/译文，而非桩内容）。
+  static final Map<String, VoidCallback> _savers = {};
 
   /// 由翻译页在 initState 注册、dispose 注销。
-  static void registerUnsaved(String route, bool Function() probe, {VoidCallback? onSaved}) {
+  /// [onSave] 提供时，离开保存走页面自己的真实内容（覆盖默认桩保存）。
+  static void registerUnsaved(
+    String route,
+    bool Function() probe, {
+    VoidCallback? onSaved,
+    VoidCallback? onSave,
+  }) {
     _unsaved[route] = probe;
     if (onSaved != null) _onSaved[route] = onSaved;
+    if (onSave != null) _savers[route] = onSave;
   }
 
   static void unregisterUnsaved(String route) {
     _unsaved.remove(route);
     _onSaved.remove(route);
+    _savers.remove(route);
   }
 
   static bool _hasUnsaved(String route) => _unsaved[route]?.call() ?? false;
@@ -97,7 +107,12 @@ class AppNav {
       final save = await showSaveConfirm(context);
       if (save == null) return false; // 点遮罩放弃离开
       if (save == true && context.mounted) {
-        _saveCurrent(context, state, current);
+        final custom = _savers[current];
+        if (custom != null) {
+          custom();
+        } else {
+          _saveCurrent(context, state, current);
+        }
         _onSaved[current]?.call();
         showProtoToast(context, context.t('toast.savedHist'));
       }

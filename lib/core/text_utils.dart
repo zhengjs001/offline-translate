@@ -5,22 +5,56 @@ class TextUtils {
     return input.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
 
-  /// 按最大长度分片，优先在句末标点处切分；一期桩，供管线 A 透传。
+  /// 按最大长度分片：先按句末标点断句，再把句子贪心装入不超过 [maxLength] 的分片；
+  /// 单句自身超长时按 [maxLength] 硬切，保证任何一片都不超上限。
   static List<String> chunk(String input, {int maxLength = 500}) {
     final cleaned = clean(input);
     if (cleaned.isEmpty) return const [];
+    if (maxLength <= 0) return [cleaned];
+
+    final sentences = _splitSentences(cleaned);
     final result = <String>[];
     final buffer = StringBuffer();
-    for (final ch in cleaned.split('')) {
-      buffer.write(ch);
-      if (buffer.length >= maxLength && _isBoundary(ch)) {
-        result.add(buffer.toString().trim());
-        buffer.clear();
+
+    void flush() {
+      final s = buffer.toString().trim();
+      if (s.isNotEmpty) result.add(s);
+      buffer.clear();
+    }
+
+    for (final sentence in sentences) {
+      if (sentence.length > maxLength) {
+        // 超长单句：先冲掉缓冲，再按上限硬切。
+        flush();
+        for (var i = 0; i < sentence.length; i += maxLength) {
+          final end = (i + maxLength < sentence.length) ? i + maxLength : sentence.length;
+          result.add(sentence.substring(i, end).trim());
+        }
+        continue;
+      }
+      if (buffer.length + sentence.length > maxLength) {
+        flush();
+      }
+      buffer.write(sentence);
+    }
+    flush();
+    return result;
+  }
+
+  /// 按中英文句末标点断句，标点跟随前句。
+  static List<String> _splitSentences(String text) {
+    final out = <String>[];
+    final buf = StringBuffer();
+    for (final ch in text.split('')) {
+      buf.write(ch);
+      if (_isBoundary(ch)) {
+        out.add(buf.toString());
+        buf.clear();
       }
     }
-    final tail = buffer.toString().trim();
-    if (tail.isNotEmpty) result.add(tail);
-    return result;
+    final tail = buf.toString().trim();
+    if (tail.isNotEmpty) out.add(tail);
+    return out;
   }
 
   static bool _isBoundary(String ch) =>

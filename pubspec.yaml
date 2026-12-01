@@ -19,6 +19,13 @@ dependencies:
   # 设置 / 历史 / 下载任务本地持久化（一期桩，二期接真实实现）
   shared_preferences: ^2.5.6
   flutter_svg: ^2.5.1
+  # 二期 W8：资源包流式 SHA256 校验
+  crypto: ^3.0.6
+  # 二期 W8：模型落盘目录（应用私有 support 目录）
+  path_provider: ^2.1.5
+  google_mlkit_text_recognition: ^1.0.3
+  google_mlkit_translation: ^1.0.3
+  image_picker: ^1.2.4
 
 dev_dependencies:
   flutter_test:

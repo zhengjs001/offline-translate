@@ -1,8 +1,43 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'app/app.dart';
+import 'core/app_state.dart';
+import 'engine/model_downloader.dart';
+import 'engine/package_index.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  runApp(const OfflineTranslateApp());
+
+  // 二期 W8：装配真实下载引擎（失败则退回一期模拟进度，不阻塞启动）。
+  final state = AppState();
+  try {
+    final support = await getApplicationSupportDirectory();
+    final modelsDir = Directory('${support.path}/models');
+    final downloader = ModelDownloader(rootDir: modelsDir);
+
+    // 解析内置 index，为已配置源的包建任务（当前仓库为 PENDING 占位则跳过）。
+    const resolver = RepositoryResolver();
+    final snapshot = await PackageIndexRepository().load(resolver: resolver);
+    if (snapshot.hasConfiguredSource) {
+      for (final spec in snapshot.packages) {
+        final task = buildTask(spec, resolver);
+        if (task != null) downloader.upsert(task);
+      }
+    }
+
+    // UI 的 asr / tts 映射到 index 中的包 id。
+    final idMap = <String, String>{};
+    for (final spec in snapshot.packages) {
+      if (spec.kind == 'asr') idMap['asr'] = spec.id;
+      if (spec.kind == 'tts') idMap['tts'] = spec.id;
+    }
+    await state.attachDownloader(downloader, idMap: idMap);
+  } catch (_) {
+    // 目录不可用等异常：保持一期模拟进度，保证 App 可用。
+  }
+
+  runApp(OfflineTranslateApp(state: state));
 }

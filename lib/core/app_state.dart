@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../engine/model_downloader.dart';
+
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
 enum PkgStatus { idle, downloading, paused, done }
 
@@ -42,6 +44,57 @@ class AppState extends ChangeNotifier {
   /// 我的页缓存占用（原型首屏 24.8 MB，清除后 0 MB）。
   double _cacheMB = 24.8;
   Timer? _ticker;
+
+  /// 二期 W8：注入真实下载引擎后，状态与进度由引擎驱动；
+  /// 未注入（测试 / golden / 一期回归）时退回 350ms 模拟进度。
+  ModelDownloader? _downloader;
+  StreamSubscription<DlTask>? _dlSub;
+  /// UI 包 id（asr/tts）→ 引擎任务 id（index 中的完整包 id）。
+  Map<String, String> _idMap = const {};
+  /// 引擎任务 id → UI 包 id（监听端反查）。
+  Map<String, String> _revIdMap = const {};
+
+  /// 绑定真实下载引擎：把引擎任务映射到 UI 的包 id（asr / tts）。
+  /// [idMap] 为 UI id → 引擎任务 id 的映射，缺省同名。
+  Future<void> attachDownloader(
+    ModelDownloader downloader, {
+    Map<String, String> idMap = const {},
+  }) async {
+    _downloader = downloader;
+    _idMap = idMap;
+    _revIdMap = {for (final e in idMap.entries) e.value: e.key};
+    await downloader.restore();
+    _dlSub?.cancel();
+    _dlSub = downloader.changes.listen((t) {
+      final key = _revIdMap[t.id] ?? t.id;
+      if (!_pkgs.containsKey(key)) return;
+      _pkgs[key] = switch (t.state) {
+        DlState.idle => PkgStatus.idle,
+        DlState.downloading => PkgStatus.downloading,
+        DlState.paused => PkgStatus.paused,
+        DlState.verifying => PkgStatus.downloading,
+        DlState.done => PkgStatus.done,
+        DlState.failed => PkgStatus.idle,
+      };
+      _progress[key] = t.progress * 100;
+      notifyListeners();
+    });
+    // 把恢复出的完成态同步到 UI。
+    for (final entry in idMap.entries) {
+      final t = downloader.task(entry.value);
+      if (t == null) continue;
+      if (t.state == DlState.done) {
+        _pkgs[entry.key] = PkgStatus.done;
+        _progress[entry.key] = 100;
+      }
+    }
+    notifyListeners();
+  }
+
+  bool get hasRealDownloader => _downloader != null;
+
+  /// UI id → 引擎任务 id（未映射时同名）。
+  String _taskId(String uiId) => _idMap[uiId] ?? uiId;
 
   bool get deviceConnected => _deviceConnected;
   bool get resourcesReady => _pkgs.values.every((s) => s == PkgStatus.done);
@@ -101,7 +154,18 @@ class AppState extends ChangeNotifier {
     _pkgs[id] = PkgStatus.downloading;
     _progress[id] = 0;
     _downloadEverStarted = true;
-    _ensureTicker();
+    // 二期：有真实引擎则交给引擎；否则退回模拟进度（一期回归 / 测试）。
+    if (_downloader != null) {
+      final t = _downloader!.task(_taskId(id));
+      if (t != null) {
+        _downloader!.start(_taskId(id));
+      } else {
+        // 没有对应任务定义（如源未配置）：保持 idle，避免 UI 卡在假进度。
+        _pkgs[id] = PkgStatus.idle;
+      }
+    } else {
+      _ensureTicker();
+    }
     notifyListeners();
   }
 
@@ -114,25 +178,32 @@ class AppState extends ChangeNotifier {
   void pause(String id) {
     if (_pkgs[id] != PkgStatus.downloading) return;
     _pkgs[id] = PkgStatus.paused;
+    _downloader?.pause(_taskId(id));
     notifyListeners();
   }
 
   void resume(String id) {
     if (_pkgs[id] != PkgStatus.paused) return;
     _pkgs[id] = PkgStatus.downloading;
-    _ensureTicker();
+    if (_downloader != null && _downloader!.task(_taskId(id)) != null) {
+      _downloader!.start(_taskId(id));
+    } else {
+      _ensureTicker();
+    }
     notifyListeners();
   }
 
   void cancelDownload(String id) {
     _pkgs[id] = PkgStatus.idle;
     _progress[id] = 0;
+    _downloader?.cancel(_taskId(id));
     notifyListeners();
   }
 
   void removePackage(String id) {
     _pkgs[id] = PkgStatus.idle;
     _progress[id] = 0;
+    unawaited(_downloader?.remove(_taskId(id)) ?? Future<void>.value());
     notifyListeners();
   }
 
@@ -187,6 +258,7 @@ class AppState extends ChangeNotifier {
   @override
   void dispose() {
     _ticker?.cancel();
+    _dlSub?.cancel();
     super.dispose();
   }
 }

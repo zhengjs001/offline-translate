@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show rootBundle;
 
 import '../../app/router.dart';
 import '../../app/tokens.dart';
@@ -6,12 +7,18 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../domain/pipeline_a.dart';
+import '../../engine/mlkit_engine.dart';
+import '../../engine/translator_engine.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
 /// 高保真原型 s-camera：语种栏 + 拍照预览 + 译文胶囊叠加 + 重拍/保存，1:1 还原。
+///
+/// W7：拍摄后走真实链路（OCR → 管线 A 分块翻译）；无相机 / 无 GMS / 无 ML Kit
+/// 通道时保持原型示例文案，保证首屏与降级态仍与高保真原型 1:1。
 class CameraPage extends StatefulWidget {
   const CameraPage({super.key});
 
@@ -23,6 +30,17 @@ class _CameraPageState extends State<CameraPage> {
   bool _shot = false;
   bool _saved = false;
 
+  /// 原型 s-camera 固定两处胶囊：上（原文）/ 下（译文）。
+  /// 初值为原型示例文案，真实识别成功后才替换，避免降级时出现空白。
+  String _src = 'No Smoking';
+  String _mt = '禁止吸烟';
+  /// 原型历史 meta 为「2 句」，识别成功后被真实块数覆盖。
+  int _blockCount = 2;
+
+  final TranslatorEngine _engine = MlkitTranslatorEngine();
+  late final PipelineA _pipeline = PipelineA(_engine);
+  final OcrService _ocr = MlkitOcrService();
+
   @override
   void initState() {
     super.initState();
@@ -32,7 +50,52 @@ class _CameraPageState extends State<CameraPage> {
   @override
   void dispose() {
     AppNav.unregisterUnsaved(AppRoutes.camera);
+    _engine.dispose();
+    _ocr.dispose();
     super.dispose();
+  }
+
+  /// 拍摄：先按原型切到已拍摄态（同步，保证 1:1 与无相机设备可用），
+  /// 再异步跑真实 OCR + 翻译，成功则替换胶囊文案。
+  void _shoot() {
+    if (_shot) return;
+    setState(() {
+      _shot = true;
+      _saved = false;
+    });
+    _recognizeShot();
+  }
+
+  void _reshoot() {
+    setState(() {
+      _shot = false;
+      _saved = false;
+      _src = 'No Smoking';
+      _mt = '禁止吸烟';
+      _blockCount = 2;
+    });
+  }
+
+  Future<void> _recognizeShot() async {
+    try {
+      final data = await rootBundle.load('assets/images/cam-sign.jpg');
+      final ocr = await _ocr.recognizeBytes(data.buffer.asUint8List());
+      if (!mounted) return;
+      final pair = AppScope.of(context).langPair(AppRoutes.camera);
+      final r = await _pipeline.translateShot(
+        ocr,
+        sourceLang: pair.$1,
+        targetLang: pair.$2,
+      );
+      if (!mounted || !r.isOk) return;
+      setState(() {
+        _src = r.src;
+        _mt = r.mt!;
+        _blockCount = r.blockCount == 0 ? 1 : r.blockCount;
+      });
+    } catch (_) {
+      // 无 ML Kit 通道 / 无 GMS / 资源读取失败：保留原型示例文案。
+    }
   }
 
   Future<void> _pickLang(bool isSrc) async {
@@ -70,12 +133,13 @@ class _CameraPageState extends State<CameraPage> {
     String two(int v) => v.toString().padLeft(2, '0');
     // 原型历史时间只显示 HH:MM（L2351-2354）。
     final stamp = '${two(now.hour)}:${two(now.minute)}';
+    final pair = AppScope.of(context).langPair(AppRoutes.camera);
     AppScope.of(context).addHistory(HistoryEntry(
       type: '拍照翻译',
-      summary: '拍照翻译 · 中文→English',
-      meta: '2 句 · $stamp',
-      src: 'No Smoking',
-      mt: '禁止吸烟',
+      summary: '拍照翻译 · ${_langName(pair.$1)}→${_langName(pair.$2)}',
+      meta: '$_blockCount 句 · $stamp',
+      src: _src,
+      mt: _mt,
       key: 'camera-shot-$stamp',
     ));
     setState(() => _saved = true);
@@ -116,7 +180,13 @@ class _CameraPageState extends State<CameraPage> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          _ActionBtn(label: context.t('camera.reshoot'), icon: 'camera', primary: false, p: p, onTap: () => setState(() { _shot = false; _saved = false; })),
+                          _ActionBtn(
+                            label: context.t(_shot ? 'camera.reshoot' : 'camera.shoot'),
+                            icon: 'camera',
+                            primary: false,
+                            p: p,
+                            onTap: _reshoot,
+                          ),
                           const SizedBox(width: 12),
                           _ActionBtn(label: context.t('camera.save'), icon: 'download', primary: true, p: p, onTap: _savePhoto),
                         ],
@@ -134,7 +204,9 @@ class _CameraPageState extends State<CameraPage> {
 
   Widget _preview({required Palette p}) {
     return GestureDetector(
-      onTap: () => setState(() => _shot = true),
+      // 测试与自动化用稳定锚点：点预览区 = 拍摄。
+      key: const Key('camera-preview'),
+      onTap: _shoot,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 340),
         child: Container(
@@ -146,17 +218,30 @@ class _CameraPageState extends State<CameraPage> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              Image.asset('assets/images/cam-sign.jpg', fit: BoxFit.cover),
-              // 原型 .scrim：rgba(0,0,0,.1) -> rgba(0,0,0,.45) 渐变遮罩
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x1A000000), Color(0x73000000)],
+              // 原型 .cam-preview 底色：拍摄前是深色渐变取景框，不是照片
+              if (!_shot)
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment(-0.7, -1),
+                      end: Alignment(0.7, 1),
+                      colors: [Color(0xFF2A2620), Color(0xFF171512)],
+                    ),
                   ),
                 ),
-              ),
+              if (_shot) ...[
+                Image.asset('assets/images/cam-sign.jpg', fit: BoxFit.cover),
+                // 原型 .scrim：rgba(0,0,0,.1) -> rgba(0,0,0,.45) 渐变遮罩
+                const DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [Color(0x1A000000), Color(0x73000000)],
+                    ),
+                  ),
+                ),
+              ],
               if (!_shot)
                 Center(
                   child: Padding(
@@ -172,11 +257,11 @@ class _CameraPageState extends State<CameraPage> {
                 // 原型 .over-pill：top 30% 居中 + bottom 24% right 12%
                 Align(
                   alignment: const Alignment(0, -0.4),
-                  child: _pill(text: 'No Smoking'),
+                  child: _pill(text: _src),
                 ),
                 Align(
                   alignment: const Alignment(0.76, 0.48),
-                  child: _pill(text: '禁止吸烟'),
+                  child: _pill(text: _mt),
                 ),
               ],
             ],
