@@ -14,8 +14,14 @@
       "default": true,
       "priority": 1,
       "sources": {
-        "cn": {"repo": "PENDING_MODELSCOPE_REPO", "tag": "v1.0.0"},
-        "overseas": {"repo": "PENDING_HF_REPO", "tag": "v1.0.0"}
+        "cn": {
+          "repo": "zhengjs008/yileme-pkgs",
+          "tag": "master"
+        },
+        "overseas": {
+          "repo": "PENDING_HF_REPO",
+          "tag": "v1.0.0"
+        }
       },
       "manifest": "packages/asr/qwen3-asr-0.6b-int8/1.0.0/manifest.json"
     },
@@ -30,8 +36,14 @@
       "default": true,
       "priority": 1,
       "sources": {
-        "cn": {"repo": "zhengjs008/yileme-pkgs", "tag": "master"},
-        "overseas": {"repo": "PENDING_HF_REPO", "tag": "v1.0.0"}
+        "cn": {
+          "repo": "zhengjs008/yileme-pkgs",
+          "tag": "master"
+        },
+        "overseas": {
+          "repo": "PENDING_HF_REPO",
+          "tag": "v1.0.0"
+        }
       },
       "manifest": "packages/tts/kokoro-82m-fp32/1.0.0/manifest.json"
     },
@@ -46,8 +58,14 @@
       "default": true,
       "priority": 1,
       "sources": {
-        "cn": {"repo": "PENDING_MODELSCOPE_REPO", "tag": "v1.0.0"},
-        "overseas": {"repo": "PENDING_HF_REPO", "tag": "v1.0.0"}
+        "cn": {
+          "repo": "zhengjs008/yileme-pkgs",
+          "tag": "master"
+        },
+        "overseas": {
+          "repo": "PENDING_HF_REPO",
+          "tag": "v1.0.0"
+        }
       },
       "manifest": "packages/mt/qwen3-0.6b-int8/1.0.0/manifest.json"
     },
@@ -61,10 +79,18 @@
       "minDeviceRamMb": 4000,
       "default": false,
       "priority": 2,
-      "preferWhen": {"ramMbMax": 6000},
+      "preferWhen": {
+        "ramMbMax": 6000
+      },
       "sources": {
-        "cn": {"repo": "PENDING_MODELSCOPE_REPO", "tag": "v1.0.0"},
-        "overseas": {"repo": "PENDING_HF_REPO", "tag": "v1.0.0"}
+        "cn": {
+          "repo": "zhengjs008/yileme-pkgs",
+          "tag": "master"
+        },
+        "overseas": {
+          "repo": "PENDING_HF_REPO",
+          "tag": "v1.0.0"
+        }
       },
       "manifest": "packages/mt/qwen3-0.6b-int8g/1.0.0/manifest.json"
     }
