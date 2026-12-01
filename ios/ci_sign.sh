@@ -30,7 +30,9 @@ PROFILE_DIR="$HOME/Library/MobileDevice/Provisioning Profiles"
 mkdir -p "$PROFILE_DIR"
 printf '%s' "$APPLE_PROFILE_BASE64" | tr -d '\n' | base64 --decode > "$PROFILE_DIR/$(uuidgen).mobileprovision"
 
-echo "==> 生成 ExportOptions.plist（method=$EXPORT_METHOD）"
+# 注意：$VAR 后面不能直接跟中文/全角括号。runner 的 locale 是 C，
+# bash 会把 `）` 的首字节当成变量名的一部分，报 "EXPORT_METHOD?: unbound variable"。
+echo "==> 生成 ExportOptions.plist（method=${EXPORT_METHOD}）"
 if [ "$EXPORT_METHOD" = "appstore" ]; then
   SRC="ios/ExportOptions-appstore.plist"
 else
