@@ -1,0 +1,5 @@
+# shell 脚本与 CI 配置必须 LF，否则 macOS runner 上 bash 会报 $'\r': command not found
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.plist text eol=lf
