@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
 import '../engine/model_downloader.dart';
+import 'prefs.dart';
 
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
 enum PkgStatus { idle, downloading, paused, done }
@@ -26,6 +28,26 @@ class HistoryEntry {
     required this.mt,
     required this.key,
   });
+
+  /// 短键名压缩存档体积（历史可达 200 条，长键名会让 JSON 明显膨胀）。
+  Map<String, dynamic> toJson() => {
+        'k': key,
+        't': type,
+        'su': summary,
+        'm': meta,
+        's': src,
+        'mt': mt,
+      };
+
+  /// 容错解析：字段缺失取空串，由调用方按 key 过滤掉无效行。
+  factory HistoryEntry.fromJson(Map<String, dynamic> j) => HistoryEntry(
+        type: j['t'] as String? ?? 'text',
+        summary: j['su'] as String? ?? '',
+        meta: j['m'] as String? ?? '',
+        src: j['s'] as String? ?? '',
+        mt: j['mt'] as String? ?? '',
+        key: j['k'] as String? ?? '',
+      );
 }
 
 /// W4 全局桩状态源：设备连接 / 资源包 / 主题语言 / 历史 / 下载锁。
@@ -53,6 +75,101 @@ class AppState extends ChangeNotifier {
   Map<String, String> _idMap = const {};
   /// 引擎任务 id → UI 包 id（监听端反查）。
   Map<String, String> _revIdMap = const {};
+
+  // ---------------------------------------------------------------------------
+  // 跨启动持久化（主题 / 界面语言 / 各屏语种对 / 翻译历史）
+  //
+  // 一期这些全是内存桩，冷启动一律回到默认值；二期接 SharedPreferences，
+  // 变更即写。资源包状态不在这里——它由下载引擎的 `_tasks.json` 负责。
+  // ---------------------------------------------------------------------------
+  static const _kTheme = 'ui.themeMode';
+  static const _kAppLang = 'ui.appLang';
+  static const _kLangPairs = 'ui.langPairs';
+  static const _kHistory = 'app.history';
+
+  /// 历史条数上限：超出后丢弃最旧的，避免存档无界增长。
+  static const maxHistoryEntries = 200;
+
+  KeyValueStore? _store;
+
+  /// 恢复上次退出时的界面偏好与历史。
+  ///
+  /// 存档损坏时按全新安装处理，绝不因为一个坏 JSON 让 App 起不来。
+  Future<void> bindStore(KeyValueStore store) async {
+    _store = store;
+    try {
+      final theme = await store.read(_kTheme);
+      _themeMode = switch (theme) {
+        'dark' => ThemeMode.dark,
+        'light' => ThemeMode.light,
+        'system' => ThemeMode.system,
+        _ => _themeMode,
+      };
+      final lang = await store.read(_kAppLang);
+      _appLang = AppLang.values.firstWhere(
+        (e) => e.name == lang,
+        orElse: () => _appLang,
+      );
+      _langPairs
+        ..clear()
+        ..addAll(_decodeLangPairs(await store.read(_kLangPairs)));
+      _history
+        ..clear()
+        ..addAll(_decodeHistory(await store.read(_kHistory)));
+    } catch (_) {
+      // 存档损坏：保持默认值。
+    }
+    notifyListeners();
+  }
+
+  Map<String, (String, String)> _decodeLangPairs(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    final out = <String, (String, String)>{};
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return const {};
+    for (final e in decoded.entries) {
+      final v = e.value;
+      if (v is Map && v['s'] is String && v['t'] is String) {
+        out[e.key.toString()] = (v['s'] as String, v['t'] as String);
+      }
+    }
+    return out;
+  }
+
+  List<HistoryEntry> _decodeHistory(String? raw) {
+    if (raw == null || raw.isEmpty) return const [];
+    final decoded = jsonDecode(raw);
+    if (decoded is! List) return const [];
+    final out = <HistoryEntry>[];
+    for (final e in decoded) {
+      if (e is! Map) continue;
+      final h = HistoryEntry.fromJson(e.cast<String, dynamic>());
+      if (h.key.isEmpty) continue; // 无去重键的记录无法参与去重，直接丢弃
+      out.add(h);
+      if (out.length >= maxHistoryEntries) break;
+    }
+    return out;
+  }
+
+  /// 落盘失败不打断交互（磁盘满 / 权限异常），下次变更会再试一次。
+  void _save(String key, String value) {
+    final store = _store;
+    if (store == null) return;
+    unawaited(store.write(key, value).catchError((Object _) {}));
+  }
+
+  void _saveHistory() {
+    _save(_kHistory, jsonEncode(_history.map((h) => h.toJson()).toList()));
+  }
+
+  void _saveLangPairs() {
+    _save(
+      _kLangPairs,
+      jsonEncode({
+        for (final e in _langPairs.entries) e.key: {'s': e.value.$1, 't': e.value.$2},
+      }),
+    );
+  }
 
   /// 绑定真实下载引擎：把引擎任务映射到 UI 的包 id（asr / tts）。
   /// [idMap] 为 UI id → 引擎任务 id 的映射，缺省同名。
@@ -145,6 +262,7 @@ class AppState extends ChangeNotifier {
   void setLang(String route, {String? src, String? tgt}) {
     final cur = langPair(route);
     _langPairs[route] = (src ?? cur.$1, tgt ?? cur.$2);
+    _saveLangPairs();
     notifyListeners();
   }
 
@@ -161,11 +279,13 @@ class AppState extends ChangeNotifier {
 
   void setTheme(ThemeMode mode) {
     _themeMode = mode;
+    _save(_kTheme, mode.name);
     notifyListeners();
   }
 
   void setAppLang(AppLang lang) {
     _appLang = lang;
+    _save(_kAppLang, lang.name);
     notifyListeners();
   }
 
@@ -256,10 +376,14 @@ class AppState extends ChangeNotifier {
     });
   }
 
-  /// 写历史：同 key 只保留一条（TC-CM-05 拍照去重）。
+  /// 写历史：同 key 只保留一条（TC-CM-05 拍照去重）；超上限丢最旧的。
   void addHistory(HistoryEntry entry) {
     if (_history.any((h) => h.key == entry.key)) return;
     _history.insert(0, entry);
+    if (_history.length > maxHistoryEntries) {
+      _history.removeRange(maxHistoryEntries, _history.length);
+    }
+    _saveHistory();
     notifyListeners();
   }
 

@@ -18,6 +18,7 @@ import os
 import re
 import socket
 import sys
+import time
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -45,6 +46,9 @@ def lan_ips():
 
 class RangeHandler(BaseHTTPRequestHandler):
     root = "."
+    # 限速 KB/s（0 = 不限）。局域网几十 MB/s，一眨眼就下完，
+    # 真机上根本来不及点「暂停」；限速后进度条和续传才看得见。
+    throttle_kbps = 0
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):  # 静音默认日志，改用结构化输出
@@ -120,6 +124,8 @@ class RangeHandler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     return
                 remaining -= len(chunk)
+                if self.throttle_kbps > 0:
+                    time.sleep(len(chunk) / (self.throttle_kbps * 1024))
 
     def _log(self, code, rng, span):
         sys.stdout.write(f"[{code}] {self.path}  Range={rng}  {span}\n")
@@ -131,6 +137,7 @@ def main():
     ap.add_argument("--dir", default="tool/dev_source/out")
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--throttle", type=int, default=0, help="限速 KB/s（0 = 不限）")
     args = ap.parse_args()
 
     root = os.path.abspath(args.dir)
@@ -138,9 +145,10 @@ def main():
         sys.exit(f"目录不存在：{root}（先跑 build_fixtures.dart）")
 
     RangeHandler.root = root
+    RangeHandler.throttle_kbps = args.throttle
     server = ThreadingHTTPServer((args.host, args.port), RangeHandler)
     print(f"本地资源源：{root}")
-    print(f"监听：http://{args.host}:{args.port}")
+    print(f"监听：http://{args.host}:{args.port}" + (f"  限速 {args.throttle} KB/s" if args.throttle else "  不限速"))
     for ip in lan_ips():
         print(f"真机可用：--dart-define=PKG_BASE_URL=http://{ip}:{args.port}")
     try:
