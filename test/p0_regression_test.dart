@@ -77,6 +77,48 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1900));
   });
 
+  testWidgets('W8：有 GMS 但语种模型未下载，提示缺模型而非性能不足', (tester) async {
+    // 真机上「有 GMS 但连不上 Google」就是这个状态：isModelDownloaded 正常
+    // 应答 false（不抛错），若不单独判断，ML Kit 会挂着等下载，12s 后落进
+    // timeout 分支提示「设备性能不足」——把网络问题说成性能问题。
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('yileme/system'),
+      (call) async => call.method == 'hasGms' ? true : null,
+    );
+    const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
+    messenger.setMockMethodCallHandler(mlkitChannel, (call) async {
+      // 插件的 ModelManager 所有操作都走同一个方法，靠 task 区分：
+      //   check → 是否已下载；download → 触发下载。
+      if (call.method == 'nlp#manageLanguageModelModels') {
+        final args = (call.arguments as Map).cast<String, dynamic>();
+        if (args['task'] == 'check') return false;
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(const MethodChannel('yileme/system'), null);
+      messenger.setMockMethodCallHandler(mlkitChannel, null);
+    });
+
+    final state = AppState()..prepareReady();
+    await pumpReady(tester, state: state);
+    await tester.pushNamedAndSettle(AppRoutes.text);
+
+    await tester.enterText(find.byType(TextField), 'hello');
+    await tester.tap(find.text('翻译'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.textContaining('缺少该语种模型'), findsWidgets,
+        reason: '模型缺失要直接说清楚，不能等 12s 超时后甩锅设备性能');
+    expect(find.textContaining('设备性能不足'), findsNothing);
+    expect(find.text('译文将显示在这里'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 1900));
+  });
+
   testWidgets('TC-LS-03/07：录音计时走动，结束生成气泡', (tester) async {
     await pumpReady(tester);
     await tester.pushNamedAndSettle(AppRoutes.listen);

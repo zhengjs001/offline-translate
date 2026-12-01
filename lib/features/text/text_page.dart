@@ -107,6 +107,7 @@ class _TextPageState extends State<TextPage> {
         TranslateFailure.engineUnavailable => context.t('mt.engineUnavailable'),
         TranslateFailure.langUnsupported => context.t('mt.langUnsupported'),
         TranslateFailure.timeout => context.t('mt.timeout'),
+        TranslateFailure.modelMissing => context.t('mt.modelMissing'),
         TranslateFailure.badInput => context.t('text.emptySrc'),
         _ => context.t('mt.failed'),
       };

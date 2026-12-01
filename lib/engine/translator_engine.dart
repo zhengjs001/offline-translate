@@ -6,6 +6,12 @@ enum TranslateFailure {
   langUnsupported,
   /// 设备无 GMS / 通道不可用。
   engineUnavailable,
+  /// 语种模型尚未下载（有 GMS 但模型不在本机，需要先联网拉包）。
+  ///
+  /// 必须和 [timeout] 分开：模型缺失时 ML Kit 会一直等下载，最后落到 12s
+  /// 超时，提示成「设备性能不足」——国内网络访问不到 Google 时天天复现，
+  /// 用户和我们都容易被带偏。
+  modelMissing,
   /// 推理超时 / 设备性能不足。
   timeout,
   /// 文本为空或超出可处理范围。

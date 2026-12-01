@@ -122,6 +122,11 @@ class MlkitTranslatorEngine implements TranslatorEngine {
     if (!await isAvailable()) {
       return const TranslateResult.fail(TranslateFailure.engineUnavailable);
     }
+    // 模型没下就直说：不开这道检查，ML Kit 会挂在那里等在线下载，
+    // 12 秒后落进 timeout 分支提示「设备性能不足」，把网络问题说成性能问题。
+    if (!await isModelDownloaded(sourceLang) || !await isModelDownloaded(targetLang)) {
+      return const TranslateResult.fail(TranslateFailure.modelMissing);
+    }
 
     try {
       final key = '${src.bcpCode}->${tgt.bcpCode}';
