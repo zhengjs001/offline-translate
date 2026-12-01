@@ -8,6 +8,8 @@ import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
+import '../../engine/mlkit_engine.dart';
+import '../../engine/translator_engine.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -34,12 +36,17 @@ class _ResourcesPageState extends State<ResourcesPage> {
   final GlobalKey _mtDetailKey = GlobalKey(); // 原型 scrollToMtDetail 的滚动目标
   Timer? _mtTicker;
 
+  /// W8：语种包状态改为问引擎（ML Kit 每语种一个模型），不再 1.5s 假装完成。
+  final TranslatorEngine _engine = MlkitTranslatorEngine();
+  bool _langProbed = false;
+
   AppState get _state => AppScope.of(context);
 
   @override
   void dispose() {
     _mtTicker?.cancel();
     _langSearch.dispose();
+    _engine.dispose();
     super.dispose();
   }
 
@@ -87,15 +94,42 @@ class _ResourcesPageState extends State<ResourcesPage> {
         _mtProgress[i] = 0;
       });
 
-  void _startLangDownload(String code) {
+  /// 查各语种模型是否已下载。
+  ///
+  /// 不放在 initState：一进页面就打十几次平台通道，既拖慢首屏，也会让
+  /// widget 测试里挂起未完成的通道调用。改成用户真正要看语种列表时才查
+  /// （点「按语种」按钮）。引擎不可用（无 GMS）时直接返回，保持全部「下载」态，
+  /// 用户点了会拿到明确的降级提示。
+  Future<void> _probeLangModels() async {
+    if (_langProbed) return;
+    _langProbed = true;
+    if (!await _engine.isAvailable()) return;
+    for (final l in Languages.available()) {
+      final ok = await _engine.isModelDownloaded(l.code);
+      if (!mounted) return;
+      if (ok) setState(() => _langStatus[l.code] = PkgStatus.done);
+    }
+  }
+
+  Future<void> _startLangDownload(String code) async {
     setState(() => _langStatus[code] = PkgStatus.downloading);
-    Future.delayed(const Duration(milliseconds: 1500), () {
-      if (mounted) setState(() => _langStatus[code] = PkgStatus.done);
-    });
+    final ok = await _engine.downloadModel(code);
+    if (!mounted) return;
+    if (ok) {
+      setState(() => _langStatus[code] = PkgStatus.done);
+      showProtoToast(context, context.t('toast.langAdded'));
+      return;
+    }
+    // 失败要退回可重试态，否则按钮永远卡在「下载中」。
+    setState(() => _langStatus[code] = PkgStatus.idle);
+    final engineOk = await _engine.isAvailable();
+    if (!mounted) return;
+    showProtoToast(context, context.t(engineOk ? 'mt.langUnsupported' : 'mt.engineUnavailable'));
   }
 
   /// 原型 scrollToMtDetail()：选中 google 引擎后滚动到下方语种下载列表。
   void _scrollToMtDetail() {
+    _probeLangModels();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = _mtDetailKey.currentContext;
       if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0, duration: const Duration(milliseconds: 300));

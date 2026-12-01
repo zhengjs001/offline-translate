@@ -93,6 +93,10 @@ class MlkitTranslatorEngine implements TranslatorEngine {
   Future<bool> downloadModel(String targetLang) async {
     final lang = mlkitLanguageOf(targetLang);
     if (lang == null) return false;
+    // 无 GMS 时 downloadModel 同样**不抛异常**，直接返回 true 假装成功
+    // （与 isModelDownloaded 只返 false 是同一个坑）。不加这道判断，UI 会把
+    // 语种标成「已下载」，用户之后每次翻译还是失败，且无从恢复。
+    if (!await isAvailable()) return false;
     try {
       final manager = OnDeviceTranslatorModelManager();
       // 决策：不强制 Wi-Fi（原型允许蜂窝下载），失败由调用方提示。
