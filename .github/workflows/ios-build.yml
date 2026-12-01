@@ -110,6 +110,16 @@ jobs:
         working-directory: ios
         run: pod install --repo-update
 
+      # google_mlkit 系列插件通过 SPM 拉二进制 xcframework。托管 runner 镜像里预置了
+      # ~/Library/Caches/org.swift.swiftpm/artifacts，但 SPM 校验状态对不上，报
+      # "failed downloading '...MLImage.xcframework.zip' ... already exists in file system"。
+      # 预置缓存清掉即可，代价是多花一两分钟重新下载。
+      - name: Reset Swift Package Manager caches
+        run: |
+          rm -rf "$HOME/Library/Caches/org.swift.swiftpm"
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData"
+          echo "SPM / DerivedData 缓存已清理"
+
       - name: Build IPA
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
