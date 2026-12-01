@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 import 'package:path_provider/path_provider.dart';
@@ -34,13 +35,35 @@ class MlkitTranslatorEngine implements TranslatorEngine {
   String? _pairKey;
   bool? _available;
 
-  /// 可用性探测：ModelManager 的调用在无 GMS 设备上会抛异常。
+  /// 原生系统能力通道（见 android/.../MainActivity.kt）。
+  static const _system = MethodChannel('yileme/system');
+
+  /// 是否装了 GMS（三态：true / false / null=通道不可用）。
+  ///
+  /// 这一层不能省：ML Kit 的 ModelManager 在无 GMS 机型上**不抛异常**，
+  /// `isModelDownloaded` 只返回 false，Dart 侧无法据此判定引擎不可用；
+  /// 真等到 translateText 才挂死，只能落到超时分支，提示成「设备性能不足」。
+  Future<bool?> _probeGms() async {
+    try {
+      return await _system
+          .invokeMethod<bool>('hasGms')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 可用性探测：先看 GMS，再看 ModelManager 是否能正常应答。
   ///
   /// 加超时兜底：个别 ROM 上通道可能长时间无响应，此时按不可用处理，
   /// 避免「翻译中…」永久卡住（按钮状态依赖本方法返回）。
   @override
   Future<bool> isAvailable() async {
     if (_available != null) return _available!;
+    if (await _probeGms() == false) {
+      _available = false;
+      return false;
+    }
     try {
       final manager = OnDeviceTranslatorModelManager();
       // 任意一次探测调用；无 GMS 时抛 PlatformException / MissingPluginException。

@@ -40,15 +40,24 @@ void main() {
   });
 
   testWidgets('TC-TX-04：翻译不立即写历史（W7 真实管线，无 GMS 走降级）', (tester) async {
-    // W7 后文字页走真实 ML Kit 引擎。widget 测试里真实平台通道的消息回调
-    // 依赖真实事件循环（FakeAsync 内不会返回），因此显式 mock 通道，
-    // 让探测「同步失败」，等价于真机无 GMS 的降级路径。
-    const channel = MethodChannel('google_mlkit_on_device_translator');
+    // W7 后文字页走真实 ML Kit 引擎。真机无 GMS 时生效的是两条路径：
+    //   1) 原生 hasGms 探测返回 false（主路径，毫秒级）；
+    //   2) ML Kit 通道调用抛错（兜底）。
+    // widget 测试里未注册的平台通道会挂起（FakeAsync 内回调不返回），
+    // 所以两条都显式 mock，等价于真机无 GMS 的降级路径。
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(channel, (call) async {
+    messenger.setMockMethodCallHandler(
+      const MethodChannel('yileme/system'),
+      (call) async => call.method == 'hasGms' ? false : null,
+    );
+    const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
+    messenger.setMockMethodCallHandler(mlkitChannel, (call) async {
       throw PlatformException(code: 'error', message: 'GMS unavailable');
     });
-    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(const MethodChannel('yileme/system'), null);
+      messenger.setMockMethodCallHandler(mlkitChannel, null);
+    });
 
     final state = AppState()..prepareReady();
     await pumpReady(tester, state: state);

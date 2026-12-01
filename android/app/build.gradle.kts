@@ -60,8 +60,19 @@ android {
             } else {
                 signingConfigs.getByName("debug")
             }
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
+}
+
+dependencies {
+    // google_mlkit_text_recognition 把各语种识别器声明为 compileOnly，
+    // 用到哪种脚本就必须由 App 侧显式引入，否则 R8 报 Missing class、运行期 ClassNotFound。
+    // 本工程 OCR 走中文脚本（含日/韩共用中文识别器），故只引入 chinese。
+    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 }
 
 kotlin {
