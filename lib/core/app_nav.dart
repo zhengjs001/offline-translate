@@ -19,6 +19,18 @@ class AppNav {
   /// 需离线资源的屏幕（原型 RES_REQUIRED）。
   static const resRequired = {AppRoutes.listen, AppRoutes.face, AppRoutes.camera, AppRoutes.text};
 
+  /// 各屏幕真正依赖的资源包（W8 收口）。
+  ///
+  /// 听译 / 面对面依赖 asr + tts 包；文字 / 拍照翻译依赖的是**翻译引擎**，
+  /// 不依赖 asr/tts 包，故留空集合——引擎可用性由页面探测（ML Kit 无 GMS 时
+  /// 会明确提示），不能在这里按「全部包 done」卡住，否则真机永久不可达。
+  static const Map<String, Set<String>> resNeeds = {
+    AppRoutes.listen: {'asr', 'tts'},
+    AppRoutes.face: {'asr', 'tts'},
+    AppRoutes.text: <String>{},
+    AppRoutes.camera: <String>{},
+  };
+
   /// 翻译类屏幕（原型 TRANSLATE，用于未保存确认）。
   static const translate = {AppRoutes.listen, AppRoutes.face, AppRoutes.camera, AppRoutes.text};
 
@@ -83,8 +95,9 @@ class AppNav {
       return false;
     }
 
-    // 3) 资源门控：listen / face / camera / text（TC-GD-02/03）
-    if (resRequired.contains(target) && !state.resourcesReady) {
+    // 3) 资源门控：只校验该屏真正依赖的包（TC-GD-02/03）
+    final needs = resNeeds[target] ?? const <String>{};
+    if (resRequired.contains(target) && !state.packagesReady(needs)) {
       final action = await showGateDialog(
         context,
         icon: 'download',

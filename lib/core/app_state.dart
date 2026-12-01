@@ -98,6 +98,15 @@ class AppState extends ChangeNotifier {
 
   bool get deviceConnected => _deviceConnected;
   bool get resourcesReady => _pkgs.values.every((s) => s == PkgStatus.done);
+
+  /// 指定资源包是否全部就绪（资源门控按屏取子集，见 AppNav.resNeeds）。
+  ///
+  /// 不在状态表里的包视为「该功能不依赖它」：例如文字翻译依赖的是翻译引擎，
+  /// 不是 asr / tts 包。引擎是否可用由页面在用的时候探测并提示，
+  /// 不能在这里按「全部包 done」卡死——否则无 GMS 机型会永久进不去。
+  bool packagesReady(Set<String> ids) =>
+      ids.every((id) => _pkgs[id] == null || _pkgs[id] == PkgStatus.done);
+
   bool get downloadInProgress =>
       _pkgs.values.any((s) => s == PkgStatus.downloading || s == PkgStatus.paused);
   bool get enteredResViaGate => _enteredResViaGate;

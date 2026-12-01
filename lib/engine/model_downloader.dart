@@ -4,14 +4,38 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import 'package_manifest.dart';
+
 /// 下载任务状态（与 UI 的 PkgStatus 语义对齐，但这里是引擎内部状态）。
 enum DlState { idle, downloading, paused, verifying, done, failed }
+
+/// 包内单个文件（来自 manifest 的 `files[]`）。
+///
+/// 真实资源包是「一个包 = N 个文件」，每个文件独立 `.part`、独立 SHA256，
+/// 续传粒度到文件级：已完成的文件不会因为另一个文件断了而重下。
+class DlFile {
+  /// 相对包根路径，同时用于拼 URL（相对 manifest 地址）与落盘（相对包目录）。
+  final String path;
+  final int size;
+  final String sha256;
+
+  const DlFile({required this.path, required this.size, required this.sha256});
+
+  Map<String, dynamic> toJson() => {'path': path, 'size': size, 'sha256': sha256};
+
+  static DlFile fromJson(Map<String, dynamic> j) => DlFile(
+        path: j['path'] as String,
+        size: (j['size'] as num?)?.toInt() ?? 0,
+        sha256: (j['sha256'] as String?) ?? '',
+      );
+}
 
 /// 下载任务：持久化到本地 JSON，支持启动恢复。
 class DlTask {
   final String id;
+  /// manifest 地址（多文件包）或文件直链（单文件包）。
   final Uri url;
-  /// 期望的整包 SHA256（hex 小写）；为空则跳过校验。
+  /// 期望的整包 SHA256（hex 小写）；为空则跳过校验。仅单文件包使用。
   final String? sha256;
   /// 期望总字节数（来自 manifest `files[].size` 求和）；0 表示未知。
   /// 非 final：服务端 Content-Range 的 total 可能修正它。
@@ -19,8 +43,10 @@ class DlTask {
   DlState state;
   /// 已落盘字节数（含已写入 .part 的部分）。
   int receivedBytes;
-  /// 若失败，记录错误码：range / sha / io / http_<code>。
+  /// 若失败，记录错误码：range / sha / io / http_<code> / manifest_<code>。
   String? error;
+  /// 包内文件清单；为空表示「尚未拉 manifest」（多文件包在 start 时才拉）。
+  List<DlFile> files;
 
   DlTask({
     required this.id,
@@ -30,7 +56,11 @@ class DlTask {
     this.state = DlState.idle,
     this.receivedBytes = 0,
     this.error,
-  });
+    List<DlFile> files = const [],
+  }) : files = List<DlFile>.of(files);
+
+  /// 是否多文件包（已解析出文件清单）。
+  bool get isMultiFile => files.isNotEmpty;
 
   double get progress {
     if (totalBytes <= 0) return state == DlState.done ? 1 : 0;
@@ -45,6 +75,7 @@ class DlTask {
         'state': state.name,
         'receivedBytes': receivedBytes,
         'error': error,
+        if (files.isNotEmpty) 'files': files.map((f) => f.toJson()).toList(),
       };
 
   /// 不可变快照：流是异步投递的，必须按发射时刻的状态拷贝，
@@ -57,6 +88,7 @@ class DlTask {
         state: state,
         receivedBytes: receivedBytes,
         error: error,
+        files: files,
       );
 
   static DlTask fromJson(Map<String, dynamic> j) => DlTask(
@@ -70,6 +102,9 @@ class DlTask {
         ),
         receivedBytes: (j['receivedBytes'] as num?)?.toInt() ?? 0,
         error: j['error'] as String?,
+        files: ((j['files'] as List?) ?? const [])
+            .map((e) => DlFile.fromJson((e as Map).cast<String, dynamic>()))
+            .toList(),
       );
 }
 
@@ -86,11 +121,14 @@ class ModelDownloader {
   ModelDownloader({
     required this.rootDir,
     HttpClient? client,
-  }) : _client = client ?? HttpClient();
+    ManifestFetcher? manifestFetcher,
+  })  : _client = client ?? HttpClient(),
+        _fetcher = manifestFetcher ?? ManifestFetcher(client: client);
 
   /// 模型落盘根目录（App 私有目录）。
   final Directory rootDir;
   final HttpClient _client;
+  final ManifestFetcher _fetcher;
 
   final Map<String, DlTask> _tasks = {};
   final Map<String, _Runner> _runners = {};
@@ -104,11 +142,20 @@ class ModelDownloader {
 
   File get _tasksFile => File('${rootDir.path}/_tasks.json');
 
-  /// 最终文件路径（校验通过后才存在）。
+  /// 最终文件路径（校验通过后才存在）。单文件包：`<root>/<id>.bin`。
   File fileFor(String id) => File('${rootDir.path}/$id.bin');
 
-  /// 临时分片路径。
+  /// 临时分片路径。单文件包：`<root>/<id>.part`。
   File partFor(String id) => File('${rootDir.path}/$id.part');
+
+  /// 多文件包的包目录：`<root>/<id>/`。
+  Directory dirFor(String id) => Directory('${rootDir.path}/$id');
+
+  /// 多文件包内某文件的最终路径：`<root>/<id>/<path>`。
+  File fileOf(String id, String path) => File('${dirFor(id).path}/$path');
+
+  /// 多文件包内某文件的临时分片：`<root>/<id>/<path>.part`。
+  File partOf(String id, String path) => File('${fileOf(id, path).path}.part');
 
   /// 加载持久化任务；进行中 / 校验中的任务恢复为 paused，等待用户续传。
   Future<void> restore() async {
@@ -126,7 +173,20 @@ class ModelDownloader {
           t.state = DlState.paused;
         }
         // 最终文件在则视为完成（防御：状态文件与磁盘不一致）。
-        if (await fileFor(t.id).exists()) {
+        if (t.isMultiFile) {
+          var allPresent = true;
+          for (final f in t.files) {
+            final ff = fileOf(t.id, f.path);
+            if (!await ff.exists() || await ff.length() != f.size) {
+              allPresent = false;
+              break;
+            }
+          }
+          if (allPresent) {
+            t.state = DlState.done;
+            t.receivedBytes = t.totalBytes;
+          }
+        } else if (await fileFor(t.id).exists()) {
           t.state = DlState.done;
           t.receivedBytes = t.totalBytes;
         }
@@ -137,22 +197,36 @@ class ModelDownloader {
     }
   }
 
-  Future<void> _persist() async {
-    if (!await rootDir.exists()) {
-      await rootDir.create(recursive: true);
-    }
-    final list = _tasks.values.map((t) => t.toJson()).toList();
-    await _tasksFile.writeAsString(jsonEncode(list), flush: true);
+  /// 串行化写盘：多个 _persist 并发对同一文件 writeAsString 会互相截断，
+  /// 重启后读到损坏 JSON 会整体丢弃任务列表（下载完立刻杀进程即复现）。
+  Future<void> _writeChain = Future<void>.value();
+
+  Future<void> _persist() {
+    _writeChain = _writeChain.then((_) async {
+      if (!await rootDir.exists()) {
+        await rootDir.create(recursive: true);
+      }
+      final list = _tasks.values.map((t) => t.toJson()).toList();
+      // 先写 .tmp 再原子改名：中途被杀也不会留下半截文件。
+      final tmp = File('${_tasksFile.path}.tmp');
+      await tmp.writeAsString(jsonEncode(list), flush: true);
+      await tmp.rename(_tasksFile.path);
+    }).catchError((Object _) {
+      // 落盘失败不应打断下载流程；下一次状态变化会再写一遍。
+    });
+    return _writeChain;
   }
 
   /// 注册 / 更新任务定义（不改状态）；供 index 解析后写入。
+  ///
+  /// 已解析出的 `files` 不会被一次「只带 manifest 地址」的 upsert 覆盖，
+  /// 否则每次启动都要重新拉一遍 manifest。
   void upsert(DlTask def) {
     final existing = _tasks[def.id];
     if (existing == null) {
       _tasks[def.id] = def;
     } else {
       // 保留运行态，仅更新 URL / 校验信息。
-      existing.state;
       _tasks[def.id] = DlTask(
         id: def.id,
         url: def.url,
@@ -161,6 +235,7 @@ class ModelDownloader {
         state: existing.state == DlState.done ? DlState.done : existing.state,
         receivedBytes: existing.receivedBytes,
         error: existing.error,
+        files: def.files.isNotEmpty ? def.files : existing.files,
       );
     }
   }
@@ -185,7 +260,234 @@ class ModelDownloader {
     unawaited(_run(t, runner));
   }
 
+  /// 下载唯一入口：先按需拉 manifest，再按单文件 / 多文件分发。
   Future<void> _run(DlTask t, _Runner runner) async {
+    try {
+      // 多文件包在 index 阶段只有 manifest 地址；sha256 为空即「还没解析清单」。
+      // 单文件包直接带 sha256，不做 manifest 请求（兼容一期测试与直链场景）。
+      if (!t.isMultiFile && t.sha256 == null) {
+        if (!await _resolveManifest(t)) return;
+      }
+      if (t.isMultiFile) {
+        await _runMulti(t, runner);
+      } else {
+        await _runSingle(t, runner);
+      }
+    } finally {
+      _runners.remove(t.id);
+    }
+  }
+
+  /// 拉 manifest 并写入文件清单；totalBytes 以 manifest 为真值（修正 index 预估）。
+  Future<bool> _resolveManifest(DlTask t) async {
+    try {
+      final m = await _fetcher.fetch(t.url);
+      t.files = [
+        for (final f in m.files)
+          DlFile(path: f.path, size: f.size, sha256: f.sha256),
+      ];
+      t.totalBytes = m.totalBytes;
+      await _persist();
+      _emit(t);
+      return true;
+    } on PackageManifestException catch (e) {
+      t.state = DlState.failed;
+      t.error = 'manifest_${e.code}';
+      _emit(t);
+      await _persist();
+      return false;
+    } catch (_) {
+      t.state = DlState.failed;
+      t.error = 'manifest_io';
+      _emit(t);
+      await _persist();
+      return false;
+    }
+  }
+
+  /// 多文件包：逐文件下载 + 校验 + 原子落盘，进度按字节聚合。
+  ///
+  /// 续传粒度到文件级：已完成的文件直接跳过，只有中断的那个文件重下剩余部分。
+  /// `completed` 为「已完整落盘的文件字节数」，当前文件进度在此基础上叠加，
+  /// 避免每个 chunk 都去扫盘算总进度。
+  Future<void> _runMulti(DlTask t, _Runner runner) async {
+    final total = t.files.fold<int>(0, (s, f) => s + f.size);
+    if (total > 0) t.totalBytes = total;
+    var completed = 0;
+
+    for (final f in t.files) {
+      if (runner.cancelled) return;
+      if (runner.paused) break;
+
+      final part = partOf(t.id, f.path);
+      final finalFile = fileOf(t.id, f.path);
+      await finalFile.parent.create(recursive: true);
+
+      // 已落盘的完好文件：跳过（不重复下载）。
+      if (await finalFile.exists() && await finalFile.length() == f.size) {
+        completed += f.size;
+        t.receivedBytes = completed;
+        continue;
+      }
+
+      final ok = await _downloadOneFile(t, f, part, finalFile, runner, baseBytes: completed);
+      if (!ok) return;
+      completed += f.size;
+      t.receivedBytes = completed;
+      _emit(t);
+      await _persist();
+    }
+
+    if (runner.cancelled) return;
+    if (runner.paused) {
+      t.state = DlState.paused;
+      _emit(t);
+      await _persist();
+      return;
+    }
+
+    // 全部文件到位才算包完成。
+    final complete = t.totalBytes > 0 && completed >= t.totalBytes;
+    t.state = complete ? DlState.done : DlState.failed;
+    if (complete) {
+      t.receivedBytes = t.totalBytes;
+    } else {
+      t.error = 'incomplete';
+    }
+    _emit(t);
+    await _persist();
+  }
+
+  /// 下载单个文件，返回是否成功（失败时任务已置 failed）。
+  ///
+  /// [baseBytes] 为排在它前面、已完整落盘的文件字节数，用于聚合进度。
+  Future<bool> _downloadOneFile(
+    DlTask t,
+    DlFile f,
+    File part,
+    File finalFile,
+    _Runner runner, {
+    required int baseBytes,
+  }) async {
+    var existing = await part.exists() ? await part.length() : 0;
+    if (existing > f.size) {
+      await _tryDelete(part);
+      existing = 0;
+    }
+
+    final url = t.url.resolve(f.path);
+    late HttpClientResponse resp;
+    try {
+      final req = await _client.getUrl(url);
+      if (existing > 0) {
+        req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
+      }
+      resp = await req.close();
+    } catch (_) {
+      t.state = DlState.failed;
+      t.error = 'io';
+      _emit(t);
+      await _persist();
+      return false;
+    }
+
+    if (runner.cancelled) {
+      await resp.drain<void>();
+      return false;
+    }
+    if (resp.statusCode != HttpStatus.ok &&
+        resp.statusCode != HttpStatus.partialContent) {
+      t.state = DlState.failed;
+      t.error = 'http_${resp.statusCode}';
+      await resp.drain<void>();
+      _emit(t);
+      await _persist();
+      return false;
+    }
+
+    // 服务端不支持 Range 却回了 200：只能从头写，并截断旧分片。
+    var appendFrom = existing;
+    var restart = false;
+    if (existing > 0 && resp.statusCode != HttpStatus.partialContent) {
+      appendFrom = 0;
+      restart = true;
+    }
+
+    final digestSink = _DigestSink();
+    final hashInput = sha256.startChunkedConversion(digestSink);
+    final partSink = part.openWrite(mode: restart ? FileMode.write : FileMode.append);
+    var sinkClosed = false;
+    try {
+      if (appendFrom > 0) {
+        await for (final chunk in part.openRead()) {
+          hashInput.add(chunk);
+        }
+      }
+
+      var received = appendFrom;
+      await for (final chunk in resp) {
+        if (runner.cancelled) break;
+        if (runner.paused) {
+          await partSink.flush();
+          await partSink.close();
+          sinkClosed = true;
+          t.state = DlState.paused;
+          t.receivedBytes = baseBytes + received;
+          _emit(t);
+          await _persist();
+          return false;
+        }
+        partSink.add(chunk);
+        hashInput.add(chunk);
+        received += chunk.length;
+        t.receivedBytes = baseBytes + received;
+        _emit(t);
+      }
+      hashInput.close();
+      await partSink.flush();
+      await partSink.close();
+      sinkClosed = true;
+
+      if (runner.cancelled) return false;
+
+      // 校验：单文件失败只回滚该文件，已完成的其它文件保留。
+      final got = digestSink.value?.toString();
+      final expect = f.sha256.toLowerCase();
+      if (expect.isNotEmpty && got != expect) {
+        t.state = DlState.failed;
+        t.error = 'sha';
+        await _tryDelete(part);
+        t.receivedBytes = baseBytes;
+        _emit(t);
+        await _persist();
+        return false;
+      }
+
+      t.state = DlState.verifying;
+      _emit(t);
+      if (await finalFile.exists()) await finalFile.delete();
+      await part.rename(finalFile.path); // 同目录 rename 原子
+      t.state = DlState.downloading;
+      return true;
+    } catch (_) {
+      t.state = DlState.failed;
+      t.error = 'io';
+      _emit(t);
+      await _persist();
+      return false;
+    } finally {
+      if (!sinkClosed) {
+        try {
+          await partSink.flush();
+        } catch (_) {}
+        try {
+          await partSink.close();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<void> _runSingle(DlTask t, _Runner runner) async {
     final part = partFor(t.id);
     final finalFile = fileFor(t.id);
     try {
@@ -316,8 +618,6 @@ class ModelDownloader {
       t.error = 'io';
       _emit(t);
       await _persist();
-    } finally {
-      _runners.remove(t.id);
     }
   }
 
@@ -383,8 +683,21 @@ class ModelDownloader {
   }
 
   Future<void> _cleanupFiles(String id) async {
+    // 单文件包：<id>.part / <id>.bin；多文件包：整个 <id>/ 目录。
     for (final f in [partFor(id), fileFor(id)]) {
       await _tryDelete(f);
+    }
+    final dir = dirFor(id);
+    if (await dir.exists()) {
+      for (var i = 0; i < 5; i++) {
+        try {
+          await dir.delete(recursive: true);
+          break;
+        } catch (_) {
+          if (i == 4) break;
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+        }
+      }
     }
   }
 
@@ -407,6 +720,8 @@ class ModelDownloader {
       r.cancelled = true;
     }
     _runners.clear();
+    // 等最后一次落盘完成，否则「刚下完就退出」会丢状态。
+    await _writeChain;
     await _changes.close();
     _client.close(force: true);
   }

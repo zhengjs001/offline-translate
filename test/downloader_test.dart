@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
@@ -194,4 +195,225 @@ void main() {
 
     await dl2.dispose();
   });
+
+  // ---------------------------------------------------------------------------
+  // 多文件包（W8：一个包 = N 个文件，manifest 驱动）
+  // ---------------------------------------------------------------------------
+  group('多文件包', () {
+    test('按 manifest 逐文件下载：落盘到 <id>/<path>，totalBytes 以 manifest 为准', () async {
+      final a = _randomBytes(120 * 1024);
+      final b = _randomBytes(80 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      // index 里的 totalBytes 是预估（故意给错），真值应来自 manifest。
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 999999));
+      await dl.start('asr');
+      final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+
+      expect(t.totalBytes, a.length + b.length, reason: 'totalBytes 应被 manifest 修正');
+      expect(t.receivedBytes, t.totalBytes);
+      expect(t.progress, 1.0);
+      expect(await dl.fileOf('asr', 'a.bin').exists(), isTrue);
+      expect(await dl.fileOf('asr', 'sub/b.bin').exists(), isTrue, reason: 'manifest 里的子目录要保留');
+      expect(await dl.fileOf('asr', 'a.bin').length(), a.length);
+      expect(await dl.partOf('asr', 'a.bin').exists(), isFalse, reason: '完成后 .part 应消失');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('文件级续传：已有 .part 时只请求剩余字节', () async {
+      final a = _randomBytes(100 * 1024);
+      final b = _randomBytes(60 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      // 预置 a.bin 的前 40000 字节（模拟上次中断）
+      await dl.dirFor('asr').create(recursive: true);
+      final part = dl.partOf('asr', 'a.bin');
+      await part.writeAsBytes(a.sublist(0, 40000));
+
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done || x.state == DlState.failed);
+
+      expect(srv.rangesFor('pkg/a.bin'), contains('bytes=40000-'),
+          reason: '应从断点续传，而不是从头下');
+      expect(await dl.fileOf('asr', 'a.bin').length(), a.length);
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('单个文件 SHA 不符：整包 failed，只回滚该文件，已完成文件保留', () async {
+      final a = _randomBytes(40 * 1024);
+      final b = _randomBytes(40 * 1024);
+      // b 的内容被服务端篡改，manifest 里的 sha256 仍是正确的 → 校验必失败
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b}, corrupt: 'sub/b.bin');
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('asr');
+      final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.failed);
+
+      expect(t.error, 'sha');
+      expect(await dl.fileOf('asr', 'a.bin').exists(), isTrue, reason: '已校验通过的文件不应被回滚');
+      expect(await dl.fileOf('asr', 'sub/b.bin').exists(), isFalse);
+      expect(await dl.partOf('asr', 'sub/b.bin').exists(), isFalse, reason: '坏分片要清掉');
+      expect(t.receivedBytes, a.length, reason: '进度应回退到已完成部分');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('manifest 404：失败码可定位，不静默当空包', () async {
+      final srv = await _MultiServer.start({'a.bin': _randomBytes(1024)}, manifestOk: false);
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('asr');
+      final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.failed);
+      expect(t.error, 'manifest_http_404');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('已完整的文件不重复请求（续传跳过）', () async {
+      final a = _randomBytes(30 * 1024);
+      final b = _randomBytes(20 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.fileOf('asr', 'sub/b.bin').parent.create(recursive: true);
+      await dl.fileOf('asr', 'a.bin').writeAsBytes(a); // 上一个文件已下完
+
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done || x.state == DlState.failed);
+
+      expect(srv.rangesFor('pkg/a.bin'), isEmpty, reason: '已完整的文件不应再发请求');
+      expect(srv.rangesFor('pkg/sub/b.bin'), isNotEmpty);
+
+      await dl.dispose();
+      await srv.stop();
+    });
+  });
+}
+
+/// 多文件包测试服务：`/pkg/manifest.json` + `/pkg/<path>`，支持 Range。
+class _MultiServer {
+  final HttpServer server;
+  /// 真实字节：路径 → 内容
+  final Map<String, List<int>> files;
+  /// manifest 里声明的 sha256（按真实内容算，不随 corrupt 变化）
+  final Map<String, String> shas = {};
+  final String? corrupt;
+  final bool manifestOk;
+  final Map<String, List<String?>> _ranges = {};
+
+  _MultiServer._(this.server, this.files, this.corrupt, this.manifestOk) {
+    files.forEach((path, bytes) {
+      shas[path] = sha256.convert(bytes).toString();
+    });
+    server.listen(_handle);
+  }
+
+  static Future<_MultiServer> start(
+    Map<String, List<int>> files, {
+    String? corrupt,
+    bool manifestOk = true,
+  }) async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    return _MultiServer._(server, files, corrupt, manifestOk);
+  }
+
+  Uri get manifestUri => Uri.parse('http://127.0.0.1:${server.port}/pkg/manifest.json');
+
+  List<String?> rangesFor(String path) => _ranges[path] ?? const [];
+
+  Future<void> stop() => server.close(force: true);
+
+  void _handle(HttpRequest req) {
+    final path = req.uri.path.startsWith('/') ? req.uri.path.substring(1) : req.uri.path;
+    final res = req.response;
+
+    if (path == 'pkg/manifest.json') {
+      if (!manifestOk) {
+        res.statusCode = HttpStatus.notFound;
+        res.close();
+        return;
+      }
+      final body = {
+        'packageId': 'asr',
+        'version': '1.0.0',
+        'files': [
+          for (final e in files.entries)
+            {'path': e.key, 'size': e.value.length, 'sha256': shas[e.key]},
+        ],
+      };
+      final text = jsonEncode(body);
+      res.statusCode = HttpStatus.ok;
+      res.headers.contentType = ContentType.json;
+      res.write(text);
+      res.close();
+      return;
+    }
+
+    final rel = path.startsWith('pkg/') ? path.substring(4) : path;
+    final bytes = files[rel];
+    if (bytes == null) {
+      res.statusCode = HttpStatus.notFound;
+      res.close();
+      return;
+    }
+
+    final range = req.headers.value(HttpHeaders.rangeHeader);
+    _ranges.putIfAbsent(path, () => []).add(range);
+
+    // 篡改内容：返回同样长度但字节不同，用来触发 SHA 失败。
+    final payload = rel == corrupt ? bytes.reversed.toList() : bytes;
+
+    if (range != null) {
+      final m = RegExp(r'bytes=(\d+)-').firstMatch(range);
+      final start = m == null ? 0 : int.parse(m.group(1)!);
+      if (start >= payload.length) {
+        res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */${payload.length}');
+        res.close();
+        return;
+      }
+      final slice = payload.sublist(start);
+      res.statusCode = HttpStatus.partialContent;
+      res.headers.set(
+        HttpHeaders.contentRangeHeader,
+        'bytes $start-${payload.length - 1}/${payload.length}',
+      );
+      res.headers.contentLength = slice.length;
+      res.add(slice);
+      res.close();
+      return;
+    }
+
+    res.statusCode = HttpStatus.ok;
+    res.headers.contentLength = payload.length;
+    res.add(payload);
+    res.close();
+  }
+}
+
+/// 轮询等待任务进入目标状态（下载是异步推流的，没有可 await 的句柄）。
+Future<DlTask> _waitFor(
+  ModelDownloader dl,
+  String id,
+  bool Function(DlTask) cond, {
+  Duration timeout = const Duration(seconds: 10),
+}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (DateTime.now().isBefore(deadline)) {
+    final t = dl.task(id);
+    if (t != null && cond(t)) return t;
+    await Future<void>.delayed(const Duration(milliseconds: 15));
+  }
+  throw StateError('等待 $id 超时，当前状态：${dl.task(id)?.state} / ${dl.task(id)?.error}');
 }

@@ -26,8 +26,9 @@ void main() {
   testWidgets('app 启动 smoke：首页 1:1 元素可见', (tester) async {
     await pumpPhone(tester);
 
-    expect(find.text('i96'), findsOneWidget);
-    expect(find.text('在线'), findsOneWidget);
+    // 一期默认未连接，首页设备卡走原型 #heroOff 态
+    expect(find.text('添加设备'), findsOneWidget);
+    expect(find.text('i96'), findsNothing);
     expect(find.text('同声听译'), findsOneWidget);
     expect(find.text('面对面'), findsOneWidget);
     expect(find.text('文字翻译'), findsOneWidget);
@@ -79,6 +80,35 @@ void main() {
     // ProtoTopNav 自带 52px padding；若再叠 SafeArea 40px，标题会被推到 ~100px。
     final title = tester.renderObject<RenderParagraph>(find.text('同声听译').last);
     expect(title.localToGlobal(Offset.zero).dy, lessThan(70));
+  });
+
+  testWidgets('三个一级页顶部不被状态栏 inset 二次加高（模拟 43px 状态栏）', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.padding = const FakeViewPadding(top: 43);
+    tester.view.viewPadding = const FakeViewPadding(top: 43);
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const OfflineTranslateApp());
+    await tester.pumpAndSettle();
+
+    double topOf(String text) {
+      final r = tester.renderObject<RenderParagraph>(find.text(text).first);
+      return r.localToGlobal(Offset.zero).dy;
+    }
+
+    // 原型 .body.has-safe{padding-top:56} 的 56 是「屏幕顶 → 内容」的总距离。
+    // 叠了状态栏 inset 后各页会整体多 43px；以下阈值均按无叠加的实测基准留出余量。
+    expect(topOf('添加设备'), lessThan(120), reason: '首页 Hero 卡不得二次叠状态栏');
+
+    await tester.tap(find.text('白噪音').last);
+    await tester.pumpAndSettle();
+    expect(topOf('雨声'), lessThan(175),
+        reason: '白噪音卡片不得因 GridView 自动继承 MediaQuery.padding 而下移');
+
+    await tester.tap(find.text('我的').last);
+    await tester.pumpAndSettle();
+    expect(topOf('外观'), lessThan(90), reason: '我的页列表不得二次叠状态栏');
   });
 
   testWidgets('首页 Tab 栏随系统底部导航自适应（模拟 34px 手势条）', (tester) async {
@@ -195,6 +225,21 @@ void main() {
     expect(find.text('测试原文'), findsOneWidget);
     expect(find.text('Test MT'), findsOneWidget);
     expect(find.text('18:30'), findsOneWidget);
+
+    // 原型 renderHistoryDetail 的 .detail-meta：
+    //   来源取 t(HIST_TYPE_KEY[it.type])，句数用 it.count（纯数字），整体 flex 左对齐。
+    final texts = tester
+        .widgetList<Text>(find.byType(Text))
+        .map((t) => t.data ?? '')
+        .toList();
+    expect(texts, contains('文字翻译'), reason: '来源须显示被点记录的类型');
+    expect(texts, contains('1'), reason: '句数须为纯数字（原型 it.count）');
+    expect(texts.any((s) => s == '1 句'), isFalse, reason: '不得显示成「1 句」');
+    expect(
+      tester.getTopLeft(find.text('来源 ').first).dx,
+      lessThan(30),
+      reason: '元信息须贴左；Column 默认 crossAxisAlignment.center 会把 Wrap 居中',
+    );
   });
 
   testWidgets('首页六宫格可导航到二级页', (tester) async {
@@ -220,10 +265,26 @@ void main() {
     expect(find.text('蓝牙'), findsWidgets); // 进入模拟系统蓝牙页
   });
 
-  testWidgets('W4 门控：未下载资源点文字翻译弹拦截', (tester) async {
+  testWidgets('W8 门控：文字翻译按引擎自检放行，不再被「资源未下载」拦截', (tester) async {
     await pumpPhone(tester);
 
     await tester.tap(find.text('文字翻译').first);
+    await tester.pumpAndSettle();
+    // 文字翻译依赖的是翻译引擎，不是 asr/tts 包；硬按「全部包 done」卡门控，
+    // 会让无 GMS 机型永远进不去（也永远看不到引擎降级提示）。
+    expect(find.text('离线资源未下载'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget, reason: '应直接进入文字翻译页');
+
+    // 冲掉可能残留的 toast 定时器
+    await tester.pump(const Duration(milliseconds: 2000));
+  });
+
+  testWidgets('W8 门控：听译仍按资源包拦截（asr + tts 未下载）', (tester) async {
+    // 只连设备、不 prepareReady：包保持 idle，才测得到资源门控
+    final state = AppState()..connectDevice();
+    await pumpPhone(tester, state: state);
+
+    await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
     expect(find.text('离线资源未下载'), findsOneWidget);
     expect(find.text('去下载'), findsOneWidget);
