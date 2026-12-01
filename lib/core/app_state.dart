@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../engine/model_downloader.dart';
+import 'device_tier.dart';
 import 'prefs.dart';
 
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
@@ -171,6 +172,40 @@ class AppState extends ChangeNotifier {
     );
   }
 
+  // ---------------------------------------------------------------------------
+  // 机型档位（03 §7.2）：4GB 机装得下也跑不动 ORT 推理，得在下载前拦住。
+  //
+  // 原型没有「设备不支持」这种 UI，所以不加禁用态，复用已有的拦截 + toast：
+  // 点下载时判一次，不满足就提示，卡片保持原样。这样 golden 不受影响。
+  // ---------------------------------------------------------------------------
+  int? _deviceRamMb;
+  Map<String, int> _minRamByUiId = const {};
+
+  /// 最近一次下载被拦下的原因（`ram`）；成功或未拦截时为 null。
+  String? lastDownloadBlock;
+
+  int? get deviceRamMb => _deviceRamMb;
+
+  /// 注入设备物理内存与各包门槛（main 启动时按 index 计算后调用）。
+  void configureDeviceLimits({
+    required int ramMb,
+    required Map<String, int> minRamByUiId,
+  }) {
+    _deviceRamMb = ramMb;
+    _minRamByUiId = minRamByUiId;
+    notifyListeners();
+  }
+
+  /// 该包在当前机型上能否运行。
+  ///
+  /// 未探测到内存时一律放行：老 ROM 或通道异常都可能拿不到值，
+  /// 不能因为探测失败就把功能锁死。
+  bool canRun(String uiId) {
+    final ram = _deviceRamMb;
+    if (ram == null) return true;
+    return DeviceInfo(ram).canUse(_minRamByUiId[uiId] ?? 0);
+  }
+
   /// 绑定真实下载引擎：把引擎任务映射到 UI 的包 id（asr / tts）。
   /// [idMap] 为 UI id → 引擎任务 id 的映射，缺省同名。
   Future<void> attachDownloader(
@@ -292,8 +327,15 @@ class AppState extends ChangeNotifier {
   void markEnteredResViaGate() => _enteredResViaGate = true;
   void clearEnteredResViaGate() => _enteredResViaGate = false;
 
-  void startDownload(String id) {
-    if (!_pkgs.containsKey(id) || _pkgs[id] == PkgStatus.done) return;
+  /// 开始下载。返回 false 表示被机型档位拦下（页面据此提示）。
+  bool startDownload(String id) {
+    if (!_pkgs.containsKey(id) || _pkgs[id] == PkgStatus.done) return true;
+    if (!canRun(id)) {
+      lastDownloadBlock = 'ram';
+      notifyListeners();
+      return false;
+    }
+    lastDownloadBlock = null;
     _pkgs[id] = PkgStatus.downloading;
     _progress[id] = 0;
     _downloadEverStarted = true;
@@ -310,6 +352,7 @@ class AppState extends ChangeNotifier {
       _ensureTicker();
     }
     notifyListeners();
+    return true;
   }
 
   void batchDownload() {

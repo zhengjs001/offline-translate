@@ -212,11 +212,18 @@ class _ResourcesPageState extends State<ResourcesPage> {
     );
   }
 
+  /// 点「下载」。机型档位不满足时不进入下载态，直接用原型已有 toast 提示，
+  /// 不新增禁用按钮样式（原型没有「设备不支持」这种视觉）。
+  void _startPkg(String id) {
+    if (_state.startDownload(id)) return;
+    showProtoToast(context, context.t('toast.ramLow'));
+  }
+
   Widget _pkgActions({required Palette p, required String id}) {
     final status = _state.status(id);
     if (status == PkgStatus.idle) {
       return Row(children: [
-        _Btn(label: context.t('res.download'), icon: 'download', primary: true, p: p, onTap: () => _state.startDownload(id)),
+        _Btn(label: context.t('res.download'), icon: 'download', primary: true, p: p, onTap: () => _startPkg(id)),
       ]);
     }
     if (status == PkgStatus.downloading || status == PkgStatus.paused) {

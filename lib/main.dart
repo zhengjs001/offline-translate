@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'app/app.dart';
 import 'core/app_state.dart';
+import 'core/device_tier.dart';
 import 'core/prefs.dart';
 import 'engine/model_downloader.dart';
 import 'engine/package_index.dart';
@@ -44,6 +45,19 @@ Future<void> main() async {
       if (spec.kind == 'tts') idMap['tts'] = spec.id;
     }
     await state.attachDownloader(downloader, idMap: idMap);
+
+    // 二期 W8：机型档位过滤——按 index 里的 minDeviceRamMb 判断哪些包跑得动。
+    // 探测失败（拿不到内存）就不注入，AppState 会一律放行。
+    final ramMb = await DeviceProbe.totalRamMb();
+    if (ramMb != null) {
+      state.configureDeviceLimits(
+        ramMb: ramMb,
+        minRamByUiId: {
+          for (final spec in snapshot.packages)
+            if (spec.kind == 'asr' || spec.kind == 'tts') spec.kind: spec.minDeviceRamMb,
+        },
+      );
+    }
   } catch (_) {
     // 目录不可用等异常：保持一期模拟进度，保证 App 可用。
   }

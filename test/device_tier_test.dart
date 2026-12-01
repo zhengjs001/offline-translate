@@ -1,0 +1,81 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_translate/core/app_state.dart';
+import 'package:offline_translate/core/device_tier.dart';
+
+void main() {
+  group('机型档位', () {
+    test('分档边界：4500 / 6500', () {
+      expect(const DeviceInfo(3999).tier, DeviceTier.low);
+      expect(const DeviceInfo(4500).tier, DeviceTier.mid, reason: '4.5GB 已不属于低档');
+      expect(const DeviceInfo(6499).tier, DeviceTier.mid);
+      expect(const DeviceInfo(6500).tier, DeviceTier.high);
+    });
+
+    test('canUse 按门槛放行 / 拦截', () {
+      expect(const DeviceInfo(4000).canUse(4500), isFalse);
+      expect(const DeviceInfo(4500).canUse(4500), isTrue);
+      expect(const DeviceInfo(4000).canUse(0), isTrue, reason: '无门槛的包永远可用');
+    });
+
+    test('未探测到内存时一律放行（探测失败不能锁死功能）', () {
+      final state = AppState();
+      expect(state.deviceRamMb, isNull);
+      expect(state.canRun('asr'), isTrue);
+      expect(state.startDownload('asr'), isTrue);
+      expect(state.status('asr'), PkgStatus.downloading);
+      state.dispose();
+    });
+
+    test('4GB 机型点下载被拦：返回 false、状态不变、给出原因', () {
+      final state = AppState()
+        ..configureDeviceLimits(
+          ramMb: 3900, // 4GB 标称机系统上报约 3.6~3.9GB
+          minRamByUiId: {'asr': 4500, 'tts': 4500},
+        );
+
+      expect(state.canRun('asr'), isFalse);
+      expect(state.startDownload('asr'), isFalse);
+      expect(state.lastDownloadBlock, 'ram');
+      expect(state.status('asr'), PkgStatus.idle, reason: '被拦下不应进入下载态');
+      expect(state.progress('asr'), 0);
+
+      state.dispose();
+    });
+
+    test('满足门槛时正常进入下载态', () {
+      final state = AppState()
+        ..configureDeviceLimits(
+          ramMb: 8000,
+          minRamByUiId: {'asr': 4500, 'tts': 4500},
+        );
+
+      expect(state.startDownload('asr'), isTrue);
+      expect(state.status('asr'), PkgStatus.downloading);
+      expect(state.lastDownloadBlock, isNull);
+
+      state.dispose();
+    });
+
+    test('没有门槛的包不受低内存影响', () {
+      final state = AppState()
+        ..configureDeviceLimits(ramMb: 2000, minRamByUiId: const {});
+
+      expect(state.startDownload('asr'), isTrue);
+      expect(state.status('asr'), PkgStatus.downloading);
+
+      state.dispose();
+    });
+
+    test('已完成的包不受拦截影响（不重复下载也不报错）', () {
+      final state = AppState()
+        ..configureDeviceLimits(ramMb: 3900, minRamByUiId: {'asr': 4500});
+      // 直接置为 done，模拟「低内存机型上已经装好的旧包」
+      state.prepareReady();
+
+      expect(state.startDownload('asr'), isTrue, reason: '已完成无需拦截');
+      expect(state.status('asr'), PkgStatus.done);
+
+      state.dispose();
+    });
+  });
+}
