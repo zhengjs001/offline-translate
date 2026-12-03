@@ -8,6 +8,7 @@ import 'package:record/record.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
+import '../../core/bt_service.dart';
 import '../../core/speak_action.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
@@ -26,6 +27,7 @@ import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
 import 'listen_queue.dart';
 import 'listen_record_bar.dart';
+import 'listen_speak.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
@@ -109,6 +111,68 @@ class _ListenPageState extends State<ListenPage> {
 
   final TranslatorEngine _mt = MlkitTranslatorEngine();
   late final PipelineA _pipeline = PipelineA(_mt);
+
+  /// 自动播报队列（只有一格待播槽位，见 [ListenSpeak]）。
+  ///
+  /// 同声传译的产品定义是「听到译文」：只把字打在屏幕上，用户还得盯着看，
+  /// 一边听一边看就失去了同传的意义。所以**接了耳机就自动念**，让耳机里
+  /// 就是翻译后的声音。
+  ///
+  /// 为什么必须接耳机（和面对面页同一条）：外放出来的译文会被同一台手机的
+  /// 麦克风收进去，下一句就变成「自己念给自己听」，识别结果一路自我复读。
+  late final ListenSpeak _speaker = ListenSpeak((text, lang) async {
+    final r = await TtsService.instance.speak(text, lang: lang);
+    _warnOnce(r);
+    // `speak` 在**开始播放**时就返回了，不等念完。这句不等，下一句一提交就会
+    // 直接打断当前这句（同一个 AudioPlayer，play 会先 stop），用户听到的是
+    // 每句只念半个字。所以这里等到真的念完再让队列取下一句。
+    if (r == TtsOutcome.playing) await _waitUntilSilent();
+  });
+
+  /// 等到当前这句念完（[TtsService.speaking] 归位）。
+  ///
+  /// 用监听而不是轮询：播报时长是估出来的（按时长定时器），轮询要么太密要么
+  /// 漏拍。40s 只作兜底 —— 真挂住了也不能让队列永远卡死。
+  Future<void> _waitUntilSilent() async {
+    final n = TtsService.instance.speaking;
+    final done = Completer<void>();
+    void onChange() {
+      if (n.value == null && !done.isCompleted) done.complete();
+    }
+
+    n.addListener(onChange);
+    try {
+      if (n.value != null) {
+        await done.future.timeout(
+          const Duration(seconds: 40),
+          onTimeout: () {},
+        );
+      }
+    } finally {
+      n.removeListener(onChange);
+    }
+  }
+
+  /// 自动播报的失败提示只弹一次。
+  ///
+  /// 自动播报最大的坑是**静默失败**：资源包没下、目标语不在 TTS 支持的 8 种
+  /// 里、音素表缺件 —— 全都表现为「识别翻译都正常，就是没声音」，用户完全
+  /// 无从判断该去修什么。手动喇叭按钮会弹 toast，自动路径没人点按钮，就得
+  /// 自己说一次；但不能每句都弹（一场会几十句，屏幕会被 toast 糊满）。
+  bool _speakWarned = false;
+
+  void _warnOnce(TtsOutcome r) {
+    if (_speakWarned || !mounted) return;
+    final String? key = switch (r) {
+      TtsOutcome.noModel => 'toast.ttsMissing',
+      TtsOutcome.unsupported => 'toast.ttsUnsupported',
+      TtsOutcome.failed => 'toast.ttsFail',
+      _ => null,
+    };
+    if (key == null) return;
+    _speakWarned = true;
+    showProtoToast(context, context.t(key));
+  }
 
   bool get _asrLoading => AsrService.instance.loading;
   bool get _asrReady => AsrService.instance.ready;
@@ -237,6 +301,10 @@ class _ListenPageState extends State<ListenPage> {
     _vad.onSegment = null;
     // 页面没了就没人消费队列了，留着只会让 worker 往死掉的 State 里 setState。
     _segments.clear();
+    // 离开页面就别再念了：待播的清掉，正在念的也停掉（不然人已经回到首页，
+    // 耳机里还在念上一句）。
+    _speaker.clear();
+    unawaited(TtsService.instance.stop());
     _scroll.dispose();
     // 收掉前台服务与通知：不 stop 会留下一条永远「正在同声传译」的假通知，
     // 还会白持一把唤醒锁。
@@ -476,12 +544,38 @@ class _ListenPageState extends State<ListenPage> {
       // 无 GMS / 语种模型缺失：保留原文，译文留空由气泡占位。
     }
     if (!mounted) return;
+    final text = mt.isEmpty ? '—' : mt;
     setState(() {
-      _bubbles.add((src: src, mt: mt.isEmpty ? '—' : mt));
+      _bubbles.add((src: src, mt: text));
       _partial = null;
     });
     // 新记录必须露出来：即使用户正在往上翻，这一句也要给到眼前。
     _followEnd(force: true);
+    _autoSpeak(text, pair.$2);
+  }
+
+  /// 接了耳机就把这句译文念出来；没接只上屏。
+  ///
+  /// 播报不阻塞识别队列：`speak` 内部是「合成完再播」，一句 2~4s，如果在这里
+  /// await 它，下一句的识别就得排队等 —— 屏幕上的字幕会跟着卡。所以只投进
+  /// [ListenSpeak] 的槽位，由它自己串行念。
+  void _autoSpeak(String text, String lang) {
+    if (!mounted) return;
+    if (text.isEmpty || text == '—') return;
+    final st = AppScope.of(context);
+    if (st.deviceConnected) {
+      _speaker.submit(text, lang);
+      return;
+    }
+    // 蓝牙没连着不代表没戴耳机：有线 / USB-C 耳机不在蓝牙体系里，要看系统当前
+    // 的音频输出路由。少这一步，有线耳机用户就会「接了耳机还是没有播报」。
+    unawaited(_speakIfWired(st.bt, text, lang));
+  }
+
+  Future<void> _speakIfWired(BtService bt, String text, String lang) async {
+    if (!await bt.hasExternalAudio()) return;
+    if (!mounted) return;
+    _speaker.submit(text, lang);
   }
 
   /// 暂停：只停麦克风，**不结束会话**。

@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -112,6 +114,11 @@ class BtBridge(private val activity: Activity, messenger: BinaryMessenger) :
                 }.isSuccess
                 result.success(ok)
             }
+            "audioOut" -> {
+                // 有线 / USB-C 耳机不在蓝牙体系里，只看 BtService.connected 会把
+                // 「戴着耳机」判成「外放」，自动播报就被关掉了。
+                result.success(externalAudioOut())
+            }
             "requestPerms" -> {
                 requestConnectPermission()
                 result.success(true)
@@ -140,6 +147,37 @@ class BtBridge(private val activity: Activity, messenger: BinaryMessenger) :
         Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
             activity.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) ==
             PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 当前是否有外接音频输出（有线耳机 / USB 耳机 / 蓝牙耳机 / 助听器）。
+     *
+     * 为什么不复用 [statusNow] 的 connected：那一路只管经典蓝牙，有线耳机、
+     * USB-C 耳机根本不出现在 BluetoothAdapter 里。自动播报要靠这个判断「用户
+     * 戴了耳机」，用蓝牙状态代替就会让有线用户永远拿不到播报。
+     *
+     * 只读当前路由，不改任何会话状态 —— 播报前问一次是安全的。
+     */
+    private fun externalAudioOut(): Boolean {
+        val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return false
+        val kinds = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_HEARING_AID,
+        )
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in kinds }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isWiredHeadsetOn || am.isBluetoothA2dpOn || am.isBluetoothScoOn
+            }
+        }.getOrDefault(false)
+    }
 
     private fun statusNow(): Map<String, Any?> {
         val a = adapter()

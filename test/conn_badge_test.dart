@@ -90,7 +90,7 @@ void main() {
     });
 
     testWidgets('${c.name}：重新连上也要立刻变回「已连接」', (tester) async {
-      final state = await open(tester, c.route);
+      await open(tester, c.route);
       await _pushState(_state(connected: false));
       await tester.pump();
       expect(find.text('未连接'), findsOneWidget);

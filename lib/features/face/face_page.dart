@@ -293,7 +293,11 @@ class _FacePageState extends State<FacePage> {
   Future<void> _autoSpeak(String text, String lang) async {
     if (text.isEmpty || text == '—') return;
     if (!mounted) return;
-    if (!AppScope.of(context).deviceConnected) return;
+    final st = AppScope.of(context);
+    // 蓝牙状态只覆盖经典蓝牙，有线 / USB-C 耳机要问系统当前输出路由，
+    // 否则「接了耳机还是不念」。
+    if (!st.deviceConnected && !await st.bt.hasExternalAudio()) return;
+    if (!mounted) return;
     try {
       await TtsService.instance.speak(text, lang: lang);
     } catch (_) {

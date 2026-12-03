@@ -129,6 +129,26 @@ class BtService extends ChangeNotifier {
     }
   }
 
+  /// 当前有没有外接音频输出（有线耳机 / USB 耳机 / 蓝牙耳机 / 助听器）。
+  ///
+  /// 和 [connected] 是两件事：那个只反映**经典蓝牙**，有线、USB-C 耳机压根不在
+  /// 蓝牙体系里。自动播报要靠「用户戴了耳机」来决定念不念 —— 外放会被同一台
+  /// 手机的麦克风录进下一句，所以没耳机时宁可不念。用蓝牙状态代替这个判断，
+  /// 有线耳机用户就会被当成外放，永远等不到播报。
+  ///
+  /// 每次现查（原生侧只读一遍当前路由，几十微秒），不做缓存：插拔耳机要立刻
+  /// 生效，缓存反而会滞后。
+  Future<bool> hasExternalAudio() async {
+    if (_disposed) return false;
+    try {
+      return await _ch.invokeMethod<bool>('audioOut') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
   /// 跳系统蓝牙设置。App 内不再维护自己的蓝牙页 —— 配对、重连、改名字本来
   /// 都是系统的事，抄一份只会跟着各 ROM 打架。
   Future<bool> openSettings() async {
