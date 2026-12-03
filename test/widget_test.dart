@@ -11,6 +11,7 @@ import 'package:offline_translate/core/text_utils.dart';
 import 'package:offline_translate/features/noise/noise_audio.dart';
 import 'package:offline_translate/features/noise/noise_page.dart';
 import 'package:offline_translate/features/shared/proto_dialogs.dart';
+import 'package:offline_translate/features/shared/proto_icon.dart';
 import 'package:offline_translate/features/shared/proto_widgets.dart';
 
 /// 原型手机视口 390×844（screen-frame 370×824），测试按此尺寸。
@@ -18,7 +19,7 @@ Future<void> pumpPhone(WidgetTester tester, {AppState? state}) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(OfflineTranslateApp(state: state));
+  await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
   await tester.pump();
 }
 
@@ -89,7 +90,7 @@ void main() {
     tester.view.viewPadding = const FakeViewPadding(top: 43);
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(const OfflineTranslateApp());
+    await tester.pumpWidget(const OfflineTranslateApp(skipConsent: true));
     await tester.pumpAndSettle();
 
     double topOf(String text) {
@@ -116,7 +117,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     tester.view.viewPadding = const FakeViewPadding(bottom: 34);
     addTearDown(tester.view.reset);
-    await tester.pumpWidget(const OfflineTranslateApp());
+    await tester.pumpWidget(const OfflineTranslateApp(skipConsent: true));
     await tester.pump();
 
     // 无 inset 机型行底 = 844；有 34px 手势条时应整体上移，"首页"标签不得落在底部 34px 内。
@@ -188,21 +189,32 @@ void main() {
     expect(find.text('取消'), findsNothing);
   });
 
-  testWidgets('清缓存后占用显示 0 MB', (tester) async {
+  testWidgets('清缓存：占用是真的，且点了有反应（不是死机）', (tester) async {
     await pumpPhone(tester);
 
     await tester.tap(find.text('我的').last);
     await tester.pumpAndSettle();
-    expect(find.text('24.8 MB'), findsOneWidget);
+
+    // 占用已改成**真实测量**（`AppWipe.measureBytes`）：原来那个写死的
+    // 24.8 MB 是假的，用户点「清除」看到数字掉到 0，其实一个字节都没删。
+    // 测试宿主上 path_provider 通道不注册，测量会**永不回包**（不是抛异常），
+    // 所以这条同时守住两件事：
+    //   ① 页面上不再有编出来的假占用；
+    //   ② 测量有 3s 兜底超时，点了「清理缓存」不会像死机一样毫无反应。
+    expect(find.text('24.8 MB'), findsNothing, reason: '不该再有编出来的假占用');
+    expect(find.text('0 MB'), findsOneWidget);
 
     await tester.tap(find.text('清理缓存').first);
+    await tester.pump();
+    // 推进 fake 时钟跨过 _measure 的兜底超时。
+    await tester.pump(const Duration(seconds: 4));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('清除').last);
-    await tester.pumpAndSettle();
+    expect(find.text('清除'), findsOneWidget, reason: '确认弹窗必须真的弹出来');
+    expect(find.text('取消'), findsOneWidget);
 
-    expect(find.text('0 MB'), findsOneWidget);
-    // toast 1800ms，避免 pending timer。
-    await tester.pump(const Duration(milliseconds: 1900));
+    // 取消掉，避免后续 fail 时留一个未完成的路由。
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
   });
 
   testWidgets('历史详情展示被点击记录的实际内容', (tester) async {
@@ -239,6 +251,109 @@ void main() {
       tester.getTopLeft(find.text('来源 ').first).dx,
       lessThan(30),
       reason: '元信息须贴左；Column 默认 crossAxisAlignment.center 会把 Wrap 居中',
+    );
+  });
+
+  testWidgets('记录详情：同声听译按气泡渲染，语言对取自记录本身', (tester) async {
+    final state = AppState()..prepareReady();
+    state.addHistory(const HistoryEntry(
+      type: '同声听译',
+      summary: '同声听译 · 中文→English',
+      meta: '3 句 · 09:05',
+      src: '你现在在哪里？',
+      mt: 'Where are you now?',
+      key: 'listen-detail',
+      srcLang: 'zh',
+      tgtLang: 'en',
+      lines: [
+        HistoryLine(src: '你现在在哪里？', mt: 'Where are you now?'),
+        HistoryLine(src: '我在楼下等你。', mt: 'I am waiting downstairs.'),
+        HistoryLine(src: '好的，马上到。', mt: 'OK, be right there.'),
+      ],
+    ));
+    await pumpPhone(tester, state: state);
+
+    await tester.tap(find.text('历史记录').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('同声听译 · 中文→English').first);
+    await tester.pumpAndSettle();
+
+    // 原型 renderHistoryDetail()：type==='listen' 走 bub-wrap + bubbleHTML，
+    // 一句一个 .bubble，不是两张 .detail-card。
+    expect(find.byType(ChatBubble), findsNWidgets(3));
+    expect(find.text('原文 · 中文'), findsNothing, reason: '听译记录不该退化成双卡');
+    expect(find.text('我在楼下等你。'), findsOneWidget);
+    // 语种胶囊来自记录自身（srcLang/tgtLang），不是当前页面的选择。
+    expect(find.text('中文'), findsOneWidget);
+    expect(find.text('English'), findsOneWidget);
+    expect(find.text('09:05'), findsOneWidget);
+    // 单向类型（同声听译）的语种栏保持单箭头，别被面对面的双向箭头带跑。
+    expect(
+      find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'arrowR'),
+      findsOneWidget,
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'swap'),
+      findsNothing,
+    );
+  });
+
+  testWidgets('记录详情：面对面按左右对话行渲染', (tester) async {
+    final state = AppState()..prepareReady();
+    state.addHistory(const HistoryEntry(
+      type: '面对面',
+      summary: '面对面 · 中文→English',
+      meta: '2 句 · 10:12',
+      src: '请问洗手间在哪里？',
+      mt: 'Where is the restroom?',
+      key: 'face-detail',
+      srcLang: 'zh',
+      tgtLang: 'en',
+      lines: [
+        HistoryLine(src: '请问洗手间在哪里？', mt: 'Where is the restroom?'),
+        HistoryLine(src: 'The restroom is around the corner.', mt: '洗手间就在拐角处。', right: true),
+      ],
+    ));
+    await pumpPhone(tester, state: state);
+
+    await tester.tap(find.text('历史记录').first);
+    await tester.pumpAndSettle();
+    // 面对面是双向对话：列表标题用双箭头，其余类型仍是单向箭头。
+    expect(find.text('面对面 · 中文⇄English'), findsOneWidget);
+    await tester.tap(find.text('面对面 · 中文⇄English').first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ChatBubble), findsNothing, reason: '面对面走 .face-row，不是气泡');
+    expect(find.text('请问洗手间在哪里？'), findsOneWidget);
+    expect(find.text('洗手间就在拐角处。'), findsOneWidget);
+
+    // 详情页语种栏同样用双箭头（原型是 swap 图标，不是 arrowR）。
+    expect(
+      find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'swap'),
+      findsOneWidget,
+      reason: '面对面详情要用双箭头',
+    );
+    expect(
+      find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'arrowR'),
+      findsNothing,
+    );
+
+    // 左右分侧：右侧说话人的气泡贴右，左侧的贴左（喇叭在气泡外侧）。
+    // 不能比文本 dx —— 右侧那句原文长，气泡本身就接近满宽。
+    Rect bubbleOf(String text) => tester.getRect(
+          find.ancestor(of: find.text(text), matching: find.byType(Container)).first,
+        );
+    expect(bubbleOf('洗手间就在拐角处。').right, greaterThan(300), reason: '右侧气泡须贴右');
+    expect(bubbleOf('请问洗手间在哪里？').left, lessThan(100), reason: '左侧气泡须贴左');
+
+    // 回看场景整块可点：用户反馈喇叭小圆「不太容易点到」，气泡本身也要能点播报。
+    expect(
+      find.ancestor(
+        of: find.text('洗手间就在拐角处。'),
+        matching: find.byWidgetPredicate((w) => w is GestureDetector && w.onTap != null),
+      ),
+      findsWidgets,
+      reason: '面对面行的气泡要挂播报手势，不必去瞄外侧的小圆',
     );
   });
 

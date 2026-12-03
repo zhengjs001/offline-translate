@@ -4,14 +4,106 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../engine/model_downloader.dart';
+import '../engine/mlkit_engine.dart';
+import '../engine/translator_engine.dart';
+import 'app_wipe.dart';
 import 'device_tier.dart';
+import 'app_links.dart';
+import 'download_foreground.dart';
+import 'lang_download_hub.dart';
+import 'lang_retry_queue.dart';
+import 'languages.dart';
 import 'prefs.dart';
+import 'promo_shots.dart';
 
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
 enum PkgStatus { idle, downloading, paused, done }
 
 /// 界面语言选项（原型 LANG_APP_OPTS：跟随系统 / 简体中文 / English）。
 enum AppLang { follow, zh, en }
+
+/// 拍照历史里的一块译文（归一化包围盒 + 译文）。
+///
+/// 只存渲染「拍照后」所需的四要素，不依赖 domain 层的结果类型 ——
+/// `core` 被 `domain` 引用，反向再引用会形成循环。
+class HistoryShotBlock {
+  final double left, top, width, height;
+  final String mt;
+
+  /// 原文走向与 RTL 标记（历史兼容旧存档：缺省 0 / false）。
+  final int angle;
+  final bool rtl;
+
+  const HistoryShotBlock({
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+    required this.mt,
+    this.angle = 0,
+    this.rtl = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'l': left, 't': top, 'w': width, 'h': height, 'm': mt,
+        'a': angle, 'r': rtl,
+      };
+
+  static HistoryShotBlock fromJson(Map<String, dynamic> j) => HistoryShotBlock(
+        left: (j['l'] as num?)?.toDouble() ?? 0,
+        top: (j['t'] as num?)?.toDouble() ?? 0,
+        width: (j['w'] as num?)?.toDouble() ?? 0,
+        height: (j['h'] as num?)?.toDouble() ?? 0,
+        mt: (j['m'] as String?) ?? '',
+        angle: (j['a'] as num?)?.toInt() ?? 0,
+        rtl: (j['r'] as bool?) ?? false,
+      );
+}
+
+/// 一条会话记录里的一句话（原文 + 译文 + 左右侧）。
+///
+/// 同声听译一次会话会攒下多个气泡，面对面还会左右分侧；只存一条 src/mt
+/// 的话，记录详情只能退化成「一段原文 + 一段译文」的双卡，跟原型对不上。
+class HistoryLine {
+  final String src;
+  final String mt;
+
+  /// 面对面用：true = 右侧说话人（原型 `.face-row.right`）。
+  final bool right;
+
+  /// [mt] 是哪种语言。
+  ///
+  /// 面对面是双向的：左侧那行译文是目标语，右侧那行译文是源语。只靠记录里的
+  /// 一对 srcLang/tgtLang 推不出来，而播报必须知道语言（中文文本配英文音素表
+  /// 合成为空，表现为「没有可播报的内容」）。旧存档没有这个字段，由调用方按
+  /// 「right ? srcLang : tgtLang」兜底。
+  final String? mtLang;
+
+  const HistoryLine({
+    required this.src,
+    required this.mt,
+    this.right = false,
+    this.mtLang,
+  });
+
+  Map<String, dynamic> toJson() => {
+        's': src,
+        'm': mt,
+        if (right) 'r': true,
+        if (mtLang != null) 'l': mtLang,
+      };
+
+  static HistoryLine fromJson(Map<String, dynamic> j) => HistoryLine(
+        src: (j['s'] as String?) ?? '',
+        mt: (j['m'] as String?) ?? '',
+        right: (j['r'] as bool?) ?? false,
+        mtLang: j['l'] as String?,
+      );
+
+  /// 这一行译文的语言：优先用存下来的，旧存档按侧别推。
+  String langOf({required String srcLang, required String tgtLang}) =>
+      mtLang ?? (right ? srcLang : tgtLang);
+}
 
 class HistoryEntry {
   final String type; // listen / text / camera / face
@@ -21,6 +113,32 @@ class HistoryEntry {
   final String mt;
   final String key; // 去重键
 
+  /// 逐句内容。为空时调用方用 [src]/[mt] 兜成单句（旧存档兼容）。
+  final List<HistoryLine> lines;
+
+  /// 记录自己的语言对（ISO 639-1）。详情页顶部胶囊按记录展示，
+  /// 不能读当前页面的选择——用户可能已经换成别的语种了。
+  final String srcLang, tgtLang;
+
+  /// 拍照原文图片在 App 私有目录下的绝对路径（W11）。
+  ///
+  /// 只有真实拍摄成功才有值；示例图 / 降级路径为 null，历史详情据此
+  /// 决定是否渲染「拍照前 / 拍照后」对比区（无图时保持原型布局）。
+  final String? imagePath;
+
+  /// 译文原地替换后的图片路径。有值时历史详情直接展示它，所见即当时所存。
+  final String? renderedPath;
+
+  /// 逐块译文（含位置），用于在历史详情里重建「拍照后」的叠加效果（旧存档降级）。
+  final List<HistoryShotBlock> blocks;
+
+  /// 原图像素尺寸（不知道时为 0）。
+  ///
+  /// 记下来是为了让历史详情能用 `AspectRatio(imageW / imageH)` 精确复现
+  /// 图片框：此时 `BoxFit.contain` 的绘制矩形正好等于外框，包围盒可以直接
+  /// 按外框换算，不需要再猜长宽比。
+  final int imageW, imageH;
+
   const HistoryEntry({
     required this.type,
     required this.summary,
@@ -28,7 +146,19 @@ class HistoryEntry {
     required this.src,
     required this.mt,
     required this.key,
+    this.lines = const [],
+    this.srcLang = 'zh',
+    this.tgtLang = 'en',
+    this.imagePath,
+    this.renderedPath,
+    this.blocks = const [],
+    this.imageW = 0,
+    this.imageH = 0,
   });
+
+  /// 渲染用：有逐句数据就用它，否则退化成单句。
+  List<HistoryLine> get effectiveLines =>
+      lines.isNotEmpty ? lines : [HistoryLine(src: src, mt: mt)];
 
   /// 短键名压缩存档体积（历史可达 200 条，长键名会让 JSON 明显膨胀）。
   Map<String, dynamic> toJson() => {
@@ -38,25 +168,60 @@ class HistoryEntry {
         'm': meta,
         's': src,
         'mt': mt,
+        if (imagePath != null && imagePath!.isNotEmpty) 'img': imagePath,
+        if (renderedPath != null && renderedPath!.isNotEmpty) 'rp': renderedPath,
+        if (imageW > 0) 'iw': imageW,
+        if (imageH > 0) 'ih': imageH,
+        if (blocks.isNotEmpty) 'b': blocks.map((b) => b.toJson()).toList(),
+        if (lines.isNotEmpty) 'ln': lines.map((l) => l.toJson()).toList(),
+        if (srcLang != 'zh') 'sl': srcLang,
+        if (tgtLang != 'en') 'tl': tgtLang,
       };
 
   /// 容错解析：字段缺失取空串，由调用方按 key 过滤掉无效行。
-  factory HistoryEntry.fromJson(Map<String, dynamic> j) => HistoryEntry(
-        type: j['t'] as String? ?? 'text',
-        summary: j['su'] as String? ?? '',
-        meta: j['m'] as String? ?? '',
-        src: j['s'] as String? ?? '',
-        mt: j['mt'] as String? ?? '',
-        key: j['k'] as String? ?? '',
-      );
+  factory HistoryEntry.fromJson(Map<String, dynamic> j) {
+    final img = j['img'] as String?;
+    return HistoryEntry(
+      type: j['t'] as String? ?? 'text',
+      summary: j['su'] as String? ?? '',
+      meta: j['m'] as String? ?? '',
+      src: j['s'] as String? ?? '',
+      mt: j['mt'] as String? ?? '',
+      key: j['k'] as String? ?? '',
+      imagePath: (img == null || img.isEmpty) ? null : img,
+      renderedPath: j['rp'] as String?,
+      imageW: (j['iw'] as num?)?.toInt() ?? 0,
+      imageH: (j['ih'] as num?)?.toInt() ?? 0,
+      blocks: ((j['b'] as List?) ?? const [])
+          .map((e) => HistoryShotBlock.fromJson((e as Map).cast<String, dynamic>()))
+          .toList(),
+      lines: ((j['ln'] as List?) ?? const [])
+          .map((e) => HistoryLine.fromJson((e as Map).cast<String, dynamic>()))
+          .toList(),
+      srcLang: (j['sl'] as String?) ?? 'zh',
+      tgtLang: (j['tl'] as String?) ?? 'en',
+    );
+  }
 }
 
 /// W4 全局桩状态源：设备连接 / 资源包 / 主题语言 / 历史 / 下载锁。
 /// 一期默认「未连接 / 未下载」对齐原型；二期替换为真实仓库与门控实现。
 class AppState extends ChangeNotifier {
   bool _deviceConnected = false;
-  final Map<String, PkgStatus> _pkgs = {'asr': PkgStatus.idle, 'tts': PkgStatus.idle};
-  final Map<String, double> _progress = {'asr': 0, 'tts': 0};
+
+  /// 必装资源包（听译 / 面对面依赖）。
+  ///
+  /// MT 不在这里：它是「三选一」的引擎选择，用户可能永远不装 Qwen 包，
+  /// 把它算进「资源就绪」会让下载完成提示与门控永远等不到。
+  static const requiredPkgIds = {'asr', 'tts'};
+
+  final Map<String, PkgStatus> _pkgs = {
+    'asr': PkgStatus.idle,
+    'tts': PkgStatus.idle,
+    'mt1': PkgStatus.idle,
+    'mt2': PkgStatus.idle,
+  };
+  final Map<String, double> _progress = {'asr': 0, 'tts': 0, 'mt1': 0, 'mt2': 0};
   final List<HistoryEntry> _history = [];
   /// 各翻译屏语种对（route → (srcCode, tgtCode)），对齐原型按角色存储。
   final Map<String, (String src, String tgt)> _langPairs = {};
@@ -64,8 +229,10 @@ class AppState extends ChangeNotifier {
   AppLang _appLang = AppLang.follow;
   bool _enteredResViaGate = false;
   bool _downloadEverStarted = false;
-  /// 我的页缓存占用（原型首屏 24.8 MB，清除后 0 MB）。
-  double _cacheMB = 24.8;
+
+  /// App 实际占用字节数。进入「我的」页时测一次真实值（原来写死 24.8 MB，
+  /// 用户点「清除」看到数字掉到 0，其实一个字节都没删）。
+  int _dataBytes = 0;
   Timer? _ticker;
 
   /// 二期 W8：注入真实下载引擎后，状态与进度由引擎驱动；
@@ -85,6 +252,7 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   static const _kTheme = 'ui.themeMode';
   static const _kAppLang = 'ui.appLang';
+  static const _kConsent = 'legal.consent';
   static const _kLangPairs = 'ui.langPairs';
   static const _kHistory = 'app.history';
 
@@ -92,6 +260,9 @@ class AppState extends ChangeNotifier {
   static const maxHistoryEntries = 200;
 
   KeyValueStore? _store;
+
+  /// 用户已同意的协议版本（null = 从未同意，首启会拦在同意页）。
+  String? _consentVersion;
 
   /// 恢复上次退出时的界面偏好与历史。
   ///
@@ -106,6 +277,7 @@ class AppState extends ChangeNotifier {
         'system' => ThemeMode.system,
         _ => _themeMode,
       };
+      _consentVersion = await store.read(_kConsent);
       final lang = await store.read(_kAppLang);
       _appLang = AppLang.values.firstWhere(
         (e) => e.name == lang,
@@ -184,6 +356,18 @@ class AppState extends ChangeNotifier {
   /// 最近一次下载被拦下的原因（`ram`）；成功或未拦截时为 null。
   String? lastDownloadBlock;
 
+  /// 下载中途失败（引擎 failed 态）的信息，供资源页弹一次提示。
+  ///
+  /// 失败在 `_applyTask` 里原本被静默映射成 idle，用户只看到按钮回到「下载」，
+  /// 不知道是断网、服务端拒绝还是文件损坏。这里把引擎错误码带出来。
+  String? lastDownloadFailure;      // 引擎错误码：io / http_xxx / sha / manifest_xxx
+  String? lastDownloadFailureId;    // 对应 UI 包 id
+  int _failureSeq = 0;
+  /// 每次「新一轮下载中的新失败」+1；UI 记录已展示的序号，避免同一失败重复弹。
+  int get failureSeq => _failureSeq;
+  /// 只有点下载 / 续传时才解锁一次失败提示；restart 恢复的旧失败态不弹。
+  bool _failureArmed = false;
+
   int? get deviceRamMb => _deviceRamMb;
 
   /// 注入设备物理内存与各包门槛（main 启动时按 index 计算后调用）。
@@ -215,6 +399,8 @@ class AppState extends ChangeNotifier {
     _downloader = downloader;
     _idMap = idMap;
     _revIdMap = {for (final e in idMap.entries) e.value: e.key};
+    // 通知文案：引擎层只管「现在在不在收字节」，话术归这里（要跟随 App 语言）。
+    downloader.noticeBuilder = _downloadNotice;
     await downloader.restore();
     _dlSub?.cancel();
     _dlSub = downloader.changes.listen((t) {
@@ -235,6 +421,163 @@ class AppState extends ChangeNotifier {
 
   bool get hasRealDownloader => _downloader != null;
 
+  /// 前台服务通知的文案（中 / 英）。
+  ///
+  /// 入参是正在下载的**引擎任务 id**（如 `asr.qwen3-asr-0.6b`），所以只能按前缀
+  /// 判类别，不能反查 UI 的 asr/tts/mt1 —— 那几个 id 是 UI 侧的叫法。
+  String _downloadNotice(List<String> activeIds, int done, int total) {
+    final en = _appLang == AppLang.en;
+    final pct = total > 0 ? ' ${(done * 100) ~/ total}%' : '';
+    if (activeIds.length > 1) {
+      return en
+          ? 'Downloading ${activeIds.length} packages$pct'
+          : '正在下载 ${activeIds.length} 个资源包$pct';
+    }
+    final id = activeIds.isEmpty ? '' : activeIds.first;
+    final name = id.startsWith('asr')
+        ? (en ? 'speech model' : '语音识别模型')
+        : id.startsWith('tts')
+            ? (en ? 'voice model' : '语音合成模型')
+            : id.startsWith('mt')
+                ? (en ? 'translation model' : '翻译模型')
+                : (en ? 'resource package' : '资源包');
+    return en ? 'Downloading $name$pct' : '正在下载$name$pct';
+  }
+
+  // ---------------------------------------------------------------------------
+  // 通知栏：两条下载链路合成一条
+  //
+  // 大包（asr / tts / mt，有真实字节）和语种模型（ML Kit 黑盒）各有各的状态
+  // 机，但通知栏只能有一条。谁在跑就显示谁；都在跑就说「2 项」，进度退回
+  // 不确定态 —— 语种没有真实字节，硬凑一个百分比只会显得假。
+  //
+  // 结束时分两种收尾，区别很重要：
+  //   - 全部成功 → 换成「已下载完成」留在通知栏，点击回资源页。App 内不做
+  //     任何可见指示（用户定的），用户切出去就再也看不到进度，这条通知是
+  //     他唯一的凭据。
+  //   - 有失败 / 有暂停 → 直接撤掉。留一条「已完成」是骗人。
+  // ---------------------------------------------------------------------------
+  String? _pkgNoticeText;
+  int _pkgDone = -1;
+  int _pkgTotal = -1;
+  bool _noticeShowing = false;
+
+  /// 供 main 构造 [ModelDownloader] 时注入。
+  ///
+  /// 不能让引擎直接调 `DownloadForeground`：大包下完会 `stop()`，而语种还在
+  /// 下 —— 通知被撤掉，用户以为全结束了。走这里合并两路状态再决定。
+  DownloadNoticeSink get pkgNoticeSink => _UnifiedNoticeSink(this);
+
+  void _pushNotice() {
+    final hub = _langHub;
+    final pkgActive = _pkgNoticeText != null;
+    final langActive =
+        hub != null && (hub.hasActive || hub.batchRunning || hub.busy);
+
+    if (!pkgActive && !langActive) {
+      if (!_noticeShowing) return;
+      _noticeShowing = false;
+      final failed = (hub?.sessionFailed ?? false) ||
+          lastDownloadFailure != null ||
+          _pkgs.values.contains(PkgStatus.paused);
+      if (failed) {
+        unawaited(DownloadForeground.stop());
+      } else {
+        unawaited(DownloadForeground.finish(_finishNoticeText()));
+      }
+      return;
+    }
+
+    _noticeShowing = true;
+    final String text;
+    var done = -1;
+    var total = -1;
+    if (pkgActive && langActive) {
+      text = _appLang == AppLang.en
+          ? 'Downloading 2 items'
+          : '正在下载 2 项资源';
+    } else if (pkgActive) {
+      text = _pkgNoticeText!;
+      done = _pkgDone;
+      total = _pkgTotal;
+    } else {
+      final h = hub!;
+      text = _langNoticeText(h);
+      // 语种没有字节数，进度按「已完成语种 / 总数」走。
+      if (h.batchRunning) {
+        done = h.batchDone;
+        total = h.batchTotal;
+      }
+    }
+    unawaited(DownloadForeground.sync(text: text, done: done, total: total));
+  }
+
+  String _finishNoticeText() =>
+      _appLang == AppLang.en ? 'Download complete' : '资源已下载完成';
+
+  String _langNoticeText(LangDownloadHub hub) {
+    final en = _appLang == AppLang.en;
+    if (hub.batchRunning) {
+      return en
+          ? 'Downloading language packs ${hub.batchDone}/${hub.batchTotal}'
+          : '正在下载语种包 ${hub.batchDone}/${hub.batchTotal}';
+    }
+    final code = hub.active;
+    final name = code == null ? '' : _langNameOf(code, en);
+    return en ? 'Downloading $name' : '正在下载$name';
+  }
+
+  String _langNameOf(String code, bool en) {
+    for (final l in Languages.available()) {
+      if (l.code == code) return en ? l.en : l.zh;
+    }
+    return code;
+  }
+
+  /// 冷启动对账：把「已下载」从**持久化标记**拉回**磁盘事实**。
+  ///
+  /// 为什么必须有：`done` 是上次运行时写进磁盘的，文件却可能已经不在（用户清过
+  /// 数据、系统清缓存），也可能服务端换过包、新清单多了文件（ASR 加
+  /// `token_embedding.bin` 那次旧包里就没有）。不核对就会出现两个页面互相打架：
+  /// 资源页读标记说「占用 917 MB、已是最新」，听译页读磁盘说「请先下载 ASR
+  /// 资源包」—— 用户看到的就是「明明下过了，怎么还让我下」。
+  ///
+  /// 只做浅校验（存在 + 大小），不算 SHA：917 MB 全量哈希要十几秒，不能挂在
+  /// 启动路径上。命中缺失 / 损坏就把包退回 idle，让「下载」按钮可点，
+  /// 已落盘的完好文件保留给续传跳过；深度校验仍归用户主动点的「检查更新」。
+  Future<void> reconcilePackages() async {
+    final dl = _downloader;
+    if (dl == null) return;
+    var changed = false;
+    for (final entry in _idMap.entries) {
+      if (_pkgs[entry.key] != PkgStatus.done) continue;
+      final integrity = await dl.verify(entry.value, deep: false);
+      if (integrity != PackageIntegrity.missing &&
+          integrity != PackageIntegrity.damaged) {
+        continue;
+      }
+      _pkgs[entry.key] = PkgStatus.idle;
+      _progress[entry.key] = 0;
+      // 引擎侧也要退 idle：它停在 done 的话 `start()` 会直接 return，按钮点了没反应。
+      dl.invalidate(entry.value);
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  /// 由使用方（听译页）上报「这个包在磁盘上不完整」，把 UI 与引擎一起退回 idle。
+  ///
+  /// 场景：资源页读的是持久化标记，写着「占用 917 MB、已是最新」；听译页读的是
+  /// 磁盘事实，发现缺 `token_embedding.bin`。两边各说各话，用户找不到下手的地方。
+  /// 退回 idle 后资源页出现「下载」，点一次就只补缺的文件（完好的跳过）。
+  void invalidatePackage(String uiId) {
+    if (_pkgs[uiId] != PkgStatus.done) return;
+    _pkgs[uiId] = PkgStatus.idle;
+    _progress[uiId] = 0;
+    _downloader?.invalidate(_taskId(uiId));
+    notifyListeners();
+  }
+
   /// 已下载资源包的真实占用（MB）。
   ///
   /// 仅 done 态有效：此时 `totalBytes` 已被 manifest 校正为真值，且每个文件
@@ -246,8 +589,65 @@ class AppState extends ChangeNotifier {
     return (t.totalBytes / (1024 * 1024)).round();
   }
 
+  /// 下载中进度条下方的「已下载 / 总量」体积（MB），对齐原型 .pkg-meta。
+  ///
+  /// 接了真实引擎时取任务的 receivedBytes / totalBytes（比按百分比反推更准，
+  /// manifest 拉到后 totalBytes 才是真值）；一期桩模式 / golden / 测试没有引擎，
+  /// 则按下面的桩值乘百分比推算。
+  ///
+  /// ASR 桩值取 **1100 MB**（真机读到的实际占用 ≈ 1.07 GB，卡片上按 fmtMB 显示
+  /// 成「1.1 GB」），不再是原型里的 512 MB——原型是早期估算。917 那一版是
+  /// 只算了主干权重、漏了配套文件，真机对账后才看到完整包是 1100 MB。
+  ({int done, int total}) downloadSizeMB(String uiId) {
+    const mb = 1024 * 1024;
+    final t = _downloader?.task(_taskId(uiId));
+    if (t != null && t.totalBytes > 0) {
+      return (
+        done: (t.receivedBytes / mb).round(),
+        total: (t.totalBytes / mb).round(),
+      );
+    }
+    final total = switch (uiId) {
+      'asr' => 1100,
+      'tts' => 337,
+      'mt1' => 470,  // 原型 mt2：Qwen3-0.6B
+      'mt2' => 1150, // 原型 mt3：Qwen3-1.7B
+      _ => 1100,
+    };
+    final pct = (_progress[uiId] ?? 0).clamp(0.0, 100.0);
+    return (done: (total * pct / 100).round(), total: total);
+  }
+
+  /// 「检查更新」的真实实现：校验 index 指向的本地文件是否齐全 / 损坏。
+  ///
+  /// 发现缺失或损坏时把包退回 idle，用户点一次「下载」即可用断点续传补齐，
+  /// 否则按钮还停在「检查更新」，唯一的自救路径变成「删除」再重下。
+  /// 未接真实引擎（测试 / golden）时没有本地文件可校验，返回 unknown。
+  Future<PackageIntegrity> verifyPackage(String uiId) async {
+    final downloader = _downloader;
+    if (downloader == null) return PackageIntegrity.unknown;
+    final result = await downloader.verify(_taskId(uiId));
+    if (result == PackageIntegrity.missing || result == PackageIntegrity.damaged) {
+      _pkgs[uiId] = PkgStatus.idle;
+      _progress[uiId] = 0;
+      notifyListeners();
+    }
+    return result;
+  }
+
   /// 引擎任务态 → UI 包状态（下载中 / 暂停 / 完成共用一套映射）。
   void _applyTask(String key, DlTask t) {
+    // 失败不再静默回 idle：解锁状态下记录错误码并递增序号，UI 弹一次提示。
+    // 引擎对多文件包可能逐文件 emit failed，用「同 id + 同错误码」去重。
+    if (t.state == DlState.failed && _failureArmed) {
+      final code = t.error ?? 'io';
+      if (lastDownloadFailureId != key || lastDownloadFailure != code) {
+        lastDownloadFailureId = key;
+        lastDownloadFailure = code;
+        _failureSeq++;
+      }
+      _failureArmed = false;
+    }
     _pkgs[key] = switch (t.state) {
       DlState.idle => PkgStatus.idle,
       DlState.downloading => PkgStatus.downloading,
@@ -262,20 +662,92 @@ class AppState extends ChangeNotifier {
   /// UI id → 引擎任务 id（未映射时同名）。
   String _taskId(String uiId) => _idMap[uiId] ?? uiId;
 
-  bool get deviceConnected => _deviceConnected;
-  bool get resourcesReady => _pkgs.values.every((s) => s == PkgStatus.done);
+  bool get deviceConnected => kPromoShots || _deviceConnected;
+
+  /// 必装资源包是否全部就绪（不含 MT —— MT 是三选一的引擎选择）。
+  bool get resourcesReady => packagesReady(requiredPkgIds);
 
   /// 指定资源包是否全部就绪（资源门控按屏取子集，见 AppNav.resNeeds）。
   ///
   /// 不在状态表里的包视为「该功能不依赖它」：例如文字翻译依赖的是翻译引擎，
   /// 不是 asr / tts 包。引擎是否可用由页面在用的时候探测并提示，
   /// 不能在这里按「全部包 done」卡死——否则无 GMS 机型会永久进不去。
-  bool packagesReady(Set<String> ids) =>
+  bool packagesReady(Set<String> ids) => kPromoShots ||
       ids.every((id) => _pkgs[id] == null || _pkgs[id] == PkgStatus.done);
 
+  /// 是否有「正在跑」的下载（含暂停）。
+  ///
+  /// 用途：判断整批下载是否收尾（`_allDonePending`）。暂停算「没跑完」，
+  /// 所以这里必须带上 paused，否则一暂停就会误弹「全部下载完成」。
   bool get downloadInProgress =>
       _pkgs.values.any((s) => s == PkgStatus.downloading || s == PkgStatus.paused);
+
+  /// 是否有下载在真的收字节（**不含暂停**）。
+  ///
+  /// 注意：资源页的离页拦截已经删掉了 —— 用户明确要求「返回可以返回，下载在
+  /// 后台继续」。这个 getter 仍然保留，因为它同时是通知栏文案与测试的判据。
+  bool get hasActiveDownload => hasCoreDownload || langHub.hasActive;
+
+  /// 只有大包（ASR / TTS / MT 整包）在真在下载，不含语种。
+  ///
+  /// 语种进度靠整机接收流量估算，若此刻还有大包在收字节，流量会串号、
+  /// 两个进度互相虚高，所以估算前必须先问这一句。
+  bool get hasCoreDownload => _pkgs.values.any((s) => s == PkgStatus.downloading);
+
+  // ---------------------------------------------------------------------------
+  // 语种模型下载（ML Kit 一语种一模型，共 59 个）
+  //
+  // 队列原来长在资源页的 State 里，页面一销毁就跟着没了：当前那个语种还会
+  // 下完（GMS 在自己进程里跑），但后面排队的永远不会开始。用户要「返回了、
+  // 退后台了也能继续下」，队列就必须挂在比页面活得久的地方 —— 也就是这里。
+  //
+  // 页面退化成纯展示：读状态、订阅事件弹 toast，不再持有任何下载逻辑。
+  // ---------------------------------------------------------------------------
+  LangDownloadHub? _langHub;
+  TranslatorEngine? _engine;
+
+  /// 语种下载协调器（懒创建，全 App 单实例）。
+  LangDownloadHub get langHub => _langHub ??= _createLangHub();
+
+  /// 翻译引擎：生产走 ML Kit；测试通过 [ensureLangHub] 注入假引擎。
+  TranslatorEngine get translatorEngine => _engine ??= MlkitTranslatorEngine();
+
+  /// 页面进来时调一次：把测试注入的引擎绑定到 hub 上。
+  ///
+  /// 只在 hub 还没创建时生效 —— hub 创建后再换引擎会让「状态在 A 引擎、
+  /// 下载跑在 B 引擎」，两边的已下载清单对不上。
+  LangDownloadHub ensureLangHub([TranslatorEngine? engine]) {
+    if (engine != null && _langHub == null) _engine = engine;
+    return langHub;
+  }
+
+  LangDownloadHub _createLangHub() {
+    final hub = LangDownloadHub(
+      engine: translatorEngine,
+      coreDownloading: () => hasCoreDownload,
+    );
+    // 用 addListener 而不是 `onChanged =`：资源页也要监听同一个 hub（重绘），
+    // 单槽会被它顶掉 —— 语种在后台下时通知栏就不再更新了。
+    hub.addListener(() {
+      _pushNotice();
+      notifyListeners();
+    });
+    return hub;
+  }
+
+  /// 语种自动重试队列（转发给 hub，早期调用点保持不变）。
+  LangRetryQueue get langRetry => langHub.retry;
   bool get enteredResViaGate => _enteredResViaGate;
+  /// 是否已同意当前版本的《用户协议》《隐私政策》。
+  bool get consentGranted => _consentVersion == AppLinks.consentVersion;
+
+  /// 记录本次同意（含版本号，升级协议后会自动要求重新同意）。
+  Future<void> acceptConsent() async {
+    _consentVersion = AppLinks.consentVersion;
+    await _store?.write(_kConsent, AppLinks.consentVersion);
+    notifyListeners();
+  }
+
   ThemeMode get themeMode => _themeMode;
   AppLang get appLang => _appLang;
   List<HistoryEntry> get history => List.unmodifiable(_history);
@@ -286,17 +758,61 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  String get cacheSize => _cacheMB == 0 ? '0 MB' : '$_cacheMB MB';
+  String get cacheSize => AppWipe.formatBytes(_dataBytes);
+
+  /// 由「我的」页测完真实占用后写回（测量要 IO，不放在 getter 里）。
+  void setDataBytes(int bytes) {
+    if (_dataBytes == bytes) return;
+    _dataBytes = bytes;
+    notifyListeners();
+  }
 
   PkgStatus status(String id) => _pkgs[id] ?? PkgStatus.idle;
   double progress(String id) => _progress[id] ?? 0;
 
-  (String src, String tgt) langPair(String route) =>
-      _langPairs[route] ?? ('zh', 'en');
+  /// 语种撞车时的兜底语言。
+  ///
+  /// 用户把源语言选成和译文一样时，**不阻断、不弹提示**，而是静默把「刚被
+  /// 用户改动的那一侧之外」换成默认语言：改源 → 目标给 English；改目标 →
+  /// 源给中文。这两个是产品里最常用的组合，也一定在各屏支持的语种表内。
+  static const String _fbEn = 'en';
+  static const String _fbZh = 'zh';
 
+  /// 取一个不等于 [avoid] 的兜底语种。
+  String _fallbackOther(String avoid) =>
+      avoid.toLowerCase() == _fbEn ? _fbZh : _fbEn;
+
+  /// 各屏语种对。
+  ///
+  /// 存档里可能残留「源 = 目标」的历史脏数据（旧版本允许这么存下来），这里
+  /// 读取时顺手在内存中纠正，免得入口处再弹「原文和译文语言不能相同」。
+  /// 不在这里落盘 —— 这是 getter，build 期间会被反复调用，写盘只会添乱；
+  /// 真正落盘交给 [setLang]。
+  (String src, String tgt) langPair(String route) {
+    final p = _langPairs[route] ?? (_fbZh, _fbEn);
+    if (p.$1.toLowerCase() != p.$2.toLowerCase()) return p;
+    final fixed = (p.$1, _fallbackOther(p.$1));
+    _langPairs[route] = fixed;
+    return fixed;
+  }
+
+  /// 写入某屏的语种对。
+  ///
+  /// 撞车时自动修正另一侧：改源语言 → 目标换成默认；改目标语言 → 源换成默认。
+  /// 四个翻译页（文字 / 拍照 / 听译 / 面对面）共用这一处逻辑，页面里不再各自
+  /// 拦一道 toast。
   void setLang(String route, {String? src, String? tgt}) {
     final cur = langPair(route);
-    _langPairs[route] = (src ?? cur.$1, tgt ?? cur.$2);
+    var nextSrc = src ?? cur.$1;
+    var nextTgt = tgt ?? cur.$2;
+    if (nextSrc.toLowerCase() == nextTgt.toLowerCase()) {
+      if (src != null) {
+        nextTgt = _fallbackOther(nextSrc);
+      } else {
+        nextSrc = _fallbackOther(nextTgt);
+      }
+    }
+    _langPairs[route] = (nextSrc, nextTgt);
     _saveLangPairs();
     notifyListeners();
   }
@@ -327,11 +843,21 @@ class AppState extends ChangeNotifier {
   void markEnteredResViaGate() => _enteredResViaGate = true;
   void clearEnteredResViaGate() => _enteredResViaGate = false;
 
-  /// 开始下载。返回 false 表示被机型档位拦下（页面据此提示）。
+  /// 开始下载。返回 false 表示被拦下：`lastDownloadBlock` 说明原因
+  /// （`ram` 机型档位不足 / `source` 该包没有配置下载源，如仓库仍是占位符）。
   bool startDownload(String id) {
     if (!_pkgs.containsKey(id) || _pkgs[id] == PkgStatus.done) return true;
     if (!canRun(id)) {
       lastDownloadBlock = 'ram';
+      notifyListeners();
+      return false;
+    }
+    // 真实引擎已接但该包没有任务定义（index 仍是 PENDING_ 占位 / 尚未下架条目）：
+    // 保持 idle 并明确告知，而不是让 UI 卡在一个永远不动的假进度条上。
+    if (_downloader != null && _downloader!.task(_taskId(id)) == null) {
+      _pkgs[id] = PkgStatus.idle;
+      _progress[id] = 0;
+      lastDownloadBlock = 'source';
       notifyListeners();
       return false;
     }
@@ -341,13 +867,13 @@ class AppState extends ChangeNotifier {
     _downloadEverStarted = true;
     // 二期：有真实引擎则交给引擎；否则退回模拟进度（一期回归 / 测试）。
     if (_downloader != null) {
-      final t = _downloader!.task(_taskId(id));
-      if (t != null) {
-        _downloader!.start(_taskId(id));
-      } else {
-        // 没有对应任务定义（如源未配置）：保持 idle，避免 UI 卡在假进度。
-        _pkgs[id] = PkgStatus.idle;
-      }
+      // 这次是用户主动发起的下载：解锁一次失败提示（中途断网要让用户知道）。
+      // 同时清空上一次的错误指纹，否则同 id 同错误码的「重试后又失败」
+      // 会被下面的去重误判成同一事件，用户看不到第二次提示。
+      _failureArmed = true;
+      lastDownloadFailureId = null;
+      lastDownloadFailure = null;
+      _downloader!.start(_taskId(id));
     } else {
       _ensureTicker();
     }
@@ -356,7 +882,8 @@ class AppState extends ChangeNotifier {
   }
 
   void batchDownload() {
-    for (final id in _pkgs.keys.toList()) {
+    // 只批量下载必装包；MT 是引擎选择，等用户选定再下。
+    for (final id in requiredPkgIds) {
       if (_pkgs[id] == PkgStatus.idle) startDownload(id);
     }
   }
@@ -372,6 +899,9 @@ class AppState extends ChangeNotifier {
     if (_pkgs[id] != PkgStatus.paused) return;
     _pkgs[id] = PkgStatus.downloading;
     if (_downloader != null && _downloader!.task(_taskId(id)) != null) {
+      _failureArmed = true;
+      lastDownloadFailureId = null;
+      lastDownloadFailure = null;
       _downloader!.start(_taskId(id));
     } else {
       _ensureTicker();
@@ -430,15 +960,51 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void clearCache() {
-    _cacheMB = 0;
+  /// 清除全部数据后的**内存与偏好**重置。
+  ///
+  /// 文件那部分由 [AppWipe.wipeFiles] 负责（要 path_provider，本类不直接依赖）。
+  /// 两者合起来才等价于「重新装了一个 APK」：
+  /// - 偏好键全删：主题、界面语言、各屏语种、历史、协议同意版本
+  /// - 资源包状态回到 idle：否则重启前 UI 还显示「已下载 917 MB」，点进去却报缺文件
+  /// - 同意版本置空：下次启动重新弹同意页
+  Future<void> wipeAll() async {
+    // 先停下载：边删文件边被写回来，等于没清。
+    for (final id in _pkgs.keys.toList()) {
+      try {
+        _downloader?.cancel(_taskId(id));
+      } catch (_) {}
+    }
+    await _dlSub?.cancel();
+    _dlSub = null;
+    _ticker?.cancel();
+    _ticker = null;
+
+    try {
+      await _store?.clear();
+    } catch (_) {
+      // 偏好清不掉也不该让整个流程失败，内存里照样重置。
+    }
+
+    _consentVersion = null;
+    _history.clear();
+    _langPairs.clear();
+    _themeMode = ThemeMode.light;
+    _appLang = AppLang.follow;
+    for (final id in _pkgs.keys.toList()) {
+      _pkgs[id] = PkgStatus.idle;
+      _progress[id] = 0;
+    }
+    _dataBytes = 0;
+    _enteredResViaGate = false;
+    _downloadEverStarted = false;
     notifyListeners();
   }
 
   /// 测试辅助：一键置为「已连接 + 资源就绪」，跳过门控。
   void prepareReady() {
     _deviceConnected = true;
-    for (final id in _pkgs.keys.toList()) {
+    // 只把必装包置为完成：MT 保持原状，避免改变资源页引擎卡的既有呈现。
+    for (final id in requiredPkgIds) {
       _pkgs[id] = PkgStatus.done;
       _progress[id] = 100;
     }
@@ -449,7 +1015,40 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _ticker?.cancel();
     _dlSub?.cancel();
+    // 语种下载队列（含自动重试）必须在这里收：它还持有 Timer 和引擎回调，
+    // 留着只会在树拆掉之后继续朝已经不存在的 UI 发通知。
+    _langHub?.dispose();
+    // 收掉下载保活通知。Dart 侧没了就没人更新进度，留着会变成一条永远 3% 的
+    // 假通知；用户主动划掉 App 等同于放弃这轮下载，由原生 onTaskRemoved 兜底。
+    unawaited(DownloadForeground.stop());
     super.dispose();
+  }
+}
+
+/// 大包下载的通知出口：把状态交给 [AppState] 合并，而不是自己直接推通知。
+///
+/// 直接推会有一个很明显的错：大包下完调 `stop()`，而语种还在下 —— 通知被
+/// 撤掉，用户以为全都结束了。这里只更新「大包这一路」的状态，由 AppState
+/// 看两路合起来该显示什么。
+class _UnifiedNoticeSink implements DownloadNoticeSink {
+  _UnifiedNoticeSink(this._owner);
+
+  final AppState _owner;
+
+  @override
+  Future<void> sync({required String text, int done = -1, int total = -1}) async {
+    _owner._pkgNoticeText = text;
+    _owner._pkgDone = done;
+    _owner._pkgTotal = total;
+    _owner._pushNotice();
+  }
+
+  @override
+  Future<void> stop() async {
+    _owner._pkgNoticeText = null;
+    _owner._pkgDone = -1;
+    _owner._pkgTotal = -1;
+    _owner._pushNotice();
   }
 }
 

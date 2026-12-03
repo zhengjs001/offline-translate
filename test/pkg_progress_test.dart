@@ -1,0 +1,174 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:offline_translate/app/theme.dart';
+import 'package:offline_translate/core/app_state.dart';
+import 'package:offline_translate/core/l10n/app_strings.dart';
+import 'package:offline_translate/core/network_probe.dart';
+import 'package:offline_translate/engine/model_downloader.dart';
+import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:offline_translate/features/resources/resources_page.dart';
+import 'package:offline_translate/features/shared/proto_widgets.dart';
+
+/// 原型 L1903 fmtMB / L1922-1923 .pkg-meta：
+/// 进度条下方一行，左「已下载 / 总量」，右百分比。
+void main() {
+  setUp(() => NetworkProbe.overrideForTest = () async => true);
+  tearDown(() => NetworkProbe.overrideForTest = null);
+
+  group('AppState.downloadSizeMB', () {
+    test('桩模式：按桩值（ASR 1100 MB 实测）与百分比推算', () {
+      final state = AppState();
+      addTearDown(state.dispose);
+      // ASR 桩值按真机实际占用校正成 1100 MB（≈1.07 GB，卡片按 fmtMB 显示 1.1 GB）。
+      expect(state.downloadSizeMB('asr'), (done: 0, total: 1100));
+      expect(state.downloadSizeMB('tts'), (done: 0, total: 337));
+      expect(state.downloadSizeMB('mt1'), (done: 0, total: 470));
+      expect(state.downloadSizeMB('mt2'), (done: 0, total: 1150));
+
+      // 推进到 52%：572 / 1100（按桩值比例，不是原型截图的 264/512）
+      state.startDownload('asr');
+      for (var i = 0; i < 10; i++) {
+        state.batchDownload();
+      }
+      // 桩 ticker 由 Timer 驱动，test() 下不推进；直接验证 0% 基准 + 下面用真实引擎覆盖非零。
+      expect(state.downloadSizeMB('asr').total, 1100);
+    });
+
+    test('真实引擎：优先取 receivedBytes / totalBytes（MB 取整）', () async {
+      final dir = Directory.systemTemp.createTempSync('yileme-sz-');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final dl = ModelDownloader(rootDir: dir);
+      final state = AppState();
+      addTearDown(state.dispose);
+
+      const mb = 1024 * 1024;
+      dl.upsert(DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse('https://modelscope.cn/x'),
+        sha256: null,
+        totalBytes: 512 * mb,
+        receivedBytes: 264 * mb,
+        state: DlState.downloading,
+      ));
+      await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
+
+      expect(state.downloadSizeMB('asr'), (done: 264, total: 512),
+          reason: '真实字节要比按百分比反推更准');
+      await dl.dispose();
+    });
+  });
+
+  group('PkgProgress widget（原型 .pkg-meta）', () {
+    Future<void> pumpProgress(WidgetTester tester, {required int mb}) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light,
+        locale: const Locale('zh'),
+        supportedLocales: AppStrings.supportedLocales,
+        localizationsDelegates: const [
+          AppStringsDelegate(),
+          GlobalMaterialLocalizations.delegate,
+          GlobalWidgetsLocalizations.delegate,
+          GlobalCupertinoLocalizations.delegate,
+        ],
+        home: Scaffold(
+          body: PkgProgress(
+            progress: 0.52,
+            pctText: '52%',
+            sizeText: '$mb MB / 512 MB',
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('左「264 MB / 512 MB」+ 右「52%」，且体积在百分比左边', (tester) async {
+      await pumpProgress(tester, mb: 264);
+
+      expect(find.text('264 MB / 512 MB'), findsOneWidget);
+      expect(find.text('52%'), findsOneWidget);
+
+      final sizeBox = tester.getRect(find.text('264 MB / 512 MB'));
+      final pctBox = tester.getRect(find.text('52%'));
+      expect(sizeBox.left, lessThan(pctBox.left), reason: '体积信息在左、百分比在右');
+      expect(pctBox.right, greaterThan(300), reason: '百分比贴右边（margin-left:auto）');
+    });
+
+    testWidgets('≥1024 MB 用 GB（1 位小数），对齐原型 fmtMB', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: PkgProgress(progress: 0.5, pctText: '50%', sizeText: '0.6 GB / 1.1 GB'),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('0.6 GB / 1.1 GB'), findsOneWidget);
+    });
+  });
+
+  group('资源页下载中', () {
+    testWidgets('ASR 下载中显示「0 MB / 1.1 GB」与右侧百分比，不再只有百分比', (tester) async {
+      final state = AppState();
+      addTearDown(state.dispose);
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: AppTheme.light,
+          locale: const Locale('zh'),
+          supportedLocales: AppStrings.supportedLocales,
+          localizationsDelegates: const [
+            AppStringsDelegate(),
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: ResourcesPage(engine: _NoopEngine()),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('下载').first);
+      await tester.pump();
+
+      // 桩值 1100 MB 走 fmtMB 的 GB 分支（≥1024 用 GB、1 位小数）。
+      expect(find.text('0 MB / 1.1 GB'), findsOneWidget,
+          reason: '原型 .pkg-meta 左侧体积信息');
+      expect(find.text('0%'), findsOneWidget, reason: '原型 .pkg-pct 右侧百分比');
+      expect(find.text('暂停'), findsWidgets);
+
+      // 桩 ticker 会跑，推进到 done 自行取消，避免 pending timer。
+      await tester.pump(const Duration(seconds: 8));
+    });
+  });
+}
+
+class _NoopEngine implements TranslatorEngine {
+  @override
+  Future<bool> isAvailable() async => true;
+  @override
+  Future<bool> isModelDownloaded(String targetLang) async => false;
+  @override
+  Future<ModelDownloadOutcome> downloadModel(String targetLang, {bool force = false}) async =>
+      ModelDownloadOutcome.unsupported;
+  @override
+  Future<TranslateResult> translate(String text,
+          {required String sourceLang, required String targetLang}) async =>
+      const TranslateResult.fail(TranslateFailure.unknown);
+  @override
+  Future<void> dispose() async {}
+}

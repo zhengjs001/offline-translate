@@ -7,8 +7,10 @@ import '../../core/l10n/app_strings.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_state.dart';
+import '../../core/lang_download_hub.dart';
 import '../../core/languages.dart';
-import '../../engine/mlkit_engine.dart';
+import '../../core/network_probe.dart';
+import '../../engine/model_downloader.dart';
 import '../../engine/translator_engine.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
@@ -18,7 +20,10 @@ import '../shared/proto_widgets.dart';
 /// 高保真原型 s-resources：ASR/TTS 固定引擎包 + MT 三选一，1:1 还原。
 /// 一期下载状态机为桩（原型交互），体积取 manifest.totalBytes。
 class ResourcesPage extends StatefulWidget {
-  const ResourcesPage({super.key});
+  /// 测试可注入假引擎；生产不传，走 ML Kit。
+  final TranslatorEngine? engine;
+
+  const ResourcesPage({super.key, this.engine});
 
   @override
   State<ResourcesPage> createState() => _ResourcesPageState();
@@ -28,111 +33,300 @@ class _ResourcesPageState extends State<ResourcesPage> {
   int _mt = 0; // 0 ML Kit / 1 Qwen3-0.6B / 2 Qwen3-1.7B
   bool _doneShown = false; // 「全部下载完成」提示只弹一次
 
-  // MT qwen 包与 google 语种包的本地下载状态机（原型 pkgs.mt2/mt3、langState）。
-  final Map<int, PkgStatus> _mtStatus = {1: PkgStatus.idle, 2: PkgStatus.idle};
-  final Map<int, double> _mtProgress = {1: 0, 2: 0};
-  final Map<String, PkgStatus> _langStatus = {};
+  /// 正在做本地完整性校验的包 id / 语种码。1.2 GB 包的 SHA256 要跑几秒，
+  /// 期间把按钮锁成「校验中」，避免连点起多个流式扫描。
+  final Set<String> _verifyingPkgs = {};
+  final Set<String> _verifyingLangs = {};
   final TextEditingController _langSearch = TextEditingController();
+  // 显式持有页面 ScrollController：弹窗 pop 动画期间它仍在 widget 树里，
+  // ensureVisible 不指定 controller 会滚到弹窗内部而不是资源页（真机实测）。
+  final ScrollController _scrollController = ScrollController();
+  final GlobalKey _scrollKey = GlobalKey(); // 直接算相对视口偏移，不靠 ensureVisible 猜 Scrollable
   final GlobalKey _mtDetailKey = GlobalKey(); // 原型 scrollToMtDetail 的滚动目标
-  Timer? _mtTicker;
 
-  /// W8：语种包状态改为问引擎（ML Kit 每语种一个模型），不再 1.5s 假装完成。
-  final TranslatorEngine _engine = MlkitTranslatorEngine();
-  bool _langProbed = false;
+  /// 缓存 AppState 引用。
+  ///
+  /// `AppScope.of` 走 `dependOnInheritedWidgetOfExactType`，在 `dispose()` 与
+  /// `await` 之后调用都会命中「called after dispose」断言。页面里到处是 async
+  /// 回调，统一用缓存值最稳。
+  AppState? _appState;
+  AppState get _state => _appState ?? AppScope.of(context);
 
-  AppState get _state => AppScope.of(context);
+  /// 语种下载协调器。
+  ///
+  /// **页面不再持有队列**：用户点返回后队列还得继续跑完剩下的语种，所以它
+  /// 住在 AppState 里。这里只是个观察者 —— 读状态、订阅事件弹 toast。
+  LangDownloadHub? _hubRef;
+  LangDownloadHub get _hub => _hubRef ??= _state.ensureLangHub(widget.engine);
+
+  TranslatorEngine? _engineRef;
+  TranslatorEngine get _engine =>
+      _engineRef ??= widget.engine ?? _state.translatorEngine;
+
+  StreamSubscription<LangDlEvent>? _hubSub;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _appState = AppScope.of(context);
+    _bindHubEvents();
+  }
+
+  /// 订阅语种下载事件。
+  ///
+  /// 队列活得比页面长，所以页面不在时发生的事件必须能被安静丢弃 —— 广播流
+  /// 天然满足：没有订阅者就没人收。
+  bool _hubBound = false;
+  void _bindHubEvents() {
+    if (_hubBound) return;
+    _hubBound = true;
+    _hub.setProbeCodes(Languages.available().map((l) => l.code).toList());
+    // 必须是 addListener：AppState 也挂在同一个 hub 上推通知栏。早期这里直接
+    // 赋值 `onChanged`，把 AppState 那个回调顶掉了，退出页面还置 null ——
+    // 语种下载时通知栏就永远停在第一帧，进度条不动。
+    _hub.addListener(_repaint);
+    _hubSub = _hub.events.listen(_onHubEvent);
+  }
+
+  /// 队列状态变了：重绘本页。
+  ///
+  /// 单独抽成方法是为了能在 dispose 里按同一个 tear-off 反注册
+  /// （Dart 里 `o.f == o.f` 成立）。
+  void _repaint() {
+    if (mounted) setState(() {});
+  }
+
+  /// 队列事件 → 提示。页面已经销毁时直接忽略（用户回来会看到真实状态）。
+  void _onHubEvent(LangDlEvent e) {
+    if (!mounted) return;
+    switch (e) {
+      case LangDlSucceeded():
+        showProtoToast(context, context.t('toast.langAdded'));
+      case LangDlFailed(:final outcome):
+        showProtoToast(context, context.t(_langFailText(outcome)));
+      case LangBatchFinished(:final ok, :final failed, :final aborted):
+        // 汇总而不是逐个弹：一屏几十个 toast 等于没提示。
+        if (aborted) {
+          showProtoToast(context, context.t('res.batchAborted', {'ok': '$ok'}));
+        } else if (failed.isEmpty && ok > 0) {
+          showProtoToast(context, context.t('res.allDone'));
+        } else if (failed.isNotEmpty) {
+          showProtoToast(
+            context,
+            context.t('res.batchSummary', {
+              'ok': '$ok',
+              'fail': '${failed.length}',
+            }),
+          );
+        }
+    }
+  }
+
+  /// 原型 L1903 fmtMB：≥1024 MB 用 GB（1 位小数），否则整数 MB。
+  static String _fmtMB(int mb) => mb >= 1024
+      ? '${(mb / 1024).toStringAsFixed(1)} GB'
+      : '$mb MB';
+
+  /// 原型 .pkg-meta 左侧「264 MB / 512 MB」。
+  String _sizeText(String id) {
+    final s = _state.downloadSizeMB(id);
+    return '${_fmtMB(s.done)} / ${_fmtMB(s.total)}';
+  }
+
+  /// 下载前统一问一次网络：明确无网就直接提示并拦下，不进入下载态。
+  ///
+  /// 探测不到（非 Android / 测试环境）返回 null，按放行处理——这与设备内存
+  /// 探测同一容错原则：不能因为探测失败就把下载锁死。真正的「连着网但下不动」
+  /// 由引擎 failed 态兜底（见 [_maybeShowDownloadFailure]）。
+  Future<bool> _onlineOrWarn() async {
+    if (await NetworkProbe.isOnline() == false) {
+      if (mounted) showProtoToast(context, context.t('res.noNetwork'));
+      return false;
+    }
+    // 确认有网才启动观察窗：接下来 30 秒内掉网立刻提示（引擎 failed 太慢
+    // 或静默挂起时，这是用户唯一能及时看到的反馈）。
+    _startNetWatch();
+    return true;
+  }
+
+  /// 下载途中掉网的即时提示。
+  ///
+  /// 不能只靠引擎 failed：HttpClient 的流读取在断网瞬间可能 TCP 静默重传，
+  /// 也可能很快 failed 并把 UI 送回 idle，两种情况下都要让用户知道「是网断了」。
+  /// 策略：点下载后开一个 30 秒观察窗，每 2 秒探一次网，掉网立刻提示一次；
+  /// 网络恢复或窗口结束自动停。观察窗不依赖 downloadInProgress —— 引擎快速
+  /// failed 把 UI 送回 idle 时，窗口仍在，提示不会漏掉。
+  Timer? _netWatch;
+  Timer? _netWatchStop;
+  bool _offlineWarned = false;
+  void _startNetWatch() {
+    // 测试注入了假探测（fake_async 下 periodic Timer 永不 settle），不启动轮询。
+    if (NetworkProbe.isTestOverride) return;
+    _netWatch?.cancel();
+    _netWatchStop?.cancel();
+    _offlineWarned = false;
+    _netWatch = Timer.periodic(const Duration(seconds: 2), (_) async {
+      if (await NetworkProbe.isOnline() != false) {
+        _offlineWarned = false; // 网络恢复，允许下次掉网再提示
+        return;
+      }
+      if (_offlineWarned || !mounted) return;
+      _offlineWarned = true;
+      showProtoToast(context, context.t('res.noNetwork'));
+    });
+    _netWatchStop = Timer(const Duration(seconds: 30), () {
+      _netWatch?.cancel();
+      _netWatch = null;
+      _netWatchStop = null;
+    });
+  }
+
+  void _stopNetWatch() {
+    _netWatch?.cancel();
+    _netWatchStop?.cancel();
+    _netWatch = null;
+    _netWatchStop = null;
+  }
+
+  /// 下载中途失败的 toast：由 AppState 的 failureSeq 驱动，只弹一次。
+  ///
+  /// `_maybeShowAllDone` 同款 postFrameCallback，避免在 build 期间操作 Overlay。
+  int _seenFailureSeq = 0;
+  void _maybeShowDownloadFailure() {
+    final seq = _state.failureSeq;
+    if (seq == _seenFailureSeq) return;
+    _seenFailureSeq = seq;
+    final code = _state.lastDownloadFailure ?? 'io';
+    // 按错误码选文案：断网 / 连不上说「无网络」，校验失败说「文件损坏」，
+    // 其余（HTTP / 清单错误）归一到「下载失败 + 可读原因」，不把 'io' 这种
+    // 引擎内部码直接甩给用户。
+    final key = switch (code) {
+      'sha' || 'incomplete' => 'res.verifyDamaged',
+      'io' || 'manifest_io' => 'res.noNetwork',
+      _ => 'res.downloadFailed',
+    };
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      showProtoToast(context, context.t(key, {'x': _friendlyFailure(code)}));
+    });
+  }
+
+  static String _friendlyFailure(String code) => switch (code) {
+        'io' || 'manifest_io' => '网络连接中断',
+        'sha' => '文件校验失败',
+        'incomplete' => '文件不完整',
+        'range' => '续传失败',
+        'http_404' || 'manifest_http_404' => '资源不存在',
+        'http_403' || 'manifest_http_403' => '无权访问资源',
+        _ => code.startsWith('http_') || code.startsWith('manifest_')
+            ? '服务暂时不可用'
+            : '未知错误',
+      };
+
+  /// MT 选项 → AppState 的包 id（index 里 qwen 包按档位选变体，UI 侧用 mt1/mt2）。
+  static String _mtPkgId(int i) => i == 1 ? 'mt1' : 'mt2';
+
+  @override
+  void initState() {
+    super.initState();
+    // 语种列表默认就在首屏（_mt 初值 0），进页面就该知道哪些语种已下载。
+    //
+    // 早期只在点「一键下载全部」时才探测，结果是**已下载的语种第一次打开
+    // 也显示「下载」按钮**，用户以为没下成功、反复点（真机反馈）。
+    // 放 postFrame：探测要打平台通道，不占首帧；探完再重绘一次即可。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _ensureLangProbed();
+    });
+  }
 
   @override
   void dispose() {
-    _mtTicker?.cancel();
+    _stopNetWatch();
+    // 只解绑订阅，**不碰队列**：队列挂在 AppState 上，用户点了返回之后还要
+    // 继续把剩下的语种下完 —— 这是这个改动最核心的诉求。
+    _hubSub?.cancel();
+    _hubSub = null;
+    // 只摘掉自己这一个监听：hub 上还挂着 AppState 的（推通知栏）。
+    // 页面不在时通知栏还得继续走。
+    _hubRef?.removeListener(_repaint);
     _langSearch.dispose();
-    _engine.dispose();
+    _scrollController.dispose();
+    // 引擎是 AppState 共享的（生产）时绝不能在这里 dispose：页面关了、翻译页
+    // 还要用它。只有测试注入的假引擎由页面负责收尾。
+    if (widget.engine != null) _engine.dispose();
     super.dispose();
   }
 
-  void _ensureMtTicker() {
-    if (_mtTicker != null) return;
-    _mtTicker = Timer.periodic(const Duration(milliseconds: 350), (_) {
-      var any = false;
-      for (final i in _mtStatus.keys.toList()) {
-        if (_mtStatus[i] != PkgStatus.downloading) continue;
-        any = true;
-        final next = (_mtProgress[i] ?? 0) + 7;
-        if (next >= 100) {
-          _mtStatus[i] = PkgStatus.done;
-          _mtProgress[i] = 100;
-        } else {
-          _mtProgress[i] = next;
-        }
-      }
-      if (!any) {
-        _mtTicker?.cancel();
-        _mtTicker = null;
-      }
-      if (mounted) setState(() {});
-    });
+  /// 下载 / 续传 / 暂停 / 取消 MT 包，全部走统一状态（与 asr / tts 同一条链路）。
+  ///
+  /// 失败要区分原因：机型内存不足 vs 该包还没有配置下载源 —— 后者是当前
+  /// ASR / MT 的真实状态（仓库仍是 PENDING_ 占位），提示「源未配置」比
+  /// 默默无反应清楚得多。
+  Future<void> _startMtDownload(int i) async {
+    if (!await _onlineOrWarn()) return;
+    if (!mounted) return;
+    if (_state.startDownload(_mtPkgId(i))) return;
+    final reason = _state.lastDownloadBlock;
+    showProtoToast(context, context.t(reason == 'ram' ? 'toast.ramLow' : 'res.noSource'));
   }
 
-  void _startMtDownload(int i) {
-    if (_mtStatus[i] == PkgStatus.downloading) return;
-    setState(() {
-      _mtStatus[i] = PkgStatus.downloading;
-      _mtProgress[i] = 0;
-    });
-    _ensureMtTicker();
-  }
-
-  void _pauseMt(int i) => setState(() => _mtStatus[i] = PkgStatus.paused);
+  void _pauseMt(int i) => _state.pause(_mtPkgId(i));
 
   void _resumeMt(int i) {
-    setState(() => _mtStatus[i] = PkgStatus.downloading);
-    _ensureMtTicker();
+    if (_state.status(_mtPkgId(i)) != PkgStatus.paused) return;
+    _state.resume(_mtPkgId(i));
   }
 
-  void _cancelMt(int i) => setState(() {
-        _mtStatus[i] = PkgStatus.idle;
-        _mtProgress[i] = 0;
-      });
+  void _cancelMt(int i) => _state.cancelDownload(_mtPkgId(i));
 
-  /// 查各语种模型是否已下载。
+  /// 查各语种模型是否已下载（入口：进页面 / 点批量前 / 选中 ML Kit 引擎）。
   ///
-  /// 不放在 initState：一进页面就打十几次平台通道，既拖慢首屏，也会让
-  /// widget 测试里挂起未完成的通道调用。改成用户真正要看语种列表时才查
-  /// （点「按语种」按钮）。引擎不可用（无 GMS）时直接返回，保持全部「下载」态，
-  /// 用户点了会拿到明确的降级提示。
-  Future<void> _probeLangModels() async {
-    if (_langProbed) return;
-    _langProbed = true;
-    if (!await _engine.isAvailable()) return;
-    for (final l in Languages.available()) {
-      final ok = await _engine.isModelDownloaded(l.code);
-      if (!mounted) return;
-      if (ok) setState(() => _langStatus[l.code] = PkgStatus.done);
-    }
-  }
+  /// 真正的探测逻辑在 `LangDownloadHub` 里：它在页面销毁后仍然有效（队列要
+  /// 继续跑），所以不能再由页面持有。
+  Future<void> _ensureLangProbed() => _hub.probe();
 
+  /// 单点下载一个语种：入队，由协调器串行消费。
+  ///
+  /// 页面只做前置检查（设备可用 / 有网 / 弹提示）。队列、串行、重试、进度
+  /// 全在 [LangDownloadHub] 里 —— 用户点返回后队列还要继续跑完剩下的语种，
+  /// 那是页面活不到的时候。
   Future<void> _startLangDownload(String code) async {
-    setState(() => _langStatus[code] = PkgStatus.downloading);
-    final ok = await _engine.downloadModel(code);
-    if (!mounted) return;
-    if (ok) {
-      setState(() => _langStatus[code] = PkgStatus.done);
-      showProtoToast(context, context.t('toast.langAdded'));
+    if (_hub.blockReason != null) {
+      // 设备级不可用：点也是白点，直接说清楚。
+      showProtoToast(context, context.t(_blockTextKey));
       return;
     }
-    // 失败要退回可重试态，否则按钮永远卡在「下载中」。
-    setState(() => _langStatus[code] = PkgStatus.idle);
-    final engineOk = await _engine.isAvailable();
+    if (!await _onlineOrWarn()) return;
     if (!mounted) return;
-    showProtoToast(context, context.t(engineOk ? 'mt.langUnsupported' : 'mt.engineUnavailable'));
+    _hub.start(code);
   }
+
+  /// 下载失败 → 文案键。每种原因给的动作不一样，不能合并成一句「下载失败」。
+  static String _langFailText(ModelDownloadOutcome outcome) => switch (outcome) {
+        ModelDownloadOutcome.noTraffic => 'mt.noTraffic',
+        ModelDownloadOutcome.stalled => 'mt.stalled',
+        ModelDownloadOutcome.timeout => 'mt.slowTimeout',
+        ModelDownloadOutcome.noSpace => 'mt.noSpace',
+        ModelDownloadOutcome.noGmsHealthy => 'mt.gmsUnhealthy',
+        ModelDownloadOutcome.unsupported => 'mt.engineUnavailable',
+        ModelDownloadOutcome.success => 'toast.langAdded',
+      };
 
   /// 原型 scrollToMtDetail()：选中 google 引擎后滚动到下方语种下载列表。
   void _scrollToMtDetail() {
-    _probeLangModels();
+    _hub.probe();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      final ctx = _mtDetailKey.currentContext;
-      if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0, duration: const Duration(milliseconds: 300));
+      if (!_scrollController.hasClients) return;
+      final target = _mtDetailKey.currentContext?.findRenderObject() as RenderBox?;
+      final viewport = _scrollKey.currentContext?.findRenderObject() as RenderBox?;
+      if (target == null || viewport == null) return;
+      // 弹窗 pop 动画期间仍在 widget 树里，ensureVisible 会滚错对象；
+      // 直接拿目标与视口的屏幕坐标差，加当前 offset 得到绝对滚动位置。
+      final delta = target.localToGlobal(Offset.zero).dy - viewport.localToGlobal(Offset.zero).dy;
+      final to = (_scrollController.offset + delta)
+          .clamp(0.0, _scrollController.position.maxScrollExtent)
+          .toDouble();
+      _scrollController.animateTo(to, duration: const Duration(milliseconds: 300), curve: Curves.ease);
     });
   }
 
@@ -170,7 +364,10 @@ class _ResourcesPageState extends State<ResourcesPage> {
                 animation: _state,
                 builder: (context, _) {
                   _maybeShowAllDone();
+                  _maybeShowDownloadFailure();
                   return SingleChildScrollView(
+                    key: _scrollKey,
+                    controller: _scrollController,
                     padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -186,7 +383,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         SecHeader(title: context.t('res.mt'), chipTag: context.t('res.three')),
                         _mtSelect(p: p),
                         const SizedBox(height: 12),
-                        KeyedSubtree(key: _mtDetailKey, child: _engineCard(p: p)),
+                        _engineCard(p: p),
                         const SizedBox(height: 28),
                       ],
                     ),
@@ -248,9 +445,54 @@ class _ResourcesPageState extends State<ResourcesPage> {
 
   /// 点「下载」。机型档位不满足时不进入下载态，直接用原型已有 toast 提示，
   /// 不新增禁用按钮样式（原型没有「设备不支持」这种视觉）。
-  void _startPkg(String id) {
+  Future<void> _startPkg(String id) async {
+    if (!await _onlineOrWarn()) return;
+    if (!mounted) return;
     if (_state.startDownload(id)) return;
-    showProtoToast(context, context.t('toast.ramLow'));
+    final reason = _state.lastDownloadBlock;
+    showProtoToast(context, context.t(reason == 'ram' ? 'toast.ramLow' : 'res.noSource'));
+  }
+
+  /// TC-RS-09/10/15：「检查更新」= 校验内置 index 指向的本地文件是否齐全 / 损坏，
+  /// **不是**拉取远端比对版本（03 §7.5.4）。发现缺失 / 损坏时 AppState 会把包
+  /// 退回 idle，用户点一次「下载」即可用断点续传补齐。
+  Future<void> _verifyPkg(String id) async {
+    if (!_verifyingPkgs.add(id)) return;
+    setState(() {});
+    try {
+      final integrity = await _state.verifyPackage(id);
+      if (!mounted) return;
+      showProtoToast(context, context.t(switch (integrity) {
+        PackageIntegrity.ok => 'res.verifyOk',
+        PackageIntegrity.missing => 'res.verifyMissing',
+        PackageIntegrity.damaged => 'res.verifyDamaged',
+        // 桩模式 / 没有校验信息：维持原型「已是最新版本」提示，不吓唬用户。
+        PackageIntegrity.unknown => 'toast.latest',
+      }));
+    } finally {
+      _verifyingPkgs.remove(id);
+      if (mounted) setState(() {});
+    }
+  }
+
+  /// ML Kit 语种模型落在 GMS 私有目录，App 没有读权限，无法逐文件算 SHA256。
+  /// 本地能做的校验是重新问引擎「模型是否还在」；不在了就退回可下载态。
+  Future<void> _verifyLang(String code) async {
+    if (!_verifyingLangs.add(code)) return;
+    setState(() {});
+    try {
+      final ok = await _engine.isModelDownloaded(code);
+      if (!mounted) return;
+      if (ok) {
+        showProtoToast(context, context.t('res.verifyOk'));
+      } else {
+        _hub.markMissing(code);
+        showProtoToast(context, context.t('res.verifyMissing'));
+      }
+    } finally {
+      _verifyingLangs.remove(code);
+      if (mounted) setState(() {});
+    }
   }
 
   Widget _pkgActions({required Palette p, required String id}) {
@@ -265,7 +507,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          PkgProgress(progress: pct / 100, pctText: '$pct%'),
+          PkgProgress(progress: pct / 100, pctText: '$pct%', sizeText: _sizeText(id)),
           const SizedBox(height: 10),
           Row(children: [
             _Btn(
@@ -283,9 +525,19 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
     // done
     // 原型 L1844-1845 / L1934：按包大小输出占用 MB；接入真实引擎后取实际包体量。
-    final usedMb = _state.usedMB(id) ?? (id == 'asr' ? 512 : 170);
+    // 引擎没给数（一期桩 / 测试）时用实测桩值兜底：ASR 1100 MB、TTS 337 MB，
+    // 与卡片规格文案保持一致（原型早期估的 512 / 170 已过时）。
+    final usedMb =
+        _state.usedMB(id) ?? (id == 'asr' ? 1100 : (id == 'tts' ? 337 : 0));
+    final verifying = _verifyingPkgs.contains(id);
     return Row(children: [
-      _Btn(label: context.t('res.update'), primary: false, p: p, onTap: () => showProtoToast(context, context.t('toast.latest'))),
+      _Btn(
+        label: context.t(verifying ? 'res.verifying' : 'res.update'),
+        primary: false,
+        enabled: !verifying,
+        p: p,
+        onTap: () => _verifyPkg(id),
+      ),
       const Spacer(),
       Text(context.t('res.usedMB', {'n': '$usedMb'}), style: TextStyle(fontSize: 11, color: p.t2)),
       const SizedBox(width: 8),
@@ -341,23 +593,28 @@ class _ResourcesPageState extends State<ResourcesPage> {
             child: GestureDetector(
               onTap: () {},
               child: StatefulBuilder(
-                builder: (dlgCtx, setDlgState) => Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-                  decoration: BoxDecoration(
-                    color: p.panel2,
-                    border: Border.all(color: p.line),
-                    borderRadius: BorderRadius.circular(22),
-                  ),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(context.t('res.mtPicker'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
-                      const SizedBox(height: 14),
-                      for (var i = 0; i < engines.length; i++) ...[
-                        _mtPickerRow(i: i, p: p, navigator: navigator, setDlgState: setDlgState),
+                // 弹窗是独立路由，页面 setState 不会重建它；包状态由 AppState
+                // 推送，必须在这里再挂一层监听，否则「下载中 → 已下载」不会刷新。
+                builder: (dlgCtx, setDlgState) => ListenableBuilder(
+                  listenable: _state,
+                  builder: (_, _) => Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+                    decoration: BoxDecoration(
+                      color: p.panel2,
+                      border: Border.all(color: p.line),
+                      borderRadius: BorderRadius.circular(22),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(context.t('res.mtPicker'), style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
+                        const SizedBox(height: 14),
+                        for (var i = 0; i < engines.length; i++) ...[
+                          _mtPickerRow(i: i, p: p, navigator: navigator, setDlgState: setDlgState),
+                        ],
                       ],
-                    ],
+                    ),
                   ),
                 ),
               ),
@@ -426,12 +683,11 @@ class _ResourcesPageState extends State<ResourcesPage> {
         p: p,
         onTap: () {
           navigator.pop();
-          setState(() => _mt = 0);
-          _scrollToMtDetail();
+          _chooseMt(0);
         },
       );
     }
-    final st = _mtStatus[i] ?? PkgStatus.idle;
+    final st = _state.status(_mtPkgId(i));
     switch (st) {
       case PkgStatus.done:
         // 原型 <span class="st" style="color:var(--ok)">已下载</span>：纯绿字，不可点。
@@ -470,9 +726,16 @@ class _ResourcesPageState extends State<ResourcesPage> {
   void _chooseMt(int i) {
     if (!mounted) return;
     setState(() => _mt = i);
-    if (i == 0) return;
+    if (i == 0) {
+      // TC-RS-07：点整行也要滚到语种列表，不能只切选中态。
+      _scrollToMtDetail();
+      // 首次引擎不可用（无 GMS）时 _langProbed 一直是 false：用户再选一次
+      // ML Kit 就该重试探测，别让状态永远停在「全部待下载」。
+      _ensureLangProbed();
+      return;
+    }
     // 原型 L2108-2111：qwen idle 直接下载，paused 直接继续。
-    final st = _mtStatus[i] ?? PkgStatus.idle;
+    final st = _state.status(_mtPkgId(i));
     if (st == PkgStatus.idle) {
       _startMtDownload(i);
     } else if (st == PkgStatus.paused) {
@@ -481,16 +744,17 @@ class _ResourcesPageState extends State<ResourcesPage> {
   }
 
   Widget _mtActions(Palette p, int i) {
-    final st = _mtStatus[i] ?? PkgStatus.idle;
+    final id = _mtPkgId(i);
+    final st = _state.status(id);
     if (st == PkgStatus.idle) {
       return Row(children: [_Btn(label: context.t('res.download'), icon: 'download', primary: true, p: p, onTap: () => _startMtDownload(i))]);
     }
     if (st == PkgStatus.downloading || st == PkgStatus.paused) {
-      final pct = (_mtProgress[i] ?? 0).round();
+      final pct = _state.progress(id).round();
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          PkgProgress(progress: pct / 100, pctText: '$pct%'),
+          PkgProgress(progress: pct / 100, pctText: '$pct%', sizeText: _sizeText(id)),
           const SizedBox(height: 10),
           Row(children: [
             _Btn(
@@ -505,20 +769,29 @@ class _ResourcesPageState extends State<ResourcesPage> {
         ],
       );
     }
+    // done：接入真实引擎后占用取包体量真值，未接入（测试 / golden）回落原型示例值。
+    final usedMb = _state.usedMB(id);
+    final verifying = _verifyingPkgs.contains(id);
     return Row(children: [
-      _Btn(label: context.t('res.update'), primary: false, p: p, onTap: () => showProtoToast(context, context.t('toast.latest'))),
+      _Btn(
+        label: context.t(verifying ? 'res.verifying' : 'res.update'),
+        primary: false,
+        enabled: !verifying,
+        p: p,
+        onTap: () => _verifyPkg(id),
+      ),
       const Spacer(),
-      Text(context.t('res.usedMB', {'n': i == 1 ? '470' : '1150'}), style: TextStyle(fontSize: 11, color: p.t2)),
+      Text(
+        context.t('res.usedMB', {'n': usedMb?.toString() ?? (i == 1 ? '470' : '1150')}),
+        style: TextStyle(fontSize: 11, color: p.t2),
+      ),
       const SizedBox(width: 8),
       _Btn(
         label: context.t('res.remove'),
         primary: false,
         p: p,
         onTap: () {
-          setState(() {
-            _mtStatus[i] = PkgStatus.idle;
-            _mtProgress[i] = 0;
-          });
+          _state.removePackage(id);
           showProtoToast(context, context.t('toast.removed', {'x': engines[i].$1}));
         },
       ),
@@ -563,14 +836,92 @@ class _ResourcesPageState extends State<ResourcesPage> {
           Text(context.t(e.$5), style: TextStyle(fontSize: 11.5, height: 1.6, color: p.t2)),
           const SizedBox(height: 14),
           // 原型 L1951-1967：google 引擎在说明下方整块「离线语种包」；qwen 为整包操作。
-          if (_mt == 0) _langSearchBox(p) else _mtActions(p, _mt),
+          // 滚动锚点必须落在语种列表本身：挂整张详情卡时，卡片顶部在视口内
+          // ensureVisible 会判定「已可见」直接返回，实际滚不到语种列表（TC-RS-07）。
+          if (_mt == 0) KeyedSubtree(key: _mtDetailKey, child: _langSearchBox(p)) else _mtActions(p, _mt),
           if (_mt == 0) ...[
             const SizedBox(height: 10),
-            Text(context.t('res.langTitle'), style: TextStyle(fontSize: 11, color: p.t3)),
+            // 「一键下载全部」按右对齐挂在标题行尾；窄屏自动换行，不挤压标题。
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                Text(context.t('res.langTitle'), style: TextStyle(fontSize: 11, color: p.t3)),
+                _batchLangBtn(p),
+              ],
+            ),
             const SizedBox(height: 10),
             _langChips(p),
           ],
         ],
+      ),
+    );
+  }
+
+  /// 当前搜索过滤后可见的语种（与 [ _langChips ] 用同一套过滤规则）。
+  List<Language> _visibleLangs() {
+    final filter = _langSearch.text.trim().toLowerCase();
+    final all = Languages.available();
+    if (filter.isEmpty) return all;
+    return all
+        .where((l) =>
+            l.zh.toLowerCase().contains(filter) ||
+            l.en.toLowerCase().contains(filter) ||
+            l.code.toLowerCase().contains(filter))
+        .toList();
+  }
+
+  /// 一键下载多种语言。
+  ///
+  /// 只能串行：ML Kit 的 `downloadModel` 没有进度回调、也不接受并发批量，
+  /// 进度只能按「已完成语种数 / 总数」呈现。串行还有个好处 —— 一次
+  /// `noTraffic` 就立刻停，不必在每个语种上各空等一次探测窗口。
+  ///
+  /// 队列交给 [LangDownloadHub]：用户中途点返回，剩下没下的语种照样会下完。
+  Future<void> _downloadAllLangs() async {
+    if (_hub.batchRunning) return;
+    // 设备级不可用：批量点下去只会让用户看 59 次一样的失败。
+    if (_hub.blockReason != null) {
+      showProtoToast(context, context.t(_blockTextKey));
+      return;
+    }
+    if (!await _onlineOrWarn()) return;
+    if (!mounted) return;
+    // 先探一次再算 todo：否则拿到的是「全部 idle」的旧快照，已下载的语种
+    // 会被重下一遍。
+    await _hub.probe();
+    if (!mounted) return;
+
+    final todo = _visibleLangs()
+        .where((l) => _hub.stateOf(l.code) == LangDlState.idle)
+        .map((l) => l.code)
+        .toList();
+    if (todo.isEmpty) {
+      showProtoToast(context, context.t('res.allInstalled'));
+      return;
+    }
+    unawaited(_hub.startAll(todo));
+  }
+
+  Widget _batchLangBtn(Palette p) {
+    final running = _hub.batchRunning;
+    final label = running
+        ? context.t('res.dlAllN', {'i': '${_hub.batchDone}', 'n': '${_hub.batchTotal}'})
+        : context.t('res.dlAll');
+    return GestureDetector(
+      onTap: running ? _hub.stopBatch : _downloadAllLangs,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          border: Border.all(color: p.line2),
+          borderRadius: BorderRadius.circular(99),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: running ? p.t2 : p.accent),
+        ),
       ),
     );
   }
@@ -605,12 +956,8 @@ class _ResourcesPageState extends State<ResourcesPage> {
   }
 
   Widget _langChips(Palette p) {
-    final filter = _langSearch.text.trim().toLowerCase();
-    final all = Languages.available();
-    final matched = filter.isEmpty
-        ? all
-        : all.where((l) =>
-            l.zh.toLowerCase().contains(filter) || l.en.toLowerCase().contains(filter) || l.code.toLowerCase().contains(filter)).toList();
+    final matched = _visibleLangs();
+    final banner = _hub.blockReason == null ? null : _engineBlockBanner(p);
     if (matched.isEmpty) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 16),
@@ -619,17 +966,59 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
     return Column(
       children: [
+        ?banner,
         for (final l in matched) _langChip(l, p),
       ],
     );
   }
 
+  /// 设备级不可用的提示文案键。
+  String get _blockTextKey => _hub.blockReason == EngineUnavailableReason.noGms
+      ? 'res.engineNoGms'
+      : 'res.engineGmsBroken';
+
+  /// 设备级不可用的提示条。不做成 toast：toast 一闪而过，用户回头就忘，
+  /// 然后继续点那些注定失败的「下载」。
+  Widget _engineBlockBanner(Palette p) {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: p.accent.withValues(alpha: 0.06),
+        border: Border.all(color: p.accent.withValues(alpha: 0.25)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Text(
+        context.t(_blockTextKey),
+        style: TextStyle(fontSize: 11, height: 1.5, color: p.t2),
+      ),
+    );
+  }
+
   Widget _langChip(Language l, Palette p) {
-    final st = _langStatus[l.code] ?? PkgStatus.idle;
+    final st = _hub.stateOf(l.code);
+    // 探测还没落地时不要先画「下载」：已下载的语种会先闪一下绿按钮再跳成
+    // 「检查更新」，正是用户报的那个现象。期间锁定成「检测中…」。
+    final probing = _hub.probing && st == LangDlState.idle;
+    final queued = _hub.isQueued(l.code);
+    // 自动重试：队列在 AppState 上，用户切走再回来这行会显示「重试中 2/3」，
+    // 而不是一个让人以为没救了、只能自己再点一遍的「下载」。
+    final retryAttempt = _hub.retryAttemptOf(l.code);
+    final retrying = retryAttempt > 0;
+    // 只有真正在跑的那一个显示进度条；排队的、已下载的都不显示，
+    // 避免一屏好几根条同时动（那反而看不出谁在下）。
+    final activeHere = st == LangDlState.downloading && _hub.active == l.code;
     final statusText = switch (st) {
-      PkgStatus.downloading => context.t('res.downloading'),
-      PkgStatus.done => context.t('res.installed'),
-      _ => '',
+      LangDlState.done => context.t('res.installed'),
+      _ => queued
+          ? context.t('res.queued')
+          : retrying
+              ? context.t('res.retrying', {
+                  'i': '$retryAttempt',
+                  'n': '${_state.langRetry.maxAttempts}',
+                })
+              : '',
     };
     return Container(
       margin: const EdgeInsets.only(bottom: 8),
@@ -645,23 +1034,40 @@ class _ResourcesPageState extends State<ResourcesPage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(AppStrings.of(context).isEn ? l.en : l.zh, style: TextStyle(fontSize: 13, height: 1.2, color: p.t1)),
-              if (statusText.isNotEmpty) ...[
+              if (activeHere) ...[
+                const SizedBox(height: 6),
+                _LangDlBar(est: _hub.est, p: p),
+              ] else if (statusText.isNotEmpty) ...[
                 const SizedBox(height: 2),
-                Text(statusText, style: TextStyle(fontSize: 10, color: st == PkgStatus.done ? p.accent : p.t3)),
+                Text(statusText, style: TextStyle(fontSize: 10, color: st == LangDlState.done ? p.accent : p.t3)),
               ],
             ],
           ),
         ),
         const SizedBox(width: 10),
         _Btn(
-          label: st == PkgStatus.idle ? context.t('res.download') : st == PkgStatus.downloading ? context.t('res.downloading') : context.t('res.update'),
-          icon: st == PkgStatus.idle ? 'download' : null,
-          primary: st == PkgStatus.idle,
-          enabled: st != PkgStatus.downloading,
+          label: probing
+              ? context.t('res.probing')
+              : retrying
+                  ? context.t('res.retryingShort')
+                  : queued
+                      ? context.t('res.queued')
+                      : st == LangDlState.idle
+                          ? context.t('res.download')
+                          : st == LangDlState.downloading
+                              ? context.t('res.downloading')
+                              : context.t(_verifyingLangs.contains(l.code) ? 'res.verifying' : 'res.update'),
+          icon: !probing && !queued && !retrying && st == LangDlState.idle ? 'download' : null,
+          primary: !probing && !queued && !retrying && st == LangDlState.idle,
+          enabled: !probing &&
+              !queued &&
+              !retrying &&
+              st != LangDlState.downloading &&
+              !_verifyingLangs.contains(l.code),
           p: p,
-          onTap: st == PkgStatus.idle
+          onTap: st == LangDlState.idle
               ? () => _startLangDownload(l.code)
-              : () => showProtoToast(context, context.t('toast.latest')),
+              : () => _verifyLang(l.code),
         ),
       ]),
     );
@@ -758,6 +1164,114 @@ class _Btn extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 语种下载进度条：**A + B 合体**。
+///
+/// ML Kit 的语种下载没有进度回调，这里两种形态自动切换：
+/// - **B（有估算）**：`est` 非空 → 填充条 + 百分比，数据来自整机接收流量增量；
+/// - **A（无估算）**：`est` 为 null（取不到流量 / 零增长 / 大包同时在下载）→
+///   一个循环流动的段，**不显示百分比**，不编造数字。
+///
+/// 视觉沿用原型 `.pkg-progress`：3px 高、圆角、accent 填充，只是更细——
+/// 语种行本身只有 13px 高的标题，条太粗会顶开行高。
+class _LangDlBar extends StatefulWidget {
+  /// 0..1；null 表示走不定量形态。
+  final ValueNotifier<double?> est;
+  final Palette p;
+
+  const _LangDlBar({required this.est, required this.p});
+
+  @override
+  State<_LangDlBar> createState() => _LangDlBarState();
+}
+
+class _LangDlBarState extends State<_LangDlBar> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1400),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    // 测试环境不开循环动画：`pumpAndSettle` 会等一个永不结束的动画，直接挂死。
+    if (!NetworkProbe.isTestOverride) _c.repeat();
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.p;
+    return ValueListenableBuilder<double?>(
+      valueListenable: widget.est,
+      builder: (context, est, _) {
+        final pct = est == null ? null : (est * 100).round();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              pct == null
+                  ? '${context.t('res.downloading')}…'
+                  : '${context.t('res.downloading')} $pct%',
+              style: TextStyle(fontSize: 10, color: p.t3),
+            ),
+            const SizedBox(height: 4),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(99),
+              child: SizedBox(
+                height: 3,
+                child: LayoutBuilder(
+                  builder: (context, box) {
+                    final w = box.maxWidth;
+                    return Stack(
+                      children: [
+                        // 轨道
+                        Positioned.fill(
+                          child: ColoredBox(color: p.t3.withValues(alpha: 0.12)),
+                        ),
+                        if (est != null)
+                          Positioned(
+                            left: 0,
+                            top: 0,
+                            bottom: 0,
+                            width: w * est,
+                            child: ColoredBox(color: p.accent),
+                          )
+                        else
+                          AnimatedBuilder(
+                            animation: _c,
+                            builder: (context, _) {
+                              // 测试环境不给动画值，固定停在中段，渲染结果稳定。
+                              final t = NetworkProbe.isTestOverride ? 0.35 : _c.value;
+                              final seg = w * 0.38;
+                              // 段从完全出左边界滑到完全出右边界
+                              final left = (w + seg) * t - seg;
+                              return Positioned(
+                                left: left.clamp(0.0, w),
+                                top: 0,
+                                bottom: 0,
+                                width: seg.clamp(0.0, w).toDouble(),
+                                child: ColoredBox(color: p.accent.withValues(alpha: 0.75)),
+                              );
+                            },
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

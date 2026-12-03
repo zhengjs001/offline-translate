@@ -36,7 +36,10 @@ class ProtoIcon {
     'shield': '<path d="M12 3l7 3v6c0 5-3 7.5-7 9-4-1.5-7-4-7-9V6z"/>',
     'bluetooth': '<path d="M7 7l10 10-5 4V3l5 4L7 17"/>',
     'wave': '<path d="M2 12c2.6-6 5.4-6 8 0s5.4 6 8 0 2.6-4 4-4"/>',
-    'play': '<path d="M7 4l12 8-12 8z" fill="currentColor" stroke="none"/>',
+    // 实心图标：fill 必须用 CURRENT_COLOR 占位符，写成 currentColor 不会被
+    // [ProtoIcon.svg] 替换掉，flutter_svg 会退化成黑色（按钮里的播放三角就是
+    // 这么变成黑三角的）。位置也顺手右移 1px —— 纯几何居中看起来偏左。
+    'play': '<path d="M8 5l11 7-11 7z" fill="CURRENT_COLOR" stroke="none"/>',
     'pause': '<path d="M8 5v14M16 5v14" stroke-width="3"/>',
     'rain': '<path d="M7 14a5 5 0 0 1 .6-9.96A6 6 0 0 1 19 7.5 4.5 4.5 0 0 1 17.5 16"/><path d="M8 18l-1 3M12 18l-1 3M16 18l-1 3"/>',
     'wave2': '<path d="M2 14c2.5-3 5-3 7.5 0s5 3 7.5 0 4-2.4 5-1.2"/><path d="M2 19c2.5-3 5-3 7.5 0s5 3 7.5 0 4-2.4 5-1.2"/>',
@@ -53,7 +56,7 @@ class ProtoIcon {
     'headset': '<path d="M4 13a8 8 0 0 1 16 0"/><rect x="3" y="13" width="4" height="6" rx="2"/><rect x="17" y="13" width="4" height="6" rx="2"/>',
     'phone': '<rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18.5h2"/>',
     'mail': '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M4 7l8 6 8-6"/>',
-    'palette': '<circle cx="12" cy="12" r="9"/><circle cx="8.6" cy="10" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="7.6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15.4" cy="10" r="1.3" fill="currentColor" stroke="none"/><path d="M12.2 20.5c-2.3 0-3.7-1.7-3.7-3.3 0-1.3.9-1.9 1.9-2.4 1.4-.7 1.4-2.3 0-3.3"/>',
+    'palette': '<circle cx="12" cy="12" r="9"/><circle cx="8.6" cy="10" r="1.3" fill="CURRENT_COLOR" stroke="none"/><circle cx="12" cy="7.6" r="1.3" fill="CURRENT_COLOR" stroke="none"/><circle cx="15.4" cy="10" r="1.3" fill="CURRENT_COLOR" stroke="none"/><path d="M12.2 20.5c-2.3 0-3.7-1.7-3.7-3.3 0-1.3.9-1.9 1.9-2.4 1.4-.7 1.4-2.3 0-3.3"/>',
   };
 
   /// 生成与原型一致的 SVG 字符串。
@@ -77,10 +80,15 @@ class ProtoIconWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     final effectiveColor = color ?? IconTheme.of(context).color ?? Colors.black;
     final hex = '#${effectiveColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}';
-    return SvgPicture.string(
-      ProtoIcon.svg(name).replaceAll('CURRENT_COLOR', hex),
-      width: size,
-      height: size,
+    // 父级紧约束（Container 44x44 之类）会无视 SvgPicture 自带宽高，把图标拉满整格。
+    // UnconstrainedBox 让子节点按 size 落位，自身占满父约束并居中。
+    return UnconstrainedBox(
+      constrainedAxis: null,
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: SvgPicture.string(ProtoIcon.svg(name).replaceAll('CURRENT_COLOR', hex)),
+      ),
     );
   }
 }

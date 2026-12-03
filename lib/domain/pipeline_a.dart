@@ -1,5 +1,6 @@
 import '../core/text_utils.dart';
 import '../engine/translator_engine.dart';
+import 'shot_layout.dart';
 
 /// 管线 A 编排结果：原文 / 译文 / 失败原因。
 class PipelineAResult {
@@ -94,6 +95,7 @@ class PipelineA {
   ///
   /// 原型 s-camera 只有上下两个胶囊位（.over-pill），因此这里取「首个非空块」
   /// 作为展示文本，而不是把每个块按坐标铺开——与高保真原型保持 1:1。
+  /// 逐块叠加走 [translateShotBlocks]（W11）。
   Future<ShotResult> translateShot(
     OcrResult ocr, {
     required String sourceLang,
@@ -119,6 +121,46 @@ class PipelineA {
     );
   }
 
+  /// 拍照链路（逐块，W11）：每块原文 → 译文，并带上归一化包围盒供叠加定位。
+  ///
+  /// 块数由 [ShotLayout.pickBlocks] 限制（默认最多 6 块）：原图上文本块动辄
+  /// 十几二十个，全铺开既看不清也拖慢渲染。某块翻译失败时该块 `mt` 为 null，
+  /// 调用方只画原文，不影响其它块。
+  Future<List<ShotBlock>> translateShotBlocks(
+    OcrResult ocr, {
+    required String sourceLang,
+    required String targetLang,
+    int maxBlocks = 6,
+  }) async {
+    final picked = ShotLayout.pickBlocks(ocr.blocks, max: maxBlocks);
+    if (picked.isEmpty) return const [];
+
+    final texts = [for (final b in picked) TextUtils.clean(b.text)];
+    final mts = <String?>[];
+    for (final t in texts) {
+      if (t.isEmpty) {
+        mts.add(null);
+        continue;
+      }
+      final r = await engine.translate(t, sourceLang: sourceLang, targetLang: targetLang);
+      mts.add(r.isOk ? r.text!.trim() : null);
+    }
+
+    return [
+      for (var i = 0; i < picked.length; i++)
+        ShotBlock(
+          src: texts[i],
+          mt: mts[i],
+          left: picked[i].left,
+          top: picked[i].top,
+          width: picked[i].width,
+          height: picked[i].height,
+          angle: picked[i].angle,
+          rtl: picked[i].rtl,
+        ),
+    ];
+  }
+
   /// 中文 / 日文目标语不加空格拼接；其他语种加空格。
   String _join(List<String> parts, String targetLang) {
     final cjk = targetLang.startsWith('zh') || targetLang == 'ja';
@@ -141,4 +183,26 @@ class ShotResult {
   });
 
   bool get isOk => mt != null;
+}
+
+/// 逐块结果：原文 / 译文（可能为 null）+ 归一化包围盒（相对原图 0~1）。
+class ShotBlock {
+  final String src;
+  final String? mt;
+  final double left, top, width, height;
+
+  /// 原文走向（0/90/180/270）与 RTL 标记，决定译文怎么贴回去。
+  final int angle;
+  final bool rtl;
+
+  const ShotBlock({
+    required this.src,
+    required this.mt,
+    required this.left,
+    required this.top,
+    required this.width,
+    required this.height,
+    this.angle = 0,
+    this.rtl = false,
+  });
 }

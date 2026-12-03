@@ -2,7 +2,7 @@ name: offline_translate
 description: "离线翻译 - 独立离线翻译 APP（一期：UI 对齐 + 白噪音真实出声）"
 publish_to: 'none'
 
-version: 1.0.0+1
+version: 1.0.0+4027
 
 environment:
   sdk: ^3.13.4
@@ -26,6 +26,17 @@ dependencies:
   google_mlkit_text_recognition: ^1.0.3
   google_mlkit_translation: ^1.0.3
   image_picker: ^1.2.4
+  # 二期 W9：ASR / TTS 原生推理（ORT-Mobile 直接加载资源包内的 ONNX）
+  flutter_onnxruntime: ^1.10.0
+  # Whisper 风格 mel 特征：400 点 FFT（非 2 的幂，需要任意长度 FFT）
+  fftea: ^1.5.0+1
+  # 听译 / 面对面的麦克风采集（16k 单声道 PCM 流）
+  record: ^7.2.0
+  # 二期 W9：Kokoro 音色包 voices-v1.0.bin 实为 ZIP（内含 54 个 .npy）
+  archive: ^4.0.7
+  # 关于页「用户协议 / 隐私政策」跳系统浏览器
+  url_launcher: ^6.3.2
+  webview_flutter: ^4.14.1
 
 dev_dependencies:
   flutter_test:
@@ -39,3 +50,7 @@ flutter:
     - assets/index/
     - assets/images/
     - assets/audio/
+    - assets/tts/
+    # 各语言的「词 → 音素」表（tool/tts/build_multi_g2p.py 生成）。
+    # Flutter 不会递归包含子目录，必须单独列一行。
+    - assets/tts/g2p/

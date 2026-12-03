@@ -1,20 +1,36 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
 
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
+import '../../core/speak_action.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/mic_foreground.dart';
+import '../../core/promo_shots.dart';
+import '../../domain/pipeline_a.dart';
+import '../../engine/asr/asr_service.dart';
+import '../../engine/asr/onnx_asr_engine.dart';
+import '../../engine/asr/vad.dart';
+import '../../engine/asr/wav.dart';
+import '../../engine/mlkit_engine.dart';
+import '../../engine/translator_engine.dart';
+import '../../engine/tts/tts_service.dart';
+import 'listen_record_bar.dart';
 import '../shared/proto_dialogs.dart';
-import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
 /// 高保真原型 s-listen：语种栏 + 气泡列表 + 录音状态机，1:1 还原。
-/// 一期录音计时与气泡为桩（状态机在 W4 完善）。
+///
+/// 二期 W9：录音 → Qwen3-ASR（ORT-Mobile）→ 管线 A 翻译 → 气泡。
+/// 音频链路固定 16k / mono / PCM16，模型从已下载的资源包目录懒加载。
 class ListenPage extends StatefulWidget {
   const ListenPage({super.key});
 
@@ -23,24 +39,201 @@ class ListenPage extends StatefulWidget {
 }
 
 class _ListenPageState extends State<ListenPage> {
-  String _recState = 'idle'; // idle / recording / stopped
+  /// idle / recording / paused / processing
+  ///
+  /// - `recording`：麦克风在采，VAD 切句，计时在走
+  /// - `paused`：麦克风停，但**会话没结束** —— 识别队列继续排空，点一下接着录
+  /// - `processing`：只在离开页面等队列排空时短暂出现，用户基本看不到
+  String _recState = 'idle';
+
+  /// 正在等识别队列排空后才写历史。这期间按钮必须禁用：
+  /// 用户此刻再点一下会走 `_startRecording`，而它开头就 `_segments.clear()`，
+  /// 会把正等着上屏的最后几句直接清掉。
+  bool _saving = false;
   int _seconds = 0;
   Timer? _timer;
   final List<({String src, String mt})> _bubbles = [];
 
+  /// 流式识别的中间结果。解码是 0.28s/token，一句话 5s+，等全部解完空白太久；
+  /// 边解边上屏，第一个字约 1.5s 就能看到。处理完会清掉，正式结果进 [_bubbles]。
+  String? _partial;
+
+  /// 边说边识别：录音流 → VAD 切句 → 逐句识别。
+  ///
+  /// 之前是「录完整个文件再识别」，用户必须点「结束」才看到第一个字。现在录音
+  /// 不停，VAD 一判定句尾（停顿 600ms）就把这句丢进队列，识别完直接上屏，
+  /// 用户接着说下一句即可。
+  final VadSegmenter _vad = VadSegmenter();
+
+  /// 实时 PCM 流；为 null 表示当前走的是「录音到文件」的回退路径。
+  StreamSubscription<Uint8List>? _pcmSub;
+
+  /// 待识别的句子队列。ASR 会话是单例（同时只能跑一句、且要串行用 KV 缓存），
+  /// 所以只能排队，不能并发。
+  final List<Float32List> _segments = [];
+  Future<void>? _worker;
+  int _queued = 0;
+
+  // 录音器延迟创建：进页面就 new 会在没有插件的环境（桌面/测试）抛 MissingPluginException，
+  // 而且用户可能只是来看看，没必要提前占麦克风通道。
+  AudioRecorder? _recorder;
+  AudioRecorder get _rec => _recorder ??= AudioRecorder();
+
+  /// ASR 会话是**进程级共享**的（见 [AsrService]）：面对面页也用同一份，
+  /// 各建一个会白占 750MB。
+  OnnxAsrEngine get _asr => AsrService.instance.engine;
+
+  final TranslatorEngine _mt = MlkitTranslatorEngine();
+  late final PipelineA _pipeline = PipelineA(_mt);
+
+  bool get _asrLoading => AsrService.instance.loading;
+  bool get _asrReady => AsrService.instance.ready;
+
+  /// 未就绪的原因，决定底部提示与 toast 文案：
+  /// - `missing`：目录里连 encoder 都没有 —— 确实没下载
+  /// - `broken`：文件在，但缺件或加载失败 —— 要引导「删除后重新下载」，
+  ///   不能笼统说「请先下载」，否则用户看着「占用 767 MB」会一头雾水
+  String get _asrIssue => AsrService.instance.issue;
+  String? _recPath;
+
   @override
   void initState() {
     super.initState();
-    AppNav.registerUnsaved(AppRoutes.listen, () => _bubbles.isNotEmpty);
+    // 之前只注册了「有没有未保存内容」，保存时落到 AppNav 的桩数据 ——
+    // 历史里记的是「你好，很高兴认识你」这种示例，用户真正说过的一句都没存。
+    AppNav.registerUnsaved(
+      AppRoutes.listen,
+      () => _bubbles.isNotEmpty,
+      onSave: _saveToHistory,
+    );
+    // 仅生成商店宣传图时（见 promo_shots.dart，release 默认关闭）填充示例对话；
+    // 同时跳过 ASR 预热，避免底部出现「语音模型加载中…」这种临时态。
+    if (kPromoShots) {
+      _bubbles.addAll(kPromoListenBubbles);
+      AsrService.instance.markReady();
+    } else {
+      _warmUpAsr();
+    }
+    // 播报用的 TTS 是另一个 325MB 的会话，和 ASR 并行预热，别等点喇叭才建。
+    TtsService.instance.warmUp();
+    // 共享的 ASR 实例可能在别的页面被预热/加载失败，状态变了这里要重绘
+    // （底部提示行、按钮可用性都依赖它）。
+    AsrService.instance.addListener(_onAsrChanged);
+  }
+
+  void _onAsrChanged() {
+    if (mounted) setState(() {});
+  }
+
+  /// 已存过就不再重复写一条。
+  bool _saved = false;
+
+  /// 存真实气泡到历史：一句一行，记录详情按同声听译的气泡样式还原。
+  Future<void> _saveToHistory() async {
+    if (_saved) return;
+    _saved = true;
+    // 立刻置灰按钮：排空队列可能要好几秒，这期间不能再开新录音。
+    if (mounted) setState(() => _saving = true);
+
+    // 文件回退模式没有 VAD，整段识别只在 stop 拿到完整文件时才做得了。
+    // 这是离开前最后的机会，不做这一下整场录音一条都存不进去。
+    if (_fileMode) await _recognizeFileFallback();
+
+    // 队列里可能还有没识别完的句子 —— 暂停时刚 flush 出来的半句、或者用户
+    // 说完立刻点返回时还在解码的那句。不等它们上屏就写历史，最后 1~2 句会
+    // 静默丢掉。识别一句要 1~3 秒，所以要给个提示，否则像卡死。
+    if (_segments.isNotEmpty && mounted) {
+      showProtoToast(context, context.t('listen.recognizingN', {'n': '${_segments.length}'}));
+    }
+    await _pump();
+    if (!mounted || _bubbles.isEmpty) return;
+
+    final state = AppScope.of(context);
+    final pair = state.langPair(AppRoutes.listen);
+    final isEn = AppStrings.of(context).isEn;
+    final now = DateTime.now();
+    String two(int v) => v.toString().padLeft(2, '0');
+    final hhmm = '${two(now.hour)}:${two(now.minute)}';
+    state.addHistory(HistoryEntry(
+      type: '同声听译',
+      summary: '同声听译 · ${Languages.label(pair.$1, isEn: isEn)}→${Languages.label(pair.$2, isEn: isEn)}',
+      meta: '${_bubbles.length} 句 · $hhmm',
+      src: _bubbles.first.src,
+      mt: _bubbles.first.mt,
+      key: 'listen-${now.millisecondsSinceEpoch}',
+      srcLang: pair.$1,
+      tgtLang: pair.$2,
+      lines: [
+        for (final b in _bubbles) HistoryLine(src: b.src, mt: b.mt),
+      ],
+    ));
+  }
+
+  /// 气泡列表的滚动控制器：保证「最新的一句」始终在屏幕上。
+  final ScrollController _scroll = ScrollController();
+
+  /// 有新内容就滚到底。
+  ///
+  /// [force] 用于「来了一条新记录」—— 这条必须可见；流式出字时不 force，
+  /// 只跟随原本就贴着底部的情况，避免用户往上翻看历史时被强行拽回来。
+  void _followEnd({bool force = false}) {
+    // 必须在下一帧布局**之前**取值：布局后 maxScrollExtent 已经变大，
+    // 但 pixels 还没动，那时判断「是否贴底」永远是 false。
+    final stick = force || _isNearBottom();
+    if (!stick) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      final target = _scroll.position.maxScrollExtent;
+      if ((target - _scroll.position.pixels).abs() < 4) return;
+      unawaited(_scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      ));
+    });
+  }
+
+  bool _isNearBottom() {
+    if (!_scroll.hasClients) return true; // 还没建出来（空态）：当然要贴底
+    final p = _scroll.position;
+    return p.maxScrollExtent - p.pixels <= 80;
   }
 
   @override
   void dispose() {
     AppNav.unregisterUnsaved(AppRoutes.listen);
+    AsrService.instance.removeListener(_onAsrChanged);
     _timer?.cancel();
+    _pcmSub?.cancel();
+    _vad.onSegment = null;
+    // 页面没了就没人消费队列了，留着只会让 worker 往死掉的 State 里 setState。
+    _segments.clear();
+    _scroll.dispose();
+    // 收掉前台服务与通知：不 stop 会留下一条永远「正在同声传译」的假通知，
+    // 还会白持一把唤醒锁。
+    unawaited(MicForeground.stop());
+    _recorder?.dispose();
+    // 不能 dispose 引擎：它是进程级共享的（面对面页也在用），
+    // 在这里关掉会让另一个页面下次识别直接抛。
     super.dispose();
   }
 
+  /// 懒加载 ASR：750MB 的会话建起来要几秒，进页面就开始，别等按了麦克风才转圈。
+  ///
+  /// 真正的加载在 [AsrService] 里做（面对面页共用同一份），这里只负责在加载
+  /// 结束后把「包不完整」这个结论回灌给资源页。
+  Future<void> _warmUpAsr() async {
+    final svc = AsrService.instance;
+    // 并发调用共享同一个 Future，重复调用无副作用（面对面页可能同时在预热）。
+    await svc.warmUp();
+    if (!mounted) return;
+    // 只有「文件缺失 / 不完整」才把包退回可下载态：加载异常（图与权重不匹配、
+    // OOM）不代表包坏了，不能把 961MB 的包退回去逼用户重下。
+    if (svc.broken) AppScope.of(context).invalidatePackage('asr');
+    setState(() {});
+  }
+
+  /// 模型目录 / 完整度判断已挪进 [AsrService]（面对面页共用同一份会话）。
   Future<void> _pickLang(bool isSrc) async {
     final state = AppScope.of(context);
     final pair = state.langPair(AppRoutes.listen);
@@ -70,32 +263,337 @@ class _ListenPageState extends State<ListenPage> {
   }
 
   void _toggleRecording() {
-    setState(() {
-      if (_recState == 'idle' || _recState == 'stopped') {
+    if (_recState == 'recording') {
+      unawaited(_pauseRecording());
+      return;
+    }
+    if (_recState == 'paused') {
+      unawaited(_resumeRecording());
+      return;
+    }
+    if (_saving) return; // 保存中：队列里的句子不能在这时被清掉
+    unawaited(_startRecording());
+  }
+
+  /// 是否走的是「录到文件、结束时整段识别」的回退路径（少数机型不支持流式）。
+  ///
+  /// 这类路径没有 VAD，暂停时不能 flush 半句，尾巴要等 `_rec.stop()` 拿到
+  /// 完整文件才能识别。
+  bool get _fileMode => _pcmSub == null && _recPath != null;
+
+  Future<void> _startRecording() async {
+    if (!_asrReady) {
+      showProtoToast(context, context.t(_asrHintKey));
+      if (!_asrLoading) _warmUpAsr();
+      return;
+    }
+    try {
+      if (!await _rec.hasPermission()) {
+        if (mounted) showProtoToast(context, context.t('listen.micDenied'));
+        return;
+      }
+      _segments.clear();
+      _queued = 0;
+      _vad.reset();
+      _vad.onSegment = _enqueueSegment;
+
+      // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
+      try {
+        final stream = await _rec.startStream(const RecordConfig(
+          encoder: AudioEncoder.pcm16bits,
+          sampleRate: 16000,
+          numChannels: 1,
+        ));
+        _pcmSub = stream.listen(
+          (bytes) => _vad.add(pcm16ToFloat32(bytes)),
+          // 单块解码失败不该终止整场录音，VAD 会自然地把这段当静音。
+          onError: (_) {},
+          cancelOnError: false,
+        );
+        // 上一次可能走过文件回退，路径不清会让 [_fileMode] 误判。
+        _recPath = null;
+      } catch (_) {
+        // 少数机型 / 定制 ROM 不提供流式录音：退回「录到文件、结束时整段识别」。
+        // 体验降级但不至于完全不能用。
+        _pcmSub = null;
+        final tmp = await getTemporaryDirectory();
+        final path = '${tmp.path}/listen_${DateTime.now().millisecondsSinceEpoch}.wav';
+        await _rec.start(
+          const RecordConfig(
+            encoder: AudioEncoder.wav,
+            sampleRate: 16000,
+            numChannels: 1,
+          ),
+          path: path,
+        );
+        _recPath = path;
+      }
+      if (!mounted) return;
+      setState(() {
         _recState = 'recording';
         _seconds = 0;
-        _startTimer();
-      } else {
-        _recState = 'stopped';
-        _timer?.cancel();
+      });
+      _startTimer();
+      // 必须在**还在前台**的这一刻拉起 microphone 类型的前台服务：
+      // Android 14 起，应用不可见时启动这类服务会被系统直接拒绝。
+      // 晚一步就只能录到前台这一段，切后台立刻哑掉。
+      unawaited(MicForeground.start(text: '正在同声传译'));
+    } catch (_) {
+      if (mounted) showProtoToast(context, context.t('listen.recFailed'));
+    }
+  }
+
+  /// VAD 收出一句：入队，交给串行 worker 识别。
+  void _enqueueSegment(Float32List seg) {
+    _segments.add(seg);
+    _queued = _segments.length;
+    if (mounted) setState(() {});
+    _pump();
+  }
+
+  /// 串行消费队列。Dart 单线程，`_worker` 的赋值/清空之间没有 await，
+  /// 所以「刚出队最后一句、新句子同时进来」这种竞态不会漏句。
+  Future<void> _pump() async {
+    while (true) {
+      final running = _worker;
+      if (running != null) {
+        await running;
+        continue; // 等旧的收尾后再看队列里有没有新句子
       }
+      if (_segments.isEmpty) return;
+      final f = _workerLoop().whenComplete(() => _worker = null);
+      _worker = f;
+      await f;
+    }
+  }
+
+  Future<void> _workerLoop() async {
+    while (_segments.isNotEmpty) {
+      final seg = _segments.removeAt(0);
+      if (mounted) {
+        setState(() {
+          _queued = _segments.length;
+          _partial = '';
+        });
+      }
+      await _recognizeOne(seg);
+      if (mounted) setState(() => _queued = _segments.length);
+    }
+    if (mounted) setState(() => _partial = null);
+  }
+
+  /// 识别一句 → 翻译 → 上屏。任何一步失败都只影响这一句，不打断后面的队列。
+  Future<void> _recognizeOne(Float32List pcm) async {
+    String src;
+    try {
+      final r = await _asr.transcribe(
+        pcm,
+        onPartial: (text, _) {
+          // 每 0.28s 一次，只改一行文本，重绘代价可忽略。
+          if (!mounted) return;
+          setState(() => _partial = text);
+          // 不 force：正在往上翻看历史时，别被流式出字一次次拽回底部。
+          _followEnd();
+        },
+      );
+      src = r.text;
+    } catch (_) {
+      return;
+    }
+    if (!mounted || src.isEmpty) return;
+    var mt = '';
+    try {
+      final pair = AppScope.of(context).langPair(AppRoutes.listen);
+      final t = await _pipeline.translateText(
+        src,
+        sourceLang: pair.$1,
+        targetLang: pair.$2,
+      );
+      mt = t.translation ?? '';
+    } catch (_) {
+      // 无 GMS / 语种模型缺失：保留原文，译文留空由气泡占位。
+    }
+    if (!mounted) return;
+    setState(() {
+      _bubbles.add((src: src, mt: mt.isEmpty ? '—' : mt));
+      _partial = null;
     });
+    // 新记录必须露出来：即使用户正在往上翻，这一句也要给到眼前。
+    _followEnd(force: true);
+  }
+
+  /// 暂停：只停麦克风，**不结束会话**。
+  ///
+  /// 识别队列照跑不误 —— 麦克风和识别是两件互不阻塞的事，暂停时已经切出来的
+  /// 句子还得继续出字。
+  Future<void> _pauseRecording() async {
+    if (_recState != 'recording') return;
+    _timer?.cancel();
+    setState(() => _recState = 'paused');
+
+    try {
+      await _rec.pause();
+    } catch (_) {
+      // 个别 ROM 的 pause 会把 AudioRecord 一起关掉，继续时按重建流处理。
+      _pcmSub = null;
+    }
+
+    // 文件模式没有 VAD，尾巴要等 stop 拿到完整文件再整段识别。
+    if (!_fileMode) {
+      // 缓冲里那半句：有声够 600ms 说明用户确实在说话，交出去让 ASR 出字；
+      // 太短的（咳嗽、碰麦、单个语气词）直接丢，否则每暂停一次就多一条残句。
+      // 丢弃用 discardPending 而不是 reset：噪声底要留着，否则继续后头几帧
+      // 重新自适应，容易吞掉开头半个字。
+      if (_vad.pendingVoicedMs >= 600) {
+        _vad.flush();
+      } else {
+        _vad.discardPending();
+      }
+    }
+
+    // 队列空了就没有需要保活的东西：撤通知、放唤醒锁，别让一条「正在翻译」
+    // 的常驻通知挂在那儿耗电。还有句子在识别时必须留着服务 —— 进程一旦降回
+    // cached，Android 12+ 会把它冻住，排空队列就永远等不到了。
+    if (_segments.isEmpty && _worker == null) {
+      unawaited(MicForeground.stop());
+    } else {
+      unawaited(MicForeground.update('已暂停 · 正在识别最后几句'));
+    }
+  }
+
+  /// 继续：重新拿到麦克风，计时接着上次的走。
+  ///
+  /// 这里**不**重置 `_vad` / `_segments` / `_seconds` —— 那是「新会话」的
+  /// 初始化逻辑，继续用会把已攒的缓冲和计时清掉。
+  Future<void> _resumeRecording() async {
+    if (_recState != 'paused') return;
+    final ok = await _reopenMic();
+    if (!mounted) return;
+    if (!ok) {
+      showProtoToast(context, context.t('listen.recFailed'));
+      return; // 停在 paused，用户可再点一次
+    }
+    setState(() => _recState = 'recording');
+    _startTimer();
+    unawaited(MicForeground.update('正在同声传译'));
+  }
+
+  /// 重新拿到录音输入。返回 false 表示这次没成功（保持「已暂停」）。
+  Future<bool> _reopenMic() async {
+    if (_fileMode) {
+      try {
+        await _rec.resume();
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
+    try {
+      if (_pcmSub != null) {
+        await _rec.resume();
+        return true;
+      }
+    } catch (_) {
+      // 暂停期间蓝牙路由被别的应用抢走时 resume 会抛
+      // RecordResumeNoDeviceException —— 拿不回来，只能重建一条流。
+      // 重建后 VAD 与计时都不动：用户感知上只是「继续」。
+      _pcmSub = null;
+    }
+    try {
+      final stream = await _rec.startStream(const RecordConfig(
+        encoder: AudioEncoder.pcm16bits,
+        sampleRate: 16000,
+        numChannels: 1,
+      ));
+      _pcmSub = stream.listen(
+        (bytes) => _vad.add(pcm16ToFloat32(bytes)),
+        onError: (_) {},
+        cancelOnError: false,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 离开页面（左上角返回 / 系统返回键）。
+  ///
+  /// 必须先暂停再走保存确认：确认框是盖在页面上的，不停麦克风的话用户对着框
+  /// 说话会被继续录进去。用户点「取消」留在页面时停在「已暂停」，点一下就能
+  /// 继续 —— 不做自动恢复，否则会变成「我明明取消了怎么还在录」。
+  Future<void> _leavePage() async {
+    if (_recState == 'recording') await _pauseRecording();
+    if (!mounted) return;
+    await AppNav.go(context, AppRoutes.home, replacement: true);
+  }
+
+  Future<void> _recognizeFileFallback() async {
+    String? path;
+    try {
+      path = await _rec.stop();
+    } catch (_) {
+      path = _recPath;
+    }
+    if (!mounted) return;
+    final p = path ?? _recPath;
+    if (p == null) return;
+    try {
+      final wav = await WavData.readFile(p);
+      if (wav.pcm.isEmpty) return;
+      final r = await _asr.transcribe(
+        wav.pcm,
+        onPartial: (text, _) {
+          if (!mounted) return;
+          setState(() => _partial = text);
+          _followEnd();
+        },
+      );
+      if (!mounted || r.text.isEmpty) return;
+      var mt = '';
+      try {
+        final pair = AppScope.of(context).langPair(AppRoutes.listen);
+        final t = await _pipeline.translateText(
+          r.text,
+          sourceLang: pair.$1,
+          targetLang: pair.$2,
+        );
+        mt = t.translation ?? '';
+      } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        _bubbles.add((src: r.text, mt: mt.isEmpty ? '—' : mt));
+        _partial = null;
+      });
+      _followEnd(force: true);
+    } catch (_) {
+      if (mounted) showProtoToast(context, context.t('listen.recFailed'));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
-      // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
-      body: SafeArea(top: false,
-        child: Column(
-          children: [
-            ProtoTopNav(
-              title: context.t('listen.title'),
-              routeName: AppRoutes.home,
-              showConnBadge: true,
-              connected: AppScope.of(context).deviceConnected,
-            ),
+    // 系统返回键 / 侧滑手势默认直接 pop，会绕过 AppNav 的「保存到历史」确认，
+    // 麦克风也还开着。统一拦下来走 [_leavePage]。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        unawaited(_leavePage());
+      },
+      child: Scaffold(
+        // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
+        body: SafeArea(top: false,
+          child: Column(
+            children: [
+              ProtoTopNav(
+                title: context.t('listen.title'),
+                routeName: AppRoutes.home,
+                showConnBadge: true,
+                connected: AppScope.of(context).deviceConnected,
+                // 离开前先停麦克风，再让 AppNav 去弹保存确认。
+                onBack: _leavePage,
+              ),
             Expanded(
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
@@ -115,19 +613,55 @@ class _ListenPageState extends State<ListenPage> {
                       },
                     ),
                     Expanded(
-                      child: _bubbles.isEmpty
-                          ? Center(child: Text(context.t('listen.empty'), style: TextStyle(fontSize: 13, color: p.t3)))
-                          : ListView.separated(
-                              itemCount: _bubbles.length,
-                              separatorBuilder: (_, _) => const SizedBox(height: 14),
-                              itemBuilder: (_, i) => ChatBubble(
-                                src: _bubbles[i].src,
-                                mt: _bubbles[i].mt,
-                                onSpeak: () => showProtoToast(context, context.t('toast.speak', {'x': _bubbles[i].mt})),
+                      child: _bubbles.isEmpty && _partial == null
+                          // 原型 .bub-wrap(margin-top 16) + .empty-tip(padding 48/20)：贴顶不居中
+                          ? Padding(
+                              padding: const EdgeInsets.fromLTRB(20, 64, 20, 0),
+                              child: Align(
+                                alignment: Alignment.topCenter,
+                                child: Text(
+                                  context.t('listen.empty'),
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(fontSize: 13, color: p.t3),
+                                ),
                               ),
+                            )
+                          : ListView.separated(
+                              controller: _scroll,
+                              // 处理中把流式中间结果当成最后一条临时气泡。
+                              itemCount: _bubbles.length + (_partial == null ? 0 : 1),
+                              separatorBuilder: (_, _) => const SizedBox(height: 14),
+                              itemBuilder: (_, i) {
+                                if (i >= _bubbles.length) {
+                                  return ChatBubble(
+                                    src: _partial!,
+                                    // 译文还没出来：留空由原型占位样式兜住，
+                                    // 不要写「…」——那会被念成一句话。
+                                    mt: '',
+                                    onSpeak: null,
+                                  );
+                                }
+                                return ChatBubble(
+                                  src: _bubbles[i].src,
+                                  mt: _bubbles[i].mt,
+                                  onSpeak: () => speakText(
+                                    context,
+                                    _bubbles[i].mt,
+                                    // 译文是目标语言，拉丁系靠这个提示才分得出 en/es/fr/it/pt。
+                                    lang: AppScope.of(context).langPair(AppRoutes.listen).$2,
+                                  ),
+                                );
+                              },
                             ),
                     ),
-                    _recordBar(p: p),
+                    ListenRecordBar(
+                      state: _recState,
+                      seconds: _seconds,
+                      queued: _queued,
+                      idleLabelKey: _asrHintKey,
+                      saving: _saving,
+                      onTap: _toggleRecording,
+                    ),
                   ],
                 ),
               ),
@@ -135,95 +669,15 @@ class _ListenPageState extends State<ListenPage> {
           ],
         ),
       ),
-    );
-  }
-
-  Widget _recordBar({required Palette p}) {
-    Widget micButton() => GestureDetector(
-      onTap: () {
-        if (_recState == 'stopped') {
-          setState(() {
-            _bubbles.add((src: '你好，很高兴认识你', mt: 'Hello, nice to meet you.'));
-            _recState = 'idle';
-          });
-        } else {
-          _toggleRecording();
-        }
-      },
-      child: Container(
-        width: 64,
-        height: 64,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: p.accent,
-          boxShadow: [BoxShadow(color: p.accent.withValues(alpha: 0.5), blurRadius: 18, offset: const Offset(0, 8))],
-        ),
-        child: const ProtoIconWidget('mic', size: 26, color: Colors.white),
-      ),
-    );
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 28, top: 20),
-      child: Column(
-        children: [
-          if (_recState != 'idle') ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                if (_recState == 'recording')
-                  Container(width: 10, height: 10, decoration: const BoxDecoration(shape: BoxShape.circle, color: Tokens.danger)),
-                if (_recState == 'recording') const SizedBox(width: 10),
-                Text(
-                  _fmt(_seconds),
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600, fontFamily: 'monospace'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 16),
-          ],
-          if (_recState == 'recording')
-            GestureDetector(
-              onTap: () => setState(() {
-                _recState = 'stopped';
-                _timer?.cancel();
-              }),
-              child: Text(context.t('listen.stopRec'), style: const TextStyle(fontSize: 14, color: Tokens.danger)),
-            )
-          else if (_recState == 'idle')
-            Column(
-              children: [
-                micButton(),
-                const SizedBox(height: 10),
-                Text(context.t('listen.start'), style: TextStyle(fontSize: 11, color: p.t3)),
-              ],
-            )
-          else
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                GestureDetector(
-                  onTap: () => setState(() { _recState = 'idle'; _bubbles.clear(); }),
-                  child: Text(context.t('listen.resume'), style: const TextStyle(fontSize: 14, color: Colors.grey)),
-                ),
-                const SizedBox(width: 20),
-                micButton(),
-                const SizedBox(width: 20),
-                GestureDetector(
-                  onTap: () => setState(() {
-                    _bubbles.add((src: '你好，很高兴认识你', mt: 'Hello, nice to meet you.'));
-                    _recState = 'idle';
-                  }),
-                  child: Text(context.t('listen.done'), style: TextStyle(fontSize: 14, color: p.accent)),
-                ),
-              ],
-            ),
-        ],
       ),
     );
   }
 
-  String _fmt(int s) {
-    final m = (s ~/ 60).toString().padLeft(2, '0');
-    final sec = (s % 60).toString().padLeft(2, '0');
-    return '$m:$sec';
+  /// 底部提示行的文案键：加载中 > 不可用原因 > 就绪。
+  String get _asrHintKey {
+    if (_asrLoading) return 'listen.asrLoading';
+    if (_asrReady) return 'listen.start';
+    return _asrIssue == 'broken' ? 'listen.asrBroken' : 'listen.asrMissing';
   }
+
 }

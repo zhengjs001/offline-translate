@@ -9,6 +9,12 @@ abstract class KeyValueStore {
   Future<String?> read(String key);
   Future<void> write(String key, String value);
   Future<void> remove(String key);
+
+  /// 清空全部键。
+  ///
+  /// 「清除缓存」要做到「等同于重装」就靠这一下 —— 只删文件不动偏好，
+  /// 重启后主题、语种、历史、同意状态全都还在，那就不叫清空。
+  Future<void> clear();
 }
 
 /// 生产实现：包一层 SharedPreferences，便于替换与注入。
@@ -27,6 +33,9 @@ class SharedPrefsStore implements KeyValueStore {
 
   @override
   Future<void> remove(String key) => _sp.remove(key);
+
+  @override
+  Future<void> clear() => _sp.clear();
 }
 
 /// 测试实现：纯内存，同步语义，可预置初值模拟「上次启动留下的数据」。
@@ -46,4 +55,7 @@ class MemoryStore implements KeyValueStore {
   Future<void> remove(String key) async {
     values.remove(key);
   }
+
+  @override
+  Future<void> clear() async => values.clear();
 }

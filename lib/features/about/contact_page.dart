@@ -6,7 +6,10 @@ import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
-/// 高保真原型 s-contact：联系我们，1:1 还原。
+/// 高保真原型 s-contact：联系我们。
+///
+/// 与原型的一处刻意差异：**去掉了页面内的大标题和那句说明**。导航栏已经写着
+/// 「联系我们」，进来再重复一遍纯属占地方，用户要的是邮箱和手机号。
 class ContactPage extends StatelessWidget {
   const ContactPage({super.key});
 
@@ -24,17 +27,15 @@ class ContactPage extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Column(
                   children: [
-                    const SizedBox(height: 30),
-                    Text(context.t('contact.title'), style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: p.t1)),
-                    const SizedBox(height: 8),
-                    Text(context.t('contact.desc'), style: TextStyle(fontSize: 13, color: p.t2)),
-                    const SizedBox(height: 28),
+                    // 顶部标题与说明已去掉：导航栏已经写着「联系我们」，
+                    // 进来再重复一遍 + 一句客套话，纯占地方。
+                    const SizedBox(height: 20),
                     Container(
                       decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(18)),
                       child: Column(
                         children: [
-                          _ContactRow(icon: 'mail', label: context.t('contact.email'), value: 'support@offtranslate.app', p: p),
-                          _ContactRow(icon: 'phone', label: context.t('contact.phone'), value: '400-800-1234', withTopBorder: true, p: p),
+                          _ContactRow(icon: 'mail', label: context.t('contact.email'), value: '383990061@qq.com', p: p),
+                          _ContactRow(icon: 'phone', label: context.t('contact.phone'), value: '15602478946', withTopBorder: true, p: p),
                         ],
                       ),
                     ),

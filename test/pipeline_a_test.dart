@@ -17,7 +17,11 @@ class _FakeEngine implements TranslatorEngine {
   Future<bool> isModelDownloaded(String targetLang) async => true;
 
   @override
-  Future<bool> downloadModel(String targetLang) async => true;
+  Future<ModelDownloadOutcome> downloadModel(
+    String targetLang, {
+    bool force = false,
+  }) async =>
+      ModelDownloadOutcome.success;
 
   @override
   Future<TranslateResult> translate(String text, {required String sourceLang, required String targetLang}) async {

@@ -19,3 +19,11 @@
 -keep class com.google.mlkit.** { *; }
 -keep class com.google.android.gms.internal.mlkit_vision_text** { *; }
 -dontwarn com.google.mlkit.**
+
+# ---------------------------------------------------------------------------
+# ONNX Runtime（W9 ASR / TTS 原生推理）
+# ---------------------------------------------------------------------------
+# flutter_onnxruntime 通过 JNI 调用 ai.onnxruntime.**，类名被 R8 混淆后
+# 原生侧按名字找不到类，初始化直接崩。保留整个包。
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

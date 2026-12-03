@@ -196,6 +196,39 @@ void main() {
     await dl2.dispose();
   });
 
+  test('升级保护：持久化里的旧源 URL 不得覆盖 index upsert 的新源', () async {
+    // 旧版本残留：开发期 PKG_BASE_URL 指向的本地测试服务。
+    await File('${tmp.path}/_tasks.json').writeAsString(jsonEncode([
+      {
+        'id': 'asr',
+        'url': 'http://192.168.0.71:8080/packages/asr/1.0.0/manifest.json',
+        'sha256': null,
+        'totalBytes': 123,
+        'receivedBytes': 60,
+        'state': 'paused',
+        'files': [
+          {'path': 'part-0.bin', 'size': 123, 'sha256': 'a' * 64},
+        ],
+      }
+    ]));
+
+    // 新版本启动顺序：先 upsert 当前 index 的魔搭源，再 restore。
+    final dl = ModelDownloader(rootDir: tmp);
+    final newUri = Uri.parse(
+      'https://modelscope.cn/models/zhengjs008/yileme-pkgs/resolve/master/manifests/asr/manifest.json',
+    );
+    dl.upsert(DlTask(id: 'asr', url: newUri, sha256: null, totalBytes: 999));
+    await dl.restore();
+
+    final t = dl.task('asr')!;
+    expect(t.url, newUri,
+        reason: '升级后必须走新源，不能被旧 url 覆盖到 192.168.x.x');
+    expect(t.state, DlState.idle, reason: '源变了就丢弃旧运行态，下次从新源拉 manifest');
+    expect(t.receivedBytes, 0);
+
+    await dl.dispose();
+  });
+
   // ---------------------------------------------------------------------------
   // 多文件包（W8：一个包 = N 个文件，manifest 驱动）
   // ---------------------------------------------------------------------------
@@ -294,6 +327,91 @@ void main() {
 
       expect(srv.rangesFor('pkg/a.bin'), isEmpty, reason: '已完整的文件不应再发请求');
       expect(srv.rangesFor('pkg/sub/b.bin'), isNotEmpty);
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    // ---- 启动对账（verify deep:false + invalidate）----------------------
+    //
+    // 背景：`done` 是持久化标记，文件却可能已经不在了，或者服务端换包后新清单
+    // 多了文件（ASR 加 token_embedding.bin 那次）。端到端表现就是用户反馈的
+    // 「明明下过了，怎么还让我下」——资源页读标记说已下载，听译页读磁盘说没下。
+    test('浅校验发现缺文件：verify(deep:false) 判 missing', () async {
+      final a = _randomBytes(20 * 1024);
+      final b = _randomBytes(10 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+
+      expect(await dl.verify('asr', deep: false), PackageIntegrity.ok);
+
+      // 模拟「旧包里没有新清单里的那个文件」。
+      await dl.fileOf('asr', 'sub/b.bin').delete();
+      expect(await dl.verify('asr', deep: false), PackageIntegrity.missing,
+          reason: '缺文件是最常见的坏态，浅校验必须查得出来');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('浅校验不比 SHA：内容被改但大小不变时放过，深校验才报 damaged', () async {
+      final a = _randomBytes(20 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+
+      // 同长度改写内容：大小对得上，SHA 对不上。
+      // 不能用 `_randomBytes(a.length)` —— 它是 `Random(42)` 定种子，长度一样
+      // 时生成的字节流完全相同，SHA 反而对得上。倒序保证同长度但内容必不同。
+      final f = dl.fileOf('asr', 'a.bin');
+      await f.writeAsBytes(a.reversed.toList());
+
+      expect(await dl.verify('asr', deep: false), PackageIntegrity.ok,
+          reason: '浅校验只 stat + 比大小，不算 SHA（1.1GB 全量哈希要十几秒，不能挂在启动路径上）');
+      expect(await dl.verify('asr'), PackageIntegrity.damaged,
+          reason: '用户主动点「检查更新」走深校验，必须查得出来');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('invalidate 后任务退回 idle 但保留文件，「下载」可点且只补缺的那个', () async {
+      final a = _randomBytes(30 * 1024);
+      final b = _randomBytes(12 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+
+      await dl.fileOf('asr', 'sub/b.bin').delete();
+      dl.invalidate('asr');
+
+      final t = dl.task('asr')!;
+      expect(t.state, DlState.idle);
+      expect(await dl.fileOf('asr', 'a.bin').exists(), isTrue,
+          reason: 'invalidate 不删文件，完好的文件要留给续传跳过');
+      expect(await dl.verify('asr', deep: false), PackageIntegrity.unknown,
+          reason: '只有 done 态才谈得上校验');
+
+      // 首轮整包下载时 a.bin 是一条无 Range 的完整请求；这里只关心「补下载」阶段
+      // 有没有再碰它，所以记下基线比增量。
+      final beforeA = srv.rangesFor('pkg/a.bin').length;
+
+      // 关键：done 态下 start() 会直接 return，不 invalidate 就「按钮点了没反应」。
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+      expect(srv.rangesFor('pkg/a.bin').length, beforeA,
+          reason: '完好的文件不该重下');
+      expect(srv.rangesFor('pkg/sub/b.bin'), isNotEmpty, reason: '只补缺的那个');
 
       await dl.dispose();
       await srv.stop();

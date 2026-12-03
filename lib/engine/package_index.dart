@@ -19,6 +19,12 @@ class PackageSpec {
   final String manifestPath;
   final Map<String, RepoSource> sources;
 
+  /// `preferWhen.ramMbMax`：仅当机型内存**不超过**该值时才适用（前端低配变体）。
+  ///
+  /// index 里同一个包 id 会有多条 —— 那是同一逻辑包的**档位变体**（如
+  /// `mt.qwen3-0.6b` 的 int8 / int8g），不是重复数据，必须按机型选一条。
+  final int? ramMbMax;
+
   const PackageSpec({
     required this.id,
     required this.kind,
@@ -31,6 +37,7 @@ class PackageSpec {
     required this.priority,
     required this.manifestPath,
     required this.sources,
+    this.ramMbMax,
   });
 
   static PackageSpec fromJson(Map<String, dynamic> j) {
@@ -43,6 +50,7 @@ class PackageSpec {
         tag: (m['tag'] as String?) ?? '',
       );
     });
+    final prefer = (j['preferWhen'] as Map?)?.cast<String, dynamic>();
     return PackageSpec(
       id: j['id'] as String,
       kind: (j['kind'] as String?) ?? '',
@@ -55,6 +63,7 @@ class PackageSpec {
       priority: (j['priority'] as num?)?.toInt() ?? 0,
       manifestPath: (j['manifest'] as String?) ?? '',
       sources: src,
+      ramMbMax: (prefer?['ramMbMax'] as num?)?.toInt(),
     );
   }
 }
@@ -138,4 +147,63 @@ DlTask? buildTask(PackageSpec spec, RepositoryResolver resolver, {String? sha256
     sha256: sha256,
     totalBytes: spec.totalBytes,
   );
+}
+
+/// 同一包 id 的多条定义里，按机型内存挑一条（档位变体选择）。
+///
+/// 走 `upsert` 之前必须先过这一步：否则后写的低配变体会覆盖先写的高配变体，
+/// 6 GB 以上机型也会拿到 int8g（实测 index 里 `mt.qwen3-0.6b` 就是这个形态）。
+///
+/// 规则：
+/// 1. 内存未知（探测失败）→ 取 `default: true` 的那条，没有则取第一条；
+/// 2. 有内存 → 先筛「跑得动」的（`minDeviceRamMb <= ram` 且未被 `ramMbMax` 排除）；
+/// 3. 候选里取 `minDeviceRamMb` 最大的那条（同等跑得动时优先高质量变体）；
+/// 4. 一条都不满足 → 取门槛最低的那条，交给 UI 的机型档位提示去拦，不在这里隐藏。
+List<PackageSpec> resolveVariants(List<PackageSpec> specs, {required int? ramMb}) {
+  final byId = <String, List<PackageSpec>>{};
+  for (final s in specs) {
+    byId.putIfAbsent(s.id, () => []).add(s);
+  }
+
+  final out = <PackageSpec>[];
+  for (final entry in byId.entries) {
+    final variants = entry.value;
+    if (variants.length == 1) {
+      out.add(variants.first);
+      continue;
+    }
+    out.add(_pickVariant(variants, ramMb));
+  }
+
+  // 保持 index 里的相对顺序（按 id 首次出现的位置），避免列表顺序抖动。
+  final order = <String, int>{};
+  for (var i = 0; i < specs.length; i++) {
+    order.putIfAbsent(specs[i].id, () => i);
+  }
+  out.sort((a, b) => order[a.id]!.compareTo(order[b.id]!));
+  return out;
+}
+
+PackageSpec _pickVariant(List<PackageSpec> variants, int? ramMb) {
+  if (ramMb == null) {
+    for (final v in variants) {
+      if (v.isDefault) return v;
+    }
+    return variants.first;
+  }
+
+  final eligible = variants.where((v) {
+    if (v.minDeviceRamMb > 0 && ramMb < v.minDeviceRamMb) return false;
+    if (v.ramMbMax != null && ramMb > v.ramMbMax!) return false;
+    return true;
+  }).toList();
+
+  if (eligible.isEmpty) {
+    // 全都跑不动：给门槛最低的那条，让 UI 统一弹「内存不足」。
+    final sorted = [...variants]..sort((a, b) => a.minDeviceRamMb.compareTo(b.minDeviceRamMb));
+    return sorted.first;
+  }
+
+  eligible.sort((a, b) => b.minDeviceRamMb.compareTo(a.minDeviceRamMb));
+  return eligible.first;
 }

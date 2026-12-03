@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../../core/speak_action.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
@@ -10,8 +12,8 @@ import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
+import '../../engine/tts/tts_service.dart';
 import '../shared/proto_dialogs.dart';
-import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
@@ -41,7 +43,7 @@ class _TextPageState extends State<TextPage> {
       AppRoutes.text,
       () => !_saved && (_result.isNotEmpty || _controller.text.trim().isNotEmpty),
       onSaved: () => setState(() => _saved = true),
-      onSave: _saveToHistory,
+      onSave: () async => _saveToHistory(),
     );
   }
 
@@ -87,6 +89,7 @@ class _TextPageState extends State<TextPage> {
     }
     if (_busy) return;
     final state = AppScope.of(context);
+    // langPair 已保证源/目标不会相同（撞车时 AppState 会静默纠正），不再拦截。
     final pair = state.langPair(AppRoutes.text);
     setState(() => _busy = true);
     try {
@@ -108,6 +111,7 @@ class _TextPageState extends State<TextPage> {
         TranslateFailure.langUnsupported => context.t('mt.langUnsupported'),
         TranslateFailure.timeout => context.t('mt.timeout'),
         TranslateFailure.modelMissing => context.t('mt.modelMissing'),
+        TranslateFailure.googleUnreachable => context.t('mt.googleUnreachable'),
         TranslateFailure.badInput => context.t('text.emptySrc'),
         _ => context.t('mt.failed'),
       };
@@ -127,9 +131,10 @@ class _TextPageState extends State<TextPage> {
       title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: current,
     );
-    if (picked != null && mounted) {
-      state.setLang(AppRoutes.text, src: isSrc ? picked.code : null, tgt: isSrc ? null : picked.code);
-    }
+    if (picked == null || !mounted) return;
+    // 选到与另一侧相同的语言时不再弹提示、不再拒绝写入：setLang 会把
+    // 「没被改动的那一侧」静默换成默认语言（改源→目标给 English，反之给中文）。
+    state.setLang(AppRoutes.text, src: isSrc ? picked.code : null, tgt: isSrc ? null : picked.code);
   }
 
   String _langName(String code) {
@@ -221,18 +226,37 @@ class _TextPageState extends State<TextPage> {
                               children: [
                                 Expanded(child: Text(_result, style: TextStyle(fontSize: 15, height: 1.6, color: p.t1))),
                                 const SizedBox(width: 12),
-                                GestureDetector(
-                                  onTap: () => showProtoToast(context, context.t('toast.speak', {'x': _result})),
-                                  child: Container(
-                                    width: 36,
-                                    height: 36,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: p.accentSoft,
-                                      border: Border.all(color: p.accentLine),
-                                    ),
-                                    child: ProtoIconWidget('speaker', size: 18, color: p.accent),
-                                  ),
+                                // 播报中换成跳动波形，和听译/面对面页的气泡保持一致：
+                                // 之前这里是个死图标，点了没有任何回馈，用户以为没播。
+                                AnimatedBuilder(
+                                  animation: Listenable.merge([
+                                    TtsService.instance.speaking,
+                                    TtsService.instance.preparing,
+                                  ]),
+                                  builder: (context, _) {
+                                    final playing = TtsService.instance.speaking.value == _result;
+                                    final preparing =
+                                        TtsService.instance.preparing.value == _result;
+                                    return SpeakCircle(
+                                      size: 36,
+                                      iconSize: 18,
+                                      playing: playing,
+                                      preparing: preparing,
+                                      p: p,
+                                      onTap: playing || preparing
+                                          ? null
+                                          : () {
+                                              // 不 await：合成要 1~2s，界面不能卡在这儿。
+                                              speakText(
+                                                context,
+                                                _result,
+                                                lang: AppScope.of(context)
+                                                    .langPair(AppRoutes.text)
+                                                    .$2,
+                                              );
+                                            },
+                                    );
+                                  },
                                 ),
                               ],
                             ),
@@ -241,11 +265,20 @@ class _TextPageState extends State<TextPage> {
                     Row(
                       mainAxisAlignment: MainAxisAlignment.end,
                       children: [
-                        _SmallBtn(label: context.t('text.copy'), primary: false, p: p, onTap: () {
+                        _SmallBtn(label: context.t('text.copy'), primary: false, p: p, onTap: () async {
                           if (_result.isEmpty) {
                             showProtoToast(context, context.t('text.emptyCopy'));
-                          } else {
+                            return;
+                          }
+                          // 之前这里只弹了个「已复制」的提示，根本没写剪贴板 ——
+                          // 用户粘出来是空的。现在真写，写失败就如实说失败。
+                          try {
+                            await Clipboard.setData(ClipboardData(text: _result));
+                            if (!context.mounted) return;
                             showProtoToast(context, context.t('toast.copied'));
+                          } catch (_) {
+                            if (!context.mounted) return;
+                            showProtoToast(context, context.t('toast.copyFail'));
                           }
                         }),
                       ],

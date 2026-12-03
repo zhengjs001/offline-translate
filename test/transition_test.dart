@@ -12,7 +12,7 @@ Future<void> pumpApp(WidgetTester tester) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
-  await tester.pumpWidget(OfflineTranslateApp(state: AppState()));
+  await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: AppState()));
   await tester.pump();
 }
 

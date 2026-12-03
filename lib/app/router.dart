@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../features/about/about_page.dart';
+import '../features/consent/consent_page.dart';
 import '../features/about/contact_page.dart';
 import '../features/bt/bt_page.dart';
 import '../features/camera/camera_page.dart';
@@ -30,6 +31,9 @@ class AppRoutes {
   static const about = '/s-about';
   static const contact = '/s-contact';
   static const bt = '/s-bt';
+
+  /// 首次启动的协议同意页（未同意前不允许进入主界面）。
+  static const consent = '/s-consent';
 }
 
 /// 原型 go(id) 只是切换 .screen.active 的 display，换屏是瞬时的、无任何转场动画。
@@ -62,6 +66,7 @@ class AppRouter {
       AppRoutes.about => const AboutPage(),
       AppRoutes.contact => const ContactPage(),
       AppRoutes.bt => const BtPage(),
+      AppRoutes.consent => const ConsentPage(),
       _ => const HomePage(),
     };
     return InstantPageRoute(page: page, settings: settings);

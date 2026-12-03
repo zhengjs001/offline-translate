@@ -38,7 +38,7 @@ void main() {
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
 
-        await tester.pumpWidget(const OfflineTranslateApp());
+        await tester.pumpWidget(const OfflineTranslateApp(skipConsent: true));
         await tester.pump();
         await tester.pushNamedAndSettle(route.value);
 
@@ -55,7 +55,7 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      await tester.pumpWidget(const OfflineTranslateApp());
+      await tester.pumpWidget(const OfflineTranslateApp(skipConsent: true));
       await tester.pump();
 
       for (final route in [AppRoutes.home, AppRoutes.noise, AppRoutes.resources, AppRoutes.history]) {

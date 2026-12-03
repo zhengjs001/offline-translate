@@ -1,0 +1,281 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+/// 极简能量 VAD：把连续的 16k 单声道 PCM 切成「一句一句」。
+///
+/// 为什么不用模型 VAD：听译是**一直在录**的场景，VAD 要跟 50 帧/秒的音频同频跑。
+/// 用 WebRTC/Silero 之类的模型会再占一份 CPU 和几十 MB 内存，而这里真正贵的
+/// 是后面的 ASR 推理 —— 切句只要「够准、够便宜」就够了。
+///
+/// 判定逻辑（三态混合，抗噪 + 抗抖）：
+/// 1. **自适应噪声底**：只在非语音帧上更新 `noise = 0.95*noise + 0.05*rms`，
+///    阈值取 `max(下限, noise * 倍数)`。空调声、风扇声这类稳态噪声会被自动抬高，
+///    不会一直被当成说话。
+/// 2. **进入用连续帧确认**（默认 3 帧 = 60ms）：单帧爆音（关门、咳嗽）不开口。
+/// 3. **退出用 hangover**（默认 600ms）：句中的自然停顿（换气、"嗯"）不会把一句
+///    劈成两半，真正的句尾停顿才会收句。
+///
+/// 另外两条兜底：短于 [minSpeechMs] 的碎片当噪声丢掉；超过 [maxSegmentMs] 的
+/// 长句强制切断 —— 不切的话 ASR 的 mel 会顶到 30 秒上限，后面的内容直接丢。
+class VadSegmenter {
+  VadSegmenter({
+    this.sampleRate = 16000,
+    this.frameMs = 20,
+    this.minSpeechMs = 400,
+    this.hangoverMs = 600,
+    this.prerollMs = 200,
+    this.tailPadMs = 150,
+    this.maxSegmentMs = 12000,
+    this.thresholdFloor = 0.008,
+    this.noiseFactor = 3.0,
+    this.onsetFrames = 3,
+  });
+
+  final int sampleRate;
+  final int frameMs;
+
+  /// 短于这个时长的「语音」当噪声丢弃（咳嗽、碰麦、单个语气词）。
+  final int minSpeechMs;
+
+  /// 静音持续多久算一句结束。
+  final int hangoverMs;
+
+  /// 句首回补多少毫秒：VAD 确认「开始说话」时已经过去 60ms，再往前多留一点，
+  /// 避免第一个字的声母被切掉。
+  final int prerollMs;
+
+  /// 句尾额外保留的静音，让 ASR 有个自然的结束边界。
+  final int tailPadMs;
+
+  /// 单句上限，超过强制切断。
+  final int maxSegmentMs;
+
+  /// 绝对阈值下限。安静环境下不许比这更灵敏，否则底噪会被当成语音。
+  final double thresholdFloor;
+
+  /// 阈值 = 噪声底 × 该倍数。
+  final double noiseFactor;
+
+  /// 连续多少帧超阈值才算「开始说话」。
+  final int onsetFrames;
+
+  /// 一句话（或一句话的尾巴）完成时回调。**在 [add]/[flush] 的调用栈里同步触发**，
+  /// 所以回调里不要做重活，入队即可。
+  void Function(Float32List segment)? onSegment;
+
+  int get _frameSamples => sampleRate * frameMs ~/ 1000;
+  int get _hangoverFrames => math.max(1, hangoverMs ~/ frameMs);
+  int get _prerollSamples => sampleRate * prerollMs ~/ 1000;
+  int get _tailSamples => sampleRate * tailPadMs ~/ 1000;
+  int get _minSamples => sampleRate * minSpeechMs ~/ 1000;
+  int get _maxSamples => sampleRate * maxSegmentMs ~/ 1000;
+
+  /// 还没凑够一帧的余量。
+  final List<double> _pending = [];
+
+  /// 未进入语音时滚动保留的预卷样本。
+  final List<double> _pre = [];
+
+  /// 当前这句已收下的样本（进入语音时先用预卷播种）。
+  final List<double> _seg = [];
+
+  bool _inSpeech = false;
+  int _voiceRun = 0;
+  int _silenceRun = 0;
+
+  /// 当前句里「判定为语音」的样本数。
+  ///
+  /// 不能用 `_seg.length` 判最短句长 —— 那个数里混着 onset 前的预卷和收句时的
+  /// hangover 静音，一次 150ms 的咳嗽加上 600ms 静音就能凑够 700ms，
+  /// 被当成一句话送给 ASR。只有真的有声的样本数才算数。
+  int _voicedSamples = 0;
+
+  double _noise = 0;
+  bool _noiseInit = false;
+
+  /// 当前是否处于「一句话还没收尾」的状态（UI 用来显示「正在说话」）。
+  bool get inSpeech => _inSpeech;
+
+  /// 当前这句话已经攒了多少毫秒（UI 显示实时句长）。
+  int get currentMs => _seg.length * 1000 ~/ sampleRate;
+
+  /// 当前这句里「真正有声」的时长（毫秒）。
+  ///
+  /// 暂停时用它决定缓冲里的半句值不值得交出去：够 600ms 说明用户确实在说话，
+  /// flush 成一条记录；不够的（咳嗽、碰麦、单个语气词）直接丢，
+  /// 否则用户每暂停一次就多一条残句。
+  int get pendingVoicedMs => _voicedSamples * 1000 ~/ sampleRate;
+
+  /// 当前阈值（调试/测试用）。
+  double get threshold => math.max(thresholdFloor, _noise * noiseFactor);
+
+  /// 喂一段 16k 单声道样本（-1..1）。
+  void add(Float32List chunk) {
+    for (var i = 0; i < chunk.length; i++) {
+      _pending.add(chunk[i]);
+    }
+    _drainFrames(flush: false);
+  }
+
+  /// 录音结束：把余量当最后一帧处理，并把未收尾的句子发出去。
+  void flush() {
+    _drainFrames(flush: true);
+    if (_inSpeech) _closeSegment(force: true);
+    _pre.clear();
+    _pending.clear();
+  }
+
+  /// 丢掉缓冲里的半句，但**保留已经收敛的噪声底**。
+  ///
+  /// 暂停时用：那句太短（咳嗽、碰麦）不值得送去识别，可噪声底是花了几百毫秒
+  /// 才自适应出来的，`reset()` 会把它一起清掉 —— 继续之后头几帧等于重新猜阈值，
+  /// 安静环境里容易把开头半个字吞掉。
+  void discardPending() {
+    _pending.clear();
+    _pre.clear();
+    _seg.clear();
+    _inSpeech = false;
+    _voiceRun = 0;
+    _silenceRun = 0;
+    _voicedSamples = 0;
+  }
+
+  /// 重置到初始状态（换一次录音会话时调用）。
+  void reset() {    _pending.clear();
+    _pre.clear();
+    _seg.clear();
+    _inSpeech = false;
+    _voiceRun = 0;
+    _silenceRun = 0;
+    _noise = 0;
+    _noiseInit = false;
+    _voicedSamples = 0;
+  }
+
+  void _drainFrames({required bool flush}) {
+    while (_pending.length >= _frameSamples) {
+      final frame = _pending.sublist(0, _frameSamples);
+      _pending.removeRange(0, _frameSamples);
+      _processFrame(frame);
+    }
+    if (flush && _pending.isNotEmpty) {
+      final frame = List<double>.of(_pending);
+      _pending.clear();
+      _processFrame(frame);
+    }
+  }
+
+  void _processFrame(List<double> frame) {
+    final rms = _rms(frame);
+
+    // 第一帧只用来定噪声底：此时 _noise 还是 0，直接判语音会把稳态噪声
+    // （空调、风扇）在开头 60ms 里误判成一整句。
+    //
+    // 但也不能照搬第一帧的值：如果用户一上来就说话，第一帧 RMS 有 0.2 左右，
+    // 噪声底被顶到 0.2，阈值变成 0.6，之后整段都不算语音 —— 一句都切不出来。
+    // 所以首帧采样值要被 thresholdFloor*2 夹一下。
+    if (!_noiseInit) {
+      _noise = math.min(rms, thresholdFloor * 2);
+      _noiseInit = true;
+      _pushPre(frame);
+      return;
+    }
+
+    final voice = rms > threshold;
+
+    if (!_inSpeech) {
+      if (voice) {
+        _voiceRun++;
+        if (_voiceRun >= onsetFrames) {
+          _inSpeech = true;
+          _silenceRun = 0;
+          _seg
+            ..clear()
+            ..addAll(_pre);
+          _pre.clear();
+          _seg.addAll(frame);
+          // 只把确认之后的帧计入语音样本，onset 帧可能只是起音瞬态。
+          _voicedSamples = frame.length;
+        } else {
+          _pushPre(frame);
+        }
+      } else {
+        _voiceRun = 0;
+        _updateNoise(rms);
+        _pushPre(frame);
+      }
+      return;
+    }
+
+    // 已在句中
+    _seg.addAll(frame);
+    if (voice) {
+      _silenceRun = 0;
+      _voicedSamples += frame.length;
+    } else {
+      _silenceRun++;
+      _updateNoise(rms);
+      if (_silenceRun >= _hangoverFrames) {
+        _closeSegment();
+        return;
+      }
+    }
+    if (_seg.length >= _maxSamples) _closeSegment(force: true);
+  }
+
+  /// 收句。[force] 为 true 时整段发出（强制切 / 录音结束）；
+  /// 否则按 hangover 扣掉句尾静音，只保留 [tailPadMs]。
+  void _closeSegment({bool force = false}) {
+    var end = _seg.length;
+    if (!force) {
+      // 只扣到「静音长度 − tailPad」为止，句尾留一点静音给 ASR 收尾。
+      final keepSilenceFrames = _tailSamples ~/ _frameSamples;
+      final cutFrames = math.max(0, _silenceRun - keepSilenceFrames);
+      final trimmed = end - cutFrames * _frameSamples;
+      if (trimmed > 0) end = trimmed;
+    }
+    if (end >= _minSamples && _voicedSamples >= _minSamples) {
+      final seg = Float32List.fromList(_seg.sublist(0, end));
+      onSegment?.call(seg);
+    }
+    _seg.clear();
+    _inSpeech = false;
+    _voiceRun = 0;
+    _silenceRun = 0;
+    _voicedSamples = 0;
+  }
+
+  void _pushPre(List<double> frame) {
+    _pre.addAll(frame);
+    final excess = _pre.length - _prerollSamples;
+    if (excess > 0) _pre.removeRange(0, excess);
+  }
+
+  void _updateNoise(double rms) {
+    if (!_noiseInit) {
+      _noise = rms;
+      _noiseInit = true;
+    } else {
+      _noise = _noise * 0.95 + rms * 0.05;
+    }
+  }
+
+  static double _rms(List<double> frame) {
+    var sum = 0.0;
+    for (final v in frame) {
+      sum += v * v;
+    }
+    return math.sqrt(sum / frame.length);
+  }
+}
+
+/// 把 PCM16 小端字节转成 -1..1 的浮点样本。录音流直接给的就是这个格式。
+Float32List pcm16ToFloat32(Uint8List bytes) {
+  final n = bytes.length ~/ 2;
+  final out = Float32List(n);
+  final bd = ByteData.sublistView(bytes);
+  for (var i = 0; i < n; i++) {
+    out[i] = bd.getInt16(i * 2, Endian.little) / 32768.0;
+  }
+  return out;
+}

@@ -103,9 +103,11 @@ class _NoisePageState extends State<NoisePage> {
         // 必须 expand：确保 Tab 栏贴屏幕底，而非随内容高度缩水。
         fit: StackFit.expand,
         children: [
+          // 原型 .body.has-safe{padding-top:56px}：固定 56，与首页/我的保持一致
           SafeArea(
+            top: false,
             child: Padding(
-              padding: const EdgeInsets.only(bottom: 96),
+              padding: const EdgeInsets.only(top: 56, bottom: 96),
               child: Column(
                 children: [
                   Expanded(
@@ -115,38 +117,45 @@ class _NoisePageState extends State<NoisePage> {
                         children: [
                           // 原型 L651：<div class="sec" style="margin-top:0">
                           SecHeader(title: context.t('noise.scene'), marginTop: 0),
-                          GridView.count(
-                            crossAxisCount: 2,
+                          // 原型 .noise-card：padding16*2 + 图标44 + gap11 + 文字 ≈ 107
+                          GridView.builder(
                             shrinkWrap: true,
+                            // 不显式给 padding 时，GridView 会当 primary scroll view
+                            // 自动套 MediaQuery.padding，真机上等于在标题下多出一个状态栏高度。
+                            padding: EdgeInsets.zero,
                             physics: const NeverScrollableScrollPhysics(),
-                            mainAxisSpacing: 12,
-                            crossAxisSpacing: 12,
-                            childAspectRatio: 1.35,
-                            children: [
-                              for (final s in scenes)
-                                _NoiseCard(
-                                  icon: s.$2,
-                                  label: context.t(s.$3),
-                                  selected: s.$1 == _scene,
-                                  playing: s.$1 == _scene && _playing,
-                                  p: p,
-                                  // TC-NZ-02：点卡片仅切选中态；已在播放时切歌，不默认开始播放。
-                                  onTap: () {
-                                    final wasPlaying = _playing;
-                                    setState(() => _scene = s.$1);
-                                    if (wasPlaying) _audio.play(_scene);
-                                  },
-                                  // TC-NZ-03：圆形按钮切播放/暂停。
-                                  onPlayTap: () {
-                                    if (_scene == s.$1) {
-                                      _playing ? _stopPlayback() : _startPlayback();
-                                    } else {
-                                      _scene = s.$1;
-                                      _startPlayback();
-                                    }
-                                  },
-                                ),
-                            ],
+                            itemCount: scenes.length,
+                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                              crossAxisCount: 2,
+                              mainAxisSpacing: 12,
+                              crossAxisSpacing: 12,
+                              mainAxisExtent: 107,
+                            ),
+                            itemBuilder: (context, i) {
+                              final s = scenes[i];
+                              return _NoiseCard(
+                                icon: s.$2,
+                                label: context.t(s.$3),
+                                selected: s.$1 == _scene,
+                                playing: s.$1 == _scene && _playing,
+                                p: p,
+                                // TC-NZ-02：点卡片仅切选中态；已在播放时切歌，不默认开始播放。
+                                onTap: () {
+                                  final wasPlaying = _playing;
+                                  setState(() => _scene = s.$1);
+                                  if (wasPlaying) _audio.play(_scene);
+                                },
+                                // TC-NZ-03：圆形按钮切播放/暂停。
+                                onPlayTap: () {
+                                  if (_scene == s.$1) {
+                                    _playing ? _stopPlayback() : _startPlayback();
+                                  } else {
+                                    _scene = s.$1;
+                                    _startPlayback();
+                                  }
+                                },
+                              );
+                            },
                           ),
                         ],
                       ),
@@ -380,7 +389,8 @@ class _NoiseCard extends StatelessWidget {
                 // 原型 L454：.noise-card .nt b{font-size:13.5px}，<b> 默认 700
                 // 英文场景名更长，锁单行避免卡片内 Column 溢出（中文界面外观不变）。
                 Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700, color: p.t1)),
+                    // height 1.15：中文字体行高比浏览器大，不压低会在卡片里溢出
+                    style: TextStyle(fontSize: 13.5, height: 1.15, fontWeight: FontWeight.w700, color: p.t1)),
               ],
             ),
             Positioned(

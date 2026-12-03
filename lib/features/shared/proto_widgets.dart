@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 import '../../app/tokens.dart';
+import '../../engine/tts/tts_service.dart';
 import 'proto_icon.dart';
 
 /// 原型 .sec 区块标题：h2 + 可选标签 + 横线 + 右侧型号灰字。
@@ -199,59 +202,252 @@ class _LangPill extends StatelessWidget {
 }
 
 /// 原型 .bubble：同声听译原文/译文气泡 + 喇叭。
+///
+/// 喇叭有两态：空闲是扬声器图标、可点；**播报中换成跳动波形且不可点**
+/// （播放时再点等于重复播报，用户明确要求此时不响应）。
+/// 状态直接读 [TtsService.speaking]，这样听译页、历史详情页的气泡行为一致。
 class ChatBubble extends StatelessWidget {
   final String src;
   final String mt;
   final VoidCallback? onSpeak;
-  const ChatBubble({super.key, required this.src, required this.mt, this.onSpeak});
+
+  /// 整块气泡都能点播报。
+  ///
+  /// 只给「记录详情」这种**回看**场景开：那里用户的目标明确就是听这句，
+  /// 让他去瞄右侧那个 40 的小圆是没必要的折磨（用户反馈「不太容易点到」）。
+  ///
+  /// 听译页不要开 —— 录音时用户会频繁滚动列表，手指轻微抖动就触发播报，
+  /// 会一直念，很吵。
+  final bool tapAnywhere;
+
+  const ChatBubble({
+    super.key,
+    required this.src,
+    required this.mt,
+    this.onSpeak,
+    this.tapAnywhere = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
-      decoration: BoxDecoration(
-        color: p.card,
-        border: Border.all(color: p.line),
-        borderRadius: BorderRadius.circular(18),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(src, style: TextStyle(fontSize: 14, height: 1.5, color: p.t1)),
-                const SizedBox(height: 7),
-                Text(mt, style: TextStyle(fontSize: 13, height: 1.5, color: p.t2)),
-              ],
-            ),
+    return AnimatedBuilder(
+      animation: Listenable.merge([TtsService.instance.speaking, TtsService.instance.preparing]),
+      builder: (context, _) {
+        final playing = mt.isNotEmpty && TtsService.instance.speaking.value == mt;
+        final preparing = mt.isNotEmpty && TtsService.instance.preparing.value == mt;
+        final canTap = !(playing || preparing) && onSpeak != null;
+        final bubble = Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+          decoration: BoxDecoration(
+            color: p.card,
+            border: Border.all(color: p.line),
+            borderRadius: BorderRadius.circular(18),
           ),
-          const SizedBox(width: 14),
-          GestureDetector(
-            onTap: onSpeak,
-            child: Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: p.accentSoft,
-                border: Border.all(color: p.accentLine),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(src, style: TextStyle(fontSize: 14, height: 1.5, color: p.t1)),
+                    // 译文为空时不画那一行：流式识别的临时气泡只有原文，
+                    // 留一个 7px + 空 Text 会让卡片莫名比原文高出一截。
+                    if (mt.isNotEmpty) ...[
+                      const SizedBox(height: 7),
+                      Text(mt, style: TextStyle(fontSize: 13, height: 1.5, color: p.t2)),
+                    ],
+                  ],
+                ),
               ),
-              child: ProtoIconWidget('speaker', size: 19, color: p.accent),
-            ),
+              const SizedBox(width: 14),
+              SpeakCircle(
+                size: 40,
+                iconSize: 19,
+                playing: playing,
+                preparing: preparing,
+                // tapAnywhere 时手势提到外层，内部不能再挂一份，否则一次点击会
+                // 触发两遍（连续播报同一句）。
+                onTap: tapAnywhere ? null : (canTap ? onSpeak : null),
+                p: p,
+              ),
+            ],
           ),
-        ],
+        );
+        if (!tapAnywhere || !canTap) return bubble;
+        return GestureDetector(
+          onTap: onSpeak,
+          behavior: HitTestBehavior.opaque,
+          child: bubble,
+        );
+      },
+    );
+  }
+}
+
+/// 圆形播报按钮：空闲显示喇叭图标，[preparing] 时转小圈，[playing] 时换成跳动波形。
+///
+/// 三态是分开的：合成要 1~2s，这段时间只转圈不出声；出声了才换成波形。
+/// 两态合成一个「忙」会让用户分不清「在准备」和「在念」。
+class SpeakCircle extends StatelessWidget {
+  final double size;
+  final double iconSize;
+  final bool playing;
+  final bool preparing;
+  final VoidCallback? onTap;
+  final Palette p;
+
+  /// 触摸热区的边长。
+  ///
+  /// 视觉是 [size]，热区固定 56：原来热区等于圆的 40，比 Material 建议的
+  /// 48 下限还小一圈，拇指落在圆边缘就点不动。
+  ///
+  /// 48 也不够 —— 真机上「记录详情」里回看时更难命中（列表本身还能滚，
+  /// 手指一歪就被判成拖动）。56 相当于圆外多出 8px 的透明缓冲，视觉完全不变。
+  ///
+  /// 单独暴露成静态函数是因为**布局要用它算宽度** —— 面对面那种
+  /// `气泡(≤300) + 间距 + 圆点` 的行，按视觉尺寸 36 算会算少 20px，直接溢出。
+  static double hitSizeOf(double size) => math.max(56.0, size + 16);
+
+  const SpeakCircle({
+    super.key,
+    required this.size,
+    required this.iconSize,
+    required this.playing,
+    required this.p,
+    this.preparing = false,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final busy = playing || preparing;
+    final circle = Container(
+      width: size,
+      height: size,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: p.accentSoft,
+        border: Border.all(color: p.accentLine),
+      ),
+      child: playing
+          ? Center(child: SpeakingWaves(color: p.accent, height: iconSize))
+          : preparing
+              // 合成中：转圈。直径跟着图标走，换态时视觉重量不变。
+              ? Center(
+                  child: SizedBox(
+                    width: iconSize,
+                    height: iconSize,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2,
+                      valueColor: AlwaysStoppedAnimation<Color>(p.accent),
+                    ),
+                  ),
+                )
+              : ProtoIconWidget('speaker', size: iconSize, color: p.accent),
+    );
+
+    // 注意尺寸**必须与状态无关**：播放中若缩回 40，波形出现的一瞬间周围
+    // 元素会跟着挪一下。
+    final tapSize = hitSizeOf(size);
+    final body = busy || onTap == null
+        // 播放/合成中不给手势：点了也是重复播报，还会打断当前这句。
+        ? Center(child: circle)
+        : GestureDetector(
+            onTap: onTap,
+            behavior: HitTestBehavior.opaque,
+            child: Center(child: circle),
+          );
+    return SizedBox(width: tapSize, height: tapSize, child: body);
+  }
+}
+
+/// 「正在播放」的小动画：三根起伏的竖条。
+///
+/// 用一根 AnimationController 驱动三条不同相位的正弦，比三根各自 repeat 的
+/// 轻，也不会因为相位漂移出现整排同起同落。
+class SpeakingWaves extends StatefulWidget {
+  final Color color;
+  final double height;
+  final int bars;
+  const SpeakingWaves({
+    super.key,
+    required this.color,
+    this.height = 18,
+    this.bars = 3,
+  });
+
+  @override
+  State<SpeakingWaves> createState() => _SpeakingWavesState();
+}
+
+class _SpeakingWavesState extends State<SpeakingWaves> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat();
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final barW = widget.height * 0.16;
+    return SizedBox(
+      height: widget.height,
+      child: AnimatedBuilder(
+        animation: _c,
+        builder: (context, _) {
+          return Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              for (var i = 0; i < widget.bars; i++) ...[
+                if (i > 0) SizedBox(width: barW * 0.8),
+                _bar(i, barW),
+              ],
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _bar(int i, double barW) {
+    final phase = _c.value + i * 0.28;
+    // 0.35..1.0 之间起伏，最矮也看得见，不会像消失了
+    final t = 0.35 + 0.65 * (0.5 + 0.5 * math.sin(2 * math.pi * phase));
+    return Container(
+      width: barW,
+      height: widget.height * t,
+      decoration: BoxDecoration(
+        color: widget.color,
+        borderRadius: BorderRadius.circular(barW),
       ),
     );
   }
 }
 
 /// 原型 .pkg-progress / .pkg-meta：资源包下载进度条。
+///
+/// L1922-1923 / L1974-1975：进度条下面是一行 `.pkg-meta`，
+/// **左**边「已下载 / 总量」（10.5px / t3 色），**右**边百分比
+/// （10.5px / t2 色，`margin-left:auto`）。旧实现只画了左侧一个百分比，
+/// 少了体积信息、百分比也站错了边，按原型补回。
 class PkgProgress extends StatelessWidget {
   final double progress; // 0..1
   final String pctText;
-  const PkgProgress({super.key, required this.progress, required this.pctText});
+  /// 「264 MB / 512 MB」这类体积文案；由调用方按真实字节或原型桩值算好。
+  final String sizeText;
+  const PkgProgress({
+    super.key,
+    required this.progress,
+    required this.pctText,
+    required this.sizeText,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -275,6 +471,9 @@ class PkgProgress extends StatelessWidget {
         const SizedBox(height: 8),
         Row(
           children: [
+            Text(sizeText, style: TextStyle(fontSize: 10.5, color: p.t3)),
+            const SizedBox(width: 10), // 原型 .pkg-meta gap:10px
+            const Spacer(), // 原型 .pkg-pct margin-left:auto
             Text(pctText, style: TextStyle(fontSize: 10.5, color: p.t2)),
           ],
         ),

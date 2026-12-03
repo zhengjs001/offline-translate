@@ -7,11 +7,14 @@ import 'app_state.dart';
 import 'l10n/app_strings.dart';
 
 /// W4 统一导航守卫，1:1 复刻原型 go(id) 的校验顺序：
-///   1) 下载中离开资源页 → 拦截提示
-///   2) 设备门控（仅同声听译 / 面对面）→ 拦截弹窗「去连接」
-///   3) 资源门控（听译 / 面对面 / 拍照 / 文字）→ 拦截弹窗「去下载」
-///   4) 未保存确认（从翻译页离开到非翻译页）→ 保存确认弹窗
+///   1) 设备门控（仅同声听译 / 面对面）→ 拦截弹窗「去连接」
+///   2) 资源门控（听译 / 面对面 / 拍照 / 文字）→ 拦截弹窗「去下载」
+///   3) 未保存确认（从翻译页离开到非翻译页）→ 保存确认弹窗
 /// 一期状态源为桩，默认未连接 / 未下载。
+///
+/// 注意：曾经这里还有一条「资源下载中禁止离开资源页」。已按需求删除 ——
+/// 用户要的是「返回可以返回，下载在后台继续」，改为由前台服务保活 + 通知栏
+/// 承载进度（见 `AppState._pushNotice`）。
 class AppNav {
   /// 需蓝牙外设的屏幕（原型 DEV_REQUIRED）。
   static const devRequired = {AppRoutes.listen, AppRoutes.face};
@@ -39,7 +42,10 @@ class AppNav {
   /// 保存成功后通知页面清除未保存标记。
   static final Map<String, VoidCallback> _onSaved = {};
   /// 页面自定义保存逻辑（二期 W7：保存真实原文/译文，而非桩内容）。
-  static final Map<String, VoidCallback> _savers = {};
+  ///
+  /// 用 Future 是因为拍照页落盘原图要真实 IO；同步回调会让「保存并返回」
+  /// 在写盘完成前就跳走，历史里留下一条空图记录。
+  static final Map<String, Future<void> Function()> _savers = {};
 
   /// 由翻译页在 initState 注册、dispose 注销。
   /// [onSave] 提供时，离开保存走页面自己的真实内容（覆盖默认桩保存）。
@@ -47,7 +53,7 @@ class AppNav {
     String route,
     bool Function() probe, {
     VoidCallback? onSaved,
-    VoidCallback? onSave,
+    Future<void> Function()? onSave,
   }) {
     _unsaved[route] = probe;
     if (onSaved != null) _onSaved[route] = onSaved;
@@ -73,13 +79,7 @@ class AppNav {
     final navigator = Navigator.of(context);
     final current = ModalRoute.of(context)?.settings.name ?? AppRoutes.home;
 
-    // 1) 下载锁：资源下载中不允许离开资源页（TC-RS-11）
-    if (current == AppRoutes.resources && target != AppRoutes.resources && state.downloadInProgress) {
-      showProtoToast(context, context.t('res.locking'));
-      return false;
-    }
-
-    // 2) 设备门控：仅 listen / face（TC-GD-01）
+    // 1) 设备门控：仅 listen / face（TC-GD-01）
     if (devRequired.contains(target) && !state.deviceConnected) {
       final action = await showGateDialog(
         context,
@@ -122,11 +122,12 @@ class AppNav {
       if (save == true && context.mounted) {
         final custom = _savers[current];
         if (custom != null) {
-          custom();
+          await custom();
         } else {
           _saveCurrent(context, state, current);
         }
         _onSaved[current]?.call();
+        if (!context.mounted) return false;
         showProtoToast(context, context.t('toast.savedHist'));
       }
     }

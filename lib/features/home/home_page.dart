@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../app/router.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
+import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -22,7 +23,10 @@ class HomePage extends StatelessWidget {
         // Positioned(bottom:0) 的 Tab 栏会悬在内容底部而非屏幕底部。
         fit: StackFit.expand,
         children: [
+          // 原型 .body.has-safe{padding-top:56} 的 56 已含状态栏区域，
+          // 不能再叠 SafeArea 的 top inset，否则真机顶部会多出一个状态栏高度。
           SafeArea(
+            top: false,
             child: SingleChildScrollView(
               padding: const EdgeInsets.only(top: 56, bottom: 96),
               child: Padding(
@@ -51,6 +55,8 @@ class _HeroCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // 原型 #heroOff：未连接（首次安装默认态）与已连接是两套卡片
+    if (!AppScope.of(context).deviceConnected) return _buildUnconnected(context);
     return GestureDetector(
       onTap: () => AppNav.go(context, AppRoutes.bt),
       child: ConstrainedBox(
@@ -130,6 +136,65 @@ class _HeroCard extends StatelessWidget {
             ),
           ],
         ),
+        ),
+      ),
+    );
+  }
+  /// 原型 #heroOff：88px 蓝牙底板 + 「添加设备」小按钮，右侧无箭头。
+  Widget _buildUnconnected(BuildContext context) {
+    return GestureDetector(
+      onTap: () => AppNav.go(context, AppRoutes.bt),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 124),
+        child: Container(
+          decoration: BoxDecoration(
+            gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [p.card2, p.card]),
+            border: Border.all(color: p.line),
+            borderRadius: BorderRadius.circular(Tokens.rHero),
+          ),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
+            child: Row(
+              children: [
+                Container(
+                  width: 88,
+                  height: 88,
+                  decoration: BoxDecoration(
+                    // 原型 .hero-art.off{background:rgba(62,211,176,.07);color:var(--t3)}
+                    color: p.accent.withValues(alpha: 0.07),
+                    borderRadius: BorderRadius.circular(24),
+                  ),
+                  child: Center(child: ProtoIconWidget('bluetooth', size: 40, color: p.t3)),
+                ),
+                const SizedBox(width: 16),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                  decoration: BoxDecoration(
+                    color: p.accent,
+                    borderRadius: BorderRadius.circular(10),
+                    // 原型 .btn.primary 的投影
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x591F9D82),
+                        blurRadius: 24,
+                        offset: Offset(0, 10),
+                        spreadRadius: -12,
+                      ),
+                    ],
+                  ),
+                  child: Text(
+                    context.t('home.addDevice'),
+                    style: const TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: 0.24,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -267,35 +332,47 @@ class _Dock extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GridView.count(
-      crossAxisCount: 2,
+    return GridView.builder(
       shrinkWrap: true,
+      // 显式锁死，避免部分机型上 GridView 被当 primary scroll view 自动套状态栏 inset。
+      padding: EdgeInsets.zero,
       physics: const NeverScrollableScrollPhysics(),
-      mainAxisSpacing: 14,
-      crossAxisSpacing: 14,
-      childAspectRatio: 1.55,
-      children: [
-        for (final item in items)
-          GestureDetector(
-            onTap: () => AppNav.go(context, item.$3),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 20),
-              decoration: BoxDecoration(
-                color: p.card,
-                border: Border.all(color: p.line),
-                borderRadius: BorderRadius.circular(Tokens.rDock),
-              ),
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  ProtoIconWidget(item.$1, size: 26, color: p.t1),
-                  const SizedBox(height: 12),
-                  Text(context.t(item.$2), style: TextStyle(fontSize: 13, color: p.t2)),
-                ],
-              ),
+      itemCount: items.length,
+      // 原型 .dock{grid;gap:14} + .dock-cell 实测高 99.5（390 宽下）
+      //   22 上内边距 + 26 图标 + 12 间距 + 13px 文字 + 20 下内边距
+      // 用 mainAxisExtent 锁死高度；childAspectRatio 会随卡宽换算，三行累计漂移 31px。
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        mainAxisSpacing: 14,
+        crossAxisSpacing: 14,
+        mainAxisExtent: 99.5,
+      ),
+      itemBuilder: (context, i) {
+        final item = items[i];
+        return GestureDetector(
+          onTap: () => AppNav.go(context, item.$3),
+          child: Container(
+            padding: const EdgeInsets.fromLTRB(10, 22, 10, 20),
+            decoration: BoxDecoration(
+              color: p.card,
+              border: Border.all(color: p.line),
+              borderRadius: BorderRadius.circular(Tokens.rDock),
+            ),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.start,
+              children: [
+                ProtoIconWidget(item.$1, size: 26, color: p.t1),
+                const SizedBox(height: 12),
+                // 行高锁 17px（≈原型浏览器 13px 字实际行盒）；Flutter 默认约 19 会把 99.5 的卡撑溢 1.5px。
+                Text(
+                  context.t(item.$2),
+                  style: TextStyle(fontSize: 13, height: 17 / 13, color: p.t2),
+                ),
+              ],
             ),
           ),
-      ],
+        );
+      },
     );
   }
 }

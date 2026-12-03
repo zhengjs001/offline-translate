@@ -9,16 +9,25 @@ import 'proto_icon.dart';
 /// 原型 .topnav：返回 + 标题 + 可选右侧连接徽标；padding 52px/16px/10px，背景 panel。
 class ProtoTopNav extends StatelessWidget {
   final String title;
+  /// 默认返回要去的路由。传了 [onBack] 时用不到，可以省略。
   final String routeName;
   final bool showConnBadge;
   final bool connected;
 
+  /// 覆盖默认返回行为。
+  ///
+  /// 听译页离开前要先停麦克风（否则保存确认框浮在上面，麦克风还在采，
+  /// 用户对着框说话会被录进去），这类「离开前先收尾」的页面用它接管返回。
+  /// 传了就必须自己完成导航。
+  final Future<void> Function()? onBack;
+
   const ProtoTopNav({
     super.key,
     required this.title,
-    required this.routeName,
+    this.routeName = '',
     this.showConnBadge = false,
     this.connected = true,
+    this.onBack,
   });
 
   @override
@@ -35,7 +44,16 @@ class ProtoTopNav extends StatelessWidget {
       child: Row(
         children: [
           GestureDetector(
-            onTap: () => AppNav.go(context, routeName, replacement: true),
+            onTap: () {
+              final back = onBack;
+              if (back == null) {
+                AppNav.go(context, routeName, replacement: true);
+              } else {
+                // 页面自己负责导航与收尾，这里不能 await：手势回调是同步的，
+                // 真正的等待发生在 onBack 内部。
+                back();
+              }
+            },
             child: Container(
               width: 32,
               height: 32,

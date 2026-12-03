@@ -11,9 +11,19 @@ pluginManagement {
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
     repositories {
-        google()
-        mavenCentral()
-        gradlePluginPortal()
+        // 国内直连 dl.google.com / Maven Central 会逐个超时：clean 之后要重新
+        // 解析全部依赖，实测卡十几分钟毫无输出（daemon 日志停在 build 开始，
+        // build 目录零写入）。阿里云镜像代理了这三个源，放在前面优先命中。
+        maven { url = uri("https://maven.aliyun.com/repository/google") }
+        maven { url = uri("https://maven.aliyun.com/repository/public") }
+        maven { url = uri("https://maven.aliyun.com/repository/gradle-plugin") }
+        // 直连源全部去掉：Gradle 会记住 artifact 的原始仓库，一旦落到
+        // gradlePluginPortal（Cloudflare）上，就会挂在下 jar 的 socket 读上不动，
+        // daemon 日志停在 Executing build、build 目录零写入（实测 20~30 分钟）。
+        // 阿里云这三个镜像已代理 google / central / plugin-portal，实测该 jar 200。
+        // google()
+        // mavenCentral()
+        // gradlePluginPortal()
     }
 }
 

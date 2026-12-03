@@ -4,10 +4,26 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 
+import '../core/download_foreground.dart';
 import 'package_manifest.dart';
 
 /// 下载任务状态（与 UI 的 PkgStatus 语义对齐，但这里是引擎内部状态）。
 enum DlState { idle, downloading, paused, verifying, done, failed }
+
+/// 「检查更新」按钮的本地完整性校验结果（03 §7.5.4 / TC-RS-09/10/15）。
+///
+/// 内置 index 随 App 发版，远端没有可变索引可比对，所以「检查更新」的真实语义
+/// 是：确认 index 指向的文件在本地是否齐全、是否被损坏，**不发现远端新版本**。
+enum PackageIntegrity {
+  /// 没有可校验的任务 / 校验信息（桩模式、未配源、任务未完成）。
+  unknown,
+  /// 齐全且 SHA256 一致。
+  ok,
+  /// 有文件缺失。
+  missing,
+  /// 文件在，但体积或 SHA256 不符。
+  damaged,
+}
 
 /// 包内单个文件（来自 manifest 的 `files[]`）。
 ///
@@ -116,19 +132,62 @@ class DlTask {
 /// - 临时 `.part` 写满并校验通过后 `rename` 原子落盘
 /// - 任务状态持久化（`_tasks.json`），启动时恢复：活跃态降级为 paused
 ///
+/// 下载保活的输出端：把「现在到底在不在收字节」送到系统通知 / 前台服务。
+///
+/// 抽成接口是为了可测 —— 真实实现要跨平台通道、依赖 Android 前台服务，
+/// 单测里没法起；注入一个记录用的假实现，就能断言「什么时候推、推了什么」。
+abstract class DownloadNoticeSink {
+  Future<void> sync({required String text, int done, int total});
+  Future<void> stop();
+}
+
+/// 默认实现：转给真机前台服务（`DownloadForeground`）。桌面端自动空转。
+class SystemDownloadNoticeSink implements DownloadNoticeSink {
+  const SystemDownloadNoticeSink();
+
+  @override
+  Future<void> sync({required String text, int done = -1, int total = -1}) =>
+      DownloadForeground.sync(text: text, done: done, total: total);
+
+  @override
+  Future<void> stop() => DownloadForeground.stop();
+}
+
 /// 设计为可注入 [Directory] 与 [HttpClient]，便于用本地 HTTP 服务做端到端测试。
 class ModelDownloader {
   ModelDownloader({
     required this.rootDir,
     HttpClient? client,
     ManifestFetcher? manifestFetcher,
+    DownloadNoticeSink? noticeSink,
+    this.noticeThrottle = const Duration(milliseconds: 700),
   })  : _client = client ?? HttpClient(),
-        _fetcher = manifestFetcher ?? ManifestFetcher(client: client);
+        _fetcher = manifestFetcher ?? ManifestFetcher(client: client),
+        _noticeSink = noticeSink ?? const SystemDownloadNoticeSink();
 
   /// 模型落盘根目录（App 私有目录）。
   final Directory rootDir;
   final HttpClient _client;
   final ManifestFetcher _fetcher;
+  final DownloadNoticeSink _noticeSink;
+
+  /// 往前台服务推状态的最小间隔。
+  ///
+  /// `_emit` 每收一个网络 chunk 都会走，一秒可能几十次，跨进程 IPC 撑不住，
+  /// 所以默认 700ms 一推。测试里传 [Duration.zero] 关掉节流才好断言每一步。
+  final Duration noticeThrottle;
+
+  /// 通知文案构建钩子。
+  ///
+  /// 引擎层不知道 UI 语言与产品话术（"正在下载语音识别模型" vs "Downloading"），
+  /// 由 `AppState` 注入；没注入时退回中文通用文案，保证下载功能本身无依赖。
+  ///
+  /// 入参：正在下载的任务 id 列表、聚合已完成字节、聚合总字节。
+  String Function(List<String> activeIds, int done, int total)? noticeBuilder;
+
+  /// 上次往前台服务推状态的时间（节流用）。`_emit` 每收一个 chunk 都会走，
+  /// 一秒可能几十次，跨进程 IPC 撑不住。
+  DateTime? _fgLast;
 
   final Map<String, DlTask> _tasks = {};
   final Map<String, _Runner> _runners = {};
@@ -139,6 +198,89 @@ class ModelDownloader {
 
   DlTask? task(String id) => _tasks[id];
   List<DlTask> get tasks => List.unmodifiable(_tasks.values);
+
+  /// 校验已落盘的包是否齐全、未被损坏。
+  ///
+  /// 多文件包**先静默刷新一次远端 manifest** 再校验：服务端换包后（比如 ASR
+  /// 这次多了 `token_embedding.bin`），本地缓存的旧清单查不出任何问题，用户会
+  /// 一直停在「占用 767 MB」却一跑就失败。刷新失败（离线 / 服务端抖动）退回
+  /// 本地清单，不让断网的用户连「检查更新」都点不动。
+  ///
+  /// [deep] 为 false 时**不算 SHA256**，只比「文件在不在 + 大小对不对」。
+  /// 冷启动对账必须用浅校验：917 MB 的 ASR 包全量哈希要十几秒，放在启动路径上
+  /// 等于卡死首屏；而「缺文件」和「大小不符」这两种最常见的坏态已经能查出来。
+  /// 用户主动点「检查更新」才走深校验。
+  ///
+  /// 单文件包比对 `<root>/<id>.bin`。只有 done 态才有校验意义，其余返回 [unknown]。
+  Future<PackageIntegrity> verify(String id, {bool deep = true}) async {
+    final t = _tasks[id];
+    if (t == null || t.state != DlState.done) return PackageIntegrity.unknown;
+
+    if (t.isMultiFile) {
+      await _refreshManifest(t);
+      if (t.files.isEmpty) return PackageIntegrity.unknown;
+      var anyMissing = false;
+      for (final f in t.files) {
+        final file = fileOf(id, f.path);
+        if (!await file.exists()) {
+          anyMissing = true;
+          continue;
+        }
+        if (f.size > 0 && await file.length() != f.size) {
+          return PackageIntegrity.damaged;
+        }
+        if (deep && f.sha256.isNotEmpty && !await _shaMatches(file, f.sha256)) {
+          return PackageIntegrity.damaged;
+        }
+      }
+      if (anyMissing) return PackageIntegrity.missing;
+      if (!t.files.any((f) => f.sha256.isNotEmpty || f.size > 0)) {
+        return PackageIntegrity.unknown;
+      }
+      return PackageIntegrity.ok;
+    }
+
+    final file = fileFor(id);
+    if (!await file.exists()) return PackageIntegrity.missing;
+    final hasCheck = (t.sha256?.isNotEmpty ?? false) || t.totalBytes > 0;
+    if (!hasCheck) return PackageIntegrity.unknown;
+    if (t.totalBytes > 0 && await file.length() != t.totalBytes) {
+      return PackageIntegrity.damaged;
+    }
+    final expect = t.sha256;
+    if (deep && expect != null && expect.isNotEmpty && !await _shaMatches(file, expect)) {
+      return PackageIntegrity.damaged;
+    }
+    return PackageIntegrity.ok;
+  }
+
+  /// 把任务退回 idle，**但不删任何文件**。
+  ///
+  /// 给启动对账用：发现包不完整时既要让「下载」按钮马上可点（[start] 对 done 态
+  /// 直接 return，不重置就点不动），又要保住已经落盘完好的文件 —— [_runMulti]
+  /// 会按「大小对得上就跳过」续传，917 MB 的旧包通常只需补缺的那一百多 MB。
+  /// 要连文件一起删的语义是 [remove]。
+  void invalidate(String id) {
+    final t = _tasks[id];
+    if (t == null || t.state == DlState.idle) return;
+    _runners[id]?.cancelled = true;
+    t.state = DlState.idle;
+    t.receivedBytes = 0;
+    t.error = null;
+    _emit(t);
+    unawaited(_persist());
+  }
+
+  /// 流式比对文件 SHA256：1.2 GB 权重不能整包读进内存。
+  Future<bool> _shaMatches(File file, String expect) async {
+    final sink = _DigestSink();
+    final input = sha256.startChunkedConversion(sink);
+    await for (final chunk in file.openRead()) {
+      input.add(chunk);
+    }
+    input.close();
+    return sink.value?.toString().toLowerCase() == expect.toLowerCase();
+  }
 
   File get _tasksFile => File('${rootDir.path}/_tasks.json');
 
@@ -168,6 +310,16 @@ class ModelDownloader {
       final list = (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
       for (final j in list) {
         final t = DlTask.fromJson(j);
+        // 升级保护：main 启动时已用当前 index 的源 upsert 了同 id 任务（魔搭 URL）。
+        // 持久化文件里可能是旧源——典型是开发期 PKG_BASE_URL 指向的本地测试服务
+        // （http://192.168.x.x:8080）。旧 URL 一旦被 restore 整体写回，从旧版本
+        // 升级的用户就会永久请求已失效地址，点下载立刻 failed、UI 退回 idle。
+        // 源不同就丢弃这份旧运行态，保留 upsert 的新定义；磁盘上已落盘的文件
+        // 仍在，下次下载按磁盘真值跳过完整文件 / 续传分片，不会重复下载。
+        final current = _tasks[t.id];
+        if (current != null && current.url != t.url) {
+          continue;
+        }
         // 崩溃 / 杀进程留下的活跃态，恢复为可续传的 paused。
         if (t.state == DlState.downloading || t.state == DlState.verifying) {
           t.state = DlState.paused;
@@ -274,13 +426,60 @@ class ModelDownloader {
 
   void _emit(DlTask t) {
     if (!_changes.isClosed) _changes.add(t.copy());
+    _syncForeground();
+  }
+
+  /// 把「现在到底有没有在收字节」同步给系统。
+  ///
+  /// 这是**后台继续下载**的关键：没有前台服务时，App 一退到后台，进程就被降级
+  /// 成 cached，Android 12+ 直接冻结（CPU 停摆、HttpClient 读不到数据），
+  /// 国产 ROM 还会切断后台网络。服务跟着下载状态起停，退出即收，不留常驻通知。
+  ///
+  /// 注意只看 `downloading`：暂停态数据已落盘、不需要保活，用户主动暂停时
+  /// 通知应该消失，而不是挂一条「已暂停」在通知栏里。
+  void _syncForeground() {
+    final active = <DlTask>[];
+    for (final t in _tasks.values) {
+      if (t.state == DlState.downloading) active.add(t);
+    }
+    if (active.isEmpty) {
+      _fgLast = null;
+      unawaited(_noticeSink.stop());
+      return;
+    }
+
+    final now = DateTime.now();
+    if (noticeThrottle > Duration.zero &&
+        _fgLast != null &&
+        now.difference(_fgLast!) < noticeThrottle) {
+      return;
+    }
+    _fgLast = now;
+
+    var done = 0;
+    var total = 0;
+    for (final t in active) {
+      done += t.receivedBytes;
+      total += t.totalBytes;
+    }
+    final text =
+        noticeBuilder?.call(active.map((t) => t.id).toList(), done, total) ??
+            '正在下载资源包';
+    unawaited(_noticeSink.sync(text: text, done: done, total: total));
   }
 
   /// 开始或续传下载。
   Future<void> start(String id) async {
     final t = _tasks[id];
     if (t == null) return;
-    if (t.state == DlState.done || _runners.containsKey(id)) return;
+    if (t.state == DlState.done) return;
+    // 真的在跑：忽略重复 start。双击不该起两个 runner 抢同一个 .part。
+    if (t.state == DlState.downloading && _runners.containsKey(id)) return;
+    // 状态已经不是 downloading、表里却还留着 runner：那是上一轮在收尾
+    // （done/failed 已广播、finally 还没摘表）。旧实现一律 return，用户看到的就是
+    // 「点了下载没反应」—— 对账把包退回 idle 后紧接着点下载正好撞上这个窗口。
+    // 标旧 runner 取消后接管；旧 runner 后续的 remove 用 identity 校验，不会误删。
+    _runners[id]?.cancelled = true;
     t.state = DlState.downloading;
     t.error = null;
     _emit(t);
@@ -306,7 +505,28 @@ class ModelDownloader {
         await _runSingle(t, runner);
       }
     } finally {
-      _runners.remove(t.id);
+      // identity 校验：上一轮收尾时若已被新一轮接管，别把新 runner 从表里删掉。
+      if (identical(_runners[t.id], runner)) _runners.remove(t.id);
+    }
+  }
+
+  /// 静默刷新远端 manifest：成功则更新清单与体积，失败**不改状态**。
+  ///
+  /// 和 [_resolveManifest] 的区别是「失败不置 failed」——它服务于校验，
+  /// 拿不到网不应该把「已下载」的包打成失败态。
+  Future<bool> _refreshManifest(DlTask t) async {
+    try {
+      final m = await _fetcher.fetch(t.url);
+      t.files = [
+        for (final f in m.files)
+          DlFile(path: f.path, size: f.size, sha256: f.sha256),
+      ];
+      t.totalBytes = m.totalBytes;
+      await _persist();
+      _emit(t);
+      return true;
+    } catch (_) {
+      return false;
     }
   }
 
