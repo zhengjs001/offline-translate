@@ -247,7 +247,14 @@ class _CameraPageState extends State<CameraPage> {
 
   /// 把译文原地写回原图；失败时保留原图 + 旧胶囊作为降级。
   Future<void> _renderReplaced(Uint8List bytes, List<ShotBlock> blocks) async {
-    final rendered = await renderTranslatedShot(bytes: bytes, blocks: blocks);
+    // 目标语要传进去：中英双语的书页上，中文那行本来就不用翻，靠它挡掉
+    // 「擦掉重画一遍」的白工（真机上表现为一行印刷体被换成系统粗黑体）。
+    final tgt = mounted ? AppScope.of(context).langPair(AppRoutes.camera).$2 : null;
+    final rendered = await renderTranslatedShot(
+      bytes: bytes,
+      blocks: blocks,
+      tgtLang: tgt,
+    );
     if (!mounted || rendered == null) return;
     setState(() => _renderedBytes = rendered);
   }
@@ -485,6 +492,11 @@ class _CameraPageState extends State<CameraPage> {
       src: _src,
       mt: _mt,
       key: 'camera-shot-$stamp',
+      // 必须显式写语言对：HistoryEntry 的默认值是 zh→en，漏传的话
+      // 「English→中文」的记录在详情页会显示成「中文→English」——
+      // 列表读 summary（对）、详情读这两个字段（错），两边打架。
+      srcLang: pair.$1,
+      tgtLang: pair.$2,
       imagePath: imagePath,
       renderedPath: renderedPath,
       imageW: _imgSize?.width.round() ?? 0,

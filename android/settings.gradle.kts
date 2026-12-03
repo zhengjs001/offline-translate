@@ -11,6 +11,9 @@ pluginManagement {
     includeBuild("$flutterSdkPath/packages/flutter_tools/gradle")
 
     repositories {
+        // 本地仓库优先：极少数旧 artifact（如 kotlin-compiler-embeddable 1.7.10）
+        // 在这台机器上无论走哪个源都会挂住，手工 curl 放进 ~/.m2 后从这里取。
+        mavenLocal()
         // 国内直连 dl.google.com / Maven Central 会逐个超时：clean 之后要重新
         // 解析全部依赖，实测卡十几分钟毫无输出（daemon 日志停在 build 开始，
         // build 目录零写入）。阿里云镜像代理了这三个源，放在前面优先命中。

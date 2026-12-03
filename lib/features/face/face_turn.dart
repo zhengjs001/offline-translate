@@ -47,11 +47,16 @@ class FaceTurn {
   /// 这一侧的固定标识（= [row] 的 right 值），UI 上区分左右。
   static bool isRight(String side) => side == right;
 
-  /// 接耳机时自动播报哪几轮：**只播对方说的那一轮**。
+  /// 接外设时自动播报哪几轮：**两侧都播**。
   ///
-  /// 我说的那句译文本来是给对方听的；念进我自己耳机等于自说自话，还会占掉
-  /// 下一轮要用的安静时间。对方说的那句才是我真正需要「听到」的内容。
-  static bool shouldAutoSpeak(String side) => side == right;
+  /// 早先只播对方那一轮（我说的译文本来是给对方听的，念进自己耳机像自说自话）。
+  /// 但那是在「一人一只耳机、各听各的」的前提下才成立；实际用起来更多是
+  /// 「手机放桌上、一个人戴耳机」或者单耳耳机换来换去，只播一半就会出现
+  /// 「我这边没声音，以为坏了」。产品决定统一都念。
+  ///
+  /// 前提仍然是**必须接了外设**（见 `_autoSpeak`）：外放的声音会被同一台手机
+  /// 的麦克风收进去，下一轮就变成自己念给自己听。
+  static bool shouldAutoSpeak(String side) => true;
 
   /// 历史条目的摘要：面对面是双向对话，语言对用双箭头。
   static String summary(HistoryEntry entry, {required bool isEn}) =>

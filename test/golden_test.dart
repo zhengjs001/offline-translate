@@ -21,7 +21,6 @@ void main() {
     'history_detail': AppRoutes.historyDetail,
     'about': AppRoutes.about,
     'contact': AppRoutes.contact,
-    'bt': AppRoutes.bt,
     'consent': AppRoutes.consent,
   };
 

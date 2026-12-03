@@ -64,6 +64,9 @@ class _TextPageState extends State<TextPage> {
       src: src,
       mt: _result,
       key: 'text-$hhmm',
+      // 同拍照页：不传就落到默认 zh→en，详情页的语言胶囊会跟列表对不上。
+      srcLang: pair.$1,
+      tgtLang: pair.$2,
     ));
   }
 

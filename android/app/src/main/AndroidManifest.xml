@@ -35,6 +35,24 @@
     <!-- 下载中锁屏：前台服务不保证 CPU 不睡，熄屏静止后 Doze 会挂起网络，
          服务里持 PARTIAL_WAKE_LOCK 顶住。 -->
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- ============ 蓝牙设备状态（W10） ============
+         App 只读连接状态与设备名，不做扫描 / 配对，所以不需要 BLUETOOTH_SCAN，
+         也不需要位置权限。
+         12(API 31)+ 把「读设备名 / 地址 / 连接态」收进了运行时权限
+         BLUETOOTH_CONNECT：没授权时 getName() 会抛 SecurityException（不是返回
+         null），必须运行时申请。BLUETOOTH / BLUETOOTH_ADMIN 是 11 及以下的旧权限，
+         用 maxSdkVersion 限死，避免 12+ 上多出一条无意义的授权项。 -->
+    <uses-permission
+        android:name="android.permission.BLUETOOTH"
+        android:maxSdkVersion="30"/>
+    <uses-permission
+        android:name="android.permission.BLUETOOTH_ADMIN"
+        android:maxSdkVersion="30"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <!-- 老耳机没有蓝牙时也要能装：声明为非必需特性。 -->
+    <uses-feature
+        android:name="android.hardware.bluetooth"
+        android:required="false"/>
     <application
         android:label="译了么"
         android:name="${applicationName}"

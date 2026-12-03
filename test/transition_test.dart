@@ -22,7 +22,7 @@ void main() {
       AppRoutes.home, AppRoutes.noise, AppRoutes.me,
       AppRoutes.listen, AppRoutes.text, AppRoutes.face, AppRoutes.camera,
       AppRoutes.resources, AppRoutes.history, AppRoutes.historyDetail,
-      AppRoutes.about, AppRoutes.contact, AppRoutes.bt,
+      AppRoutes.about, AppRoutes.contact,
     ];
     for (final name in names) {
       final route = AppRouter.onGenerateRoute(RouteSettings(name: name));

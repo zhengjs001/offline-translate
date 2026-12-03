@@ -7,6 +7,7 @@ import '../engine/model_downloader.dart';
 import '../engine/mlkit_engine.dart';
 import '../engine/translator_engine.dart';
 import 'app_wipe.dart';
+import 'bt_service.dart';
 import 'device_tier.dart';
 import 'app_links.dart';
 import 'download_foreground.dart';
@@ -207,7 +208,17 @@ class HistoryEntry {
 /// W4 全局桩状态源：设备连接 / 资源包 / 主题语言 / 历史 / 下载锁。
 /// 一期默认「未连接 / 未下载」对齐原型；二期替换为真实仓库与门控实现。
 class AppState extends ChangeNotifier {
+  AppState() {
+    bt.addListener(_onBtChanged);
+  }
+
   bool _deviceConnected = false;
+
+  /// 蓝牙外设状态（W10）。生命周期跟 AppState 走，但**不在这里 start()**：
+  /// 纯 widget 测试不装原生通道，只有 main 装配时才启动（见 `lib/main.dart`）。
+  final BtService bt = BtService();
+
+  void _onBtChanged() => notifyListeners();
 
   /// 必装资源包（听译 / 面对面依赖）。
   ///
@@ -662,7 +673,30 @@ class AppState extends ChangeNotifier {
   /// UI id → 引擎任务 id（未映射时同名）。
   String _taskId(String uiId) => _idMap[uiId] ?? uiId;
 
-  bool get deviceConnected => kPromoShots || _deviceConnected;
+  /// 是否有外设连着。三个来源取「或」：
+  /// - `kPromoShots`：商店图要显示已连接态
+  /// - `_deviceConnected`：测试 / 演示直接置位（`connectDevice()`、`prepareReady()`）
+  /// - `bt.connected`：真实系统状态（W10）
+  bool get deviceConnected => kPromoShots || _deviceConnected || bt.connected;
+
+  /// 已连接设备名 / MAC / 电量，未连接返回 null / -1。
+  String? get deviceName => bt.deviceName;
+  String? get deviceMac => bt.deviceMac;
+  int get deviceBattery => bt.battery;
+
+  /// 跳系统蓝牙设置。App 内不再维护自己的蓝牙页：配对、重连、改名字都是系统的
+  /// 事，抄一份只会跟着各 ROM 的差异打架，而且 A2DP/HEADSET 的 connect() 是
+  /// @hide，本来就调不到。
+  ///
+  /// 跳之前先要 BLUETOOTH_CONNECT：没这个权限，原生侧连「当前有没有设备连着」
+  /// 都回答不了，用户在系统页连完耳机回来，首页只会继续显示「添加设备」。
+  /// 用户拒绝也照样跳（系统层还能连），只是回来多半还是读不到状态。
+  Future<bool> openBluetoothSettings({
+    Duration permissionTimeout = const Duration(seconds: 8),
+  }) async {
+    await bt.ensurePermission(timeout: permissionTimeout);
+    return bt.openSettings();
+  }
 
   /// 必装资源包是否全部就绪（不含 MT —— MT 是三选一的引擎选择）。
   bool get resourcesReady => packagesReady(requiredPkgIds);
@@ -817,6 +851,10 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 测试辅助 / 演示用：直接置为已连接。
+  ///
+  /// 真实链路已经改由 [bt] 驱动（W10），这里保留是为了让门控类单测不必去装
+  /// 原生蓝牙通道。生产代码不再调用它。
   void connectDevice() {
     _deviceConnected = true;
     notifyListeners();
@@ -1018,6 +1056,8 @@ class AppState extends ChangeNotifier {
     // 语种下载队列（含自动重试）必须在这里收：它还持有 Timer 和引擎回调，
     // 留着只会在树拆掉之后继续朝已经不存在的 UI 发通知。
     _langHub?.dispose();
+    bt.removeListener(_onBtChanged);
+    bt.dispose();
     // 收掉下载保活通知。Dart 侧没了就没人更新进度，留着会变成一条永远 3% 的
     // 假通知；用户主动划掉 App 等同于放弃这轮下载，由原生 onTaskRemoved 兜底。
     unawaited(DownloadForeground.stop());

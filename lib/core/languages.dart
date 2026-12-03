@@ -5,8 +5,9 @@
 /// 凭印象写的 —— 写错一个，引擎侧 `mlkitLanguageOf` 找不到就静默降级成
 /// 「语种不支持」。
 ///
-/// 排序：常用语种在前（中英日韩 + 欧语大语种 + 东南亚/南亚），其余按英文名
-/// 字母序。弹窗「共 N 种」与资源页列表都直接取本表长度，不硬编码任何数字。
+/// 排序：前 8 位固定是端侧 TTS 能出声的语种（见 [Languages.ttsFirst]），
+/// 之后是其余常用语种，最后按英文名字母序。弹窗「共 N 种」与资源页列表都
+/// 直接取本表长度，不硬编码任何数字。
 class Language {
   final String code;
   final String zh;
@@ -16,23 +17,32 @@ class Language {
 }
 
 class Languages {
+  /// 端侧 TTS（Kokoro-82M）能出声的 8 种语言，顺序即语种列表的置顶顺序。
+  ///
+  /// 59 种语言里只有这 8 种点喇叭能念出来，其余 51 种 ML Kit 能翻译但合成不了
+  /// （`TtsService.speak` 会返回 `TtsOutcome.unsupported`）。所以把「能读」的
+  /// 语种顶到选择器最前面，用户不用在 59 条里翻找；顺序是产品定死的
+  /// 中→英→日→法→西→葡→意→印，改动需同步 [fallback] 前 8 条。
+  static const List<String> ttsFirst = ['zh', 'en', 'ja', 'fr', 'es', 'pt', 'it', 'hi'];
+
   static const List<Language> fallback = [
-    // —— 常用语种前置 ——
+    // —— 端侧 TTS 支持的 8 种语言置顶（顺序同 ttsFirst） ——
     Language('zh', '中文', 'Chinese'),
     Language('en', '英语', 'English'),
     Language('ja', '日语', 'Japanese'),
-    Language('ko', '韩语', 'Korean'),
     Language('fr', '法语', 'French'),
-    Language('de', '德语', 'German'),
     Language('es', '西班牙语', 'Spanish'),
-    Language('ru', '俄语', 'Russian'),
     Language('pt', '葡萄牙语', 'Portuguese'),
     Language('it', '意大利语', 'Italian'),
+    Language('hi', '印地语', 'Hindi'),
+    // —— 其余常用语种前置 ——
+    Language('ko', '韩语', 'Korean'),
+    Language('de', '德语', 'German'),
+    Language('ru', '俄语', 'Russian'),
     Language('ar', '阿拉伯语', 'Arabic'),
     Language('th', '泰语', 'Thai'),
     Language('vi', '越南语', 'Vietnamese'),
     Language('id', '印尼语', 'Indonesian'),
-    Language('hi', '印地语', 'Hindi'),
     // —— 其余按英文名字母序 ——
     Language('af', '南非荷兰语', 'Afrikaans'),
     Language('sq', '阿尔巴尼亚语', 'Albanian'),
@@ -100,6 +110,21 @@ class Languages {
   static Language? byCode(String code) {
     for (final l in fallback) {
       if (l.code == code) return l;
+    }
+    return null;
+  }
+
+  /// 按显示名反查 code（中文名、英文名都认），认不出返回 null。
+  ///
+  /// 只为一件事：**兼容 4027 及更早保存的旧历史**。那之前的拍照/文字记录没把
+  /// srcLang/tgtLang 写进去，落到构造函数默认的 zh→en，于是「English→中文」的
+  /// 记录在详情页显示成「中文→English」。既然 summary 里那份是对的，就从里面
+  /// 把语言读回来。
+  static String? codeOfLabel(String text) {
+    final t = text.trim();
+    if (t.isEmpty) return null;
+    for (final l in fallback) {
+      if (l.zh == t || l.en.toLowerCase() == t.toLowerCase()) return l.code;
     }
     return null;
   }

@@ -16,6 +16,10 @@ Future<void> main() async {
 
   final state = AppState();
 
+  // 二期 W10：接真实蓝牙状态。不 await —— 蓝牙没授权 / 没有蓝牙都不该拖慢
+  // 首帧，状态到了 AppState 会自己通知 UI 重画。
+  unawaited(state.bt.start());
+
   // 二期 W8：恢复上次退出时的界面偏好与翻译历史（失败不阻塞启动）。
   try {
     await state.bindStore(await SharedPrefsStore.open());

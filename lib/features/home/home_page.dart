@@ -55,10 +55,16 @@ class _HeroCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final st = AppScope.of(context);
     // 原型 #heroOff：未连接（首次安装默认态）与已连接是两套卡片
-    if (!AppScope.of(context).deviceConnected) return _buildUnconnected(context);
+    if (!st.deviceConnected) return _buildUnconnected(context);
+    // W10：名字 / MAC / 电量全部来自系统蓝牙。电量读不到就是 -1（耳机固件不报），
+    // 这时整条隐藏但保留高度 —— 宁可少一行，也不显示一个假的百分比。
+    final name = st.deviceName ?? '—';
+    final mac = st.deviceMac;
+    final battery = st.deviceBattery;
     return GestureDetector(
-      onTap: () => AppNav.go(context, AppRoutes.bt),
+      onTap: () => st.openBluetoothSettings(),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 124),
         child: Container(
@@ -87,7 +93,7 @@ class _HeroCard extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text('i96', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
+                      Text(name, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
                       const SizedBox(height: 4),
                       Row(
                         children: [
@@ -97,23 +103,34 @@ class _HeroCard extends StatelessWidget {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      Row(
-                        children: [
-                          Container(
-                            width: 28,
-                            height: 14,
-                            decoration: BoxDecoration(border: Border.all(color: p.t2), borderRadius: BorderRadius.circular(4)),
-                            child: Padding(
-                              padding: const EdgeInsets.all(1.5),
-                              child: Container(width: 21, height: 8, decoration: BoxDecoration(color: Tokens.battery, borderRadius: BorderRadius.circular(2))),
+                      if (battery >= 0)
+                        Row(
+                          children: [
+                            Container(
+                              width: 28,
+                              height: 14,
+                              decoration: BoxDecoration(border: Border.all(color: p.t2), borderRadius: BorderRadius.circular(4)),
+                              child: Padding(
+                                padding: const EdgeInsets.all(1.5),
+                                // 内条按真实百分比缩，不再固定 21px（那等于写死 85%）。
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: FractionallySizedBox(
+                                    widthFactor: (battery / 100).clamp(0.08, 1.0),
+                                    child: Container(height: 8, decoration: BoxDecoration(color: Tokens.battery, borderRadius: BorderRadius.circular(2))),
+                                  ),
+                                ),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text('85%', style: TextStyle(fontSize: 13, color: p.t1)),
-                        ],
-                      ),
+                            const SizedBox(width: 6),
+                            Text('$battery%', style: TextStyle(fontSize: 13, color: p.t1)),
+                          ],
+                        )
+                      else
+                        // 读不到电量：占住这一行的高度，避免卡片高度跳动。
+                        const SizedBox(height: 20),
                       const SizedBox(height: 6),
-                      Text('MAC A4:CF:12:34:56:78', style: TextStyle(fontSize: 11, color: p.t3)),
+                      Text(mac == null ? '' : 'MAC $mac', style: TextStyle(fontSize: 11, color: p.t3)),
                     ],
                   ),
                 ),
@@ -143,7 +160,7 @@ class _HeroCard extends StatelessWidget {
   /// 原型 #heroOff：88px 蓝牙底板 + 「添加设备」小按钮，右侧无箭头。
   Widget _buildUnconnected(BuildContext context) {
     return GestureDetector(
-      onTap: () => AppNav.go(context, AppRoutes.bt),
+      onTap: () => AppScope.of(context).openBluetoothSettings(),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 124),
         child: Container(

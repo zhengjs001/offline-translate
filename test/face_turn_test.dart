@@ -56,9 +56,9 @@ void main() {
   });
 
   group('自动播报范围', () {
-    test('只念对方那一轮：我自己的话不用念给自己听', () {
+    test('两侧都要念：只播一半会让人以为播报坏了', () {
       expect(FaceTurn.shouldAutoSpeak(FaceTurn.right), isTrue);
-      expect(FaceTurn.shouldAutoSpeak(FaceTurn.left), isFalse);
+      expect(FaceTurn.shouldAutoSpeak(FaceTurn.left), isTrue);
     });
   });
 

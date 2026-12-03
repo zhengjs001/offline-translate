@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app/router.dart';
@@ -90,7 +92,11 @@ class AppNav {
         result: 'connect',
       );
       if (action == 'connect' && context.mounted) {
-        await navigator.pushNamed(AppRoutes.bt);
+        // W10：不再进 App 内那份「假的系统蓝牙页」，直接把用户送到真系统页。
+        // 配对 / 重连 / 改名本来就是系统的事，抄一份只会跟着各 ROM 打架。
+        await state.openBluetoothSettings();
+        // 用户从系统页回来时可能已经连上了：补一次状态，不必等他下拉通知栏。
+        unawaited(state.bt.refresh());
       }
       return false;
     }

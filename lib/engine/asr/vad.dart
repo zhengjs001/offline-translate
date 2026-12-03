@@ -26,6 +26,9 @@ class VadSegmenter {
     this.prerollMs = 200,
     this.tailPadMs = 150,
     this.maxSegmentMs = 12000,
+    this.softCutMs = 0,
+    this.overlapMs = 200,
+    this.softCutRatio = 0.6,
     this.thresholdFloor = 0.008,
     this.noiseFactor = 3.0,
     this.onsetFrames = 3,
@@ -50,6 +53,25 @@ class VadSegmenter {
   /// 单句上限，超过强制切断。
   final int maxSegmentMs;
 
+  /// 软切起点：一句话说到这个长度后，一旦遇到明显的能量低谷就先收句。
+  ///
+  /// 为什么需要它：只靠 [maxSegmentMs] 硬切，用户连续说话时必须等到上限才
+  /// 见到字，体感就是「不跟手」。有了软切，句中的自然停顿（换气、逗号）就
+  /// 是一个现成的边界，切在那里比切在第 6 秒的任意位置更安全。
+  ///
+  /// **0 = 关闭**。听译页打开；面对面页不打开 —— 那边一句是「一个人说完一轮」，
+  /// 靠 1200ms 停顿判定，提前切会把一轮拆成两半。
+  final int softCutMs;
+
+  /// 软切/硬切时留给下一段的重叠音频。
+  ///
+  /// 切点可能落在词中间，那半个字两边都听不全。留一小段重叠，让下一段重新
+  /// 听到它，再由文本层（`stripRepeatedPrefix`）把重复前缀裁掉。
+  final int overlapMs;
+
+  /// 软切判据：当前帧能量低于「语音能量均值 × 该比例」就算一个自然边界。
+  final double softCutRatio;
+
   /// 绝对阈值下限。安静环境下不许比这更灵敏，否则底噪会被当成语音。
   final double thresholdFloor;
 
@@ -69,6 +91,8 @@ class VadSegmenter {
   int get _tailSamples => sampleRate * tailPadMs ~/ 1000;
   int get _minSamples => sampleRate * minSpeechMs ~/ 1000;
   int get _maxSamples => sampleRate * maxSegmentMs ~/ 1000;
+  int get _softSamples => softCutMs <= 0 ? 0 : sampleRate * softCutMs ~/ 1000;
+  int get _overlapSamples => overlapMs <= 0 ? 0 : sampleRate * overlapMs ~/ 1000;
 
   /// 还没凑够一帧的余量。
   final List<double> _pending = [];
@@ -92,6 +116,10 @@ class VadSegmenter {
 
   double _noise = 0;
   bool _noiseInit = false;
+
+  /// 句中「有声帧」的能量均值（指数滑动）。软切拿它做基准：
+  /// 只有明显低于这个值（换气、词间停顿）才算自然边界。
+  double _speechRms = 0;
 
   /// 当前是否处于「一句话还没收尾」的状态（UI 用来显示「正在说话」）。
   bool get inSpeech => _inSpeech;
@@ -138,6 +166,7 @@ class VadSegmenter {
     _voiceRun = 0;
     _silenceRun = 0;
     _voicedSamples = 0;
+    _speechRms = 0;
   }
 
   /// 重置到初始状态（换一次录音会话时调用）。
@@ -150,6 +179,7 @@ class VadSegmenter {
     _noise = 0;
     _noiseInit = false;
     _voicedSamples = 0;
+    _speechRms = 0;
   }
 
   void _drainFrames({required bool flush}) {
@@ -196,6 +226,7 @@ class VadSegmenter {
           _seg.addAll(frame);
           // 只把确认之后的帧计入语音样本，onset 帧可能只是起音瞬态。
           _voicedSamples = frame.length;
+          _speechRms = rms;
         } else {
           _pushPre(frame);
         }
@@ -212,6 +243,7 @@ class VadSegmenter {
     if (voice) {
       _silenceRun = 0;
       _voicedSamples += frame.length;
+      _speechRms = _speechRms == 0 ? rms : _speechRms * 0.9 + rms * 0.1;
     } else {
       _silenceRun++;
       _updateNoise(rms);
@@ -220,12 +252,27 @@ class VadSegmenter {
         return;
       }
     }
-    if (_seg.length >= _maxSamples) _closeSegment(force: true);
+    // 软切：长度够了、且这一刻是句中能量低谷（换气 / 词间停顿）→ 就地收句。
+    // 比硬切「到点随便砍一刀」更不容易砍在字中间，也把出字延迟从「等上限」
+    // 压到「等第一个自然停顿」。
+    if (_softSamples > 0 &&
+        _seg.length >= _softSamples &&
+        voice &&
+        _speechRms > 0 &&
+        rms < _speechRms * softCutRatio) {
+      _closeSegment(continueSpeech: true);
+      return;
+    }
+    if (_seg.length >= _maxSamples) _closeSegment(force: true, continueSpeech: true);
   }
 
   /// 收句。[force] 为 true 时整段发出（强制切 / 录音结束）；
   /// 否则按 hangover 扣掉句尾静音，只保留 [tailPadMs]。
-  void _closeSegment({bool force = false}) {
+  ///
+  /// [continueSpeech] 表示「只是把长句切开，人还在说」：这时不能复位 `_inSpeech`，
+  /// 否则下一帧会被当句首重新做 onset 判定，中间那段白丢；同时把最后
+  /// [overlapMs] 塞进新句的开头，避免切点上的字两边都听不全。
+  void _closeSegment({bool force = false, bool continueSpeech = false}) {
     var end = _seg.length;
     if (!force) {
       // 只扣到「静音长度 − tailPad」为止，句尾留一点静音给 ASR 收尾。
@@ -238,11 +285,22 @@ class VadSegmenter {
       final seg = Float32List.fromList(_seg.sublist(0, end));
       onSegment?.call(seg);
     }
+    if (continueSpeech) {
+      final keep = math.min(_overlapSamples, _seg.length);
+      final tail = keep > 0 ? _seg.sublist(_seg.length - keep) : const <double>[];
+      _seg
+        ..clear()
+        ..addAll(tail);
+      _voicedSamples = tail.length;
+      _silenceRun = 0;
+      return;
+    }
     _seg.clear();
     _inSpeech = false;
     _voiceRun = 0;
     _silenceRun = 0;
     _voicedSamples = 0;
+    _speechRms = 0;
   }
 
   void _pushPre(List<double> frame) {

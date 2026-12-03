@@ -59,9 +59,14 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     private val channelName = "yileme/system"
 
+    /// 蓝牙状态桥（W10）。attach 在 configureFlutterEngine，detach 在 onDestroy，
+    /// 否则 Activity 重建时旧 receiver 会挂在已销毁的 context 上。
+    private var btBridge: BtBridge? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         captureLaunchRoute()
+        btBridge = BtBridge(this, flutterEngine.dartExecutor.binaryMessenger).also { it.attach() }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -357,11 +362,23 @@ class MainActivity : FlutterActivity() {
         grantResults: IntArray,
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        // 蓝牙授权走 ActivityCompat 发起的请求，结果要转给桥自己处理，
+        // 不能混进下面相册那条分支。
+        if (requestCode == BtBridge.PERM_REQUEST) {
+            btBridge?.onPermissionResult(requestCode, grantResults)
+            return
+        }
         if (requestCode != writeStorageRequest) return
         val pending = pendingSave ?: return
         pendingSave = null
         val granted = grantResults.isNotEmpty() &&
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         pending.second.success(if (granted) legacySave(pending.first) else "denied")
+    }
+
+    override fun onDestroy() {
+        btBridge?.detach()
+        btBridge = null
+        super.onDestroy()
     }
 }

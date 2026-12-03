@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import '../features/about/about_page.dart';
 import '../features/consent/consent_page.dart';
 import '../features/about/contact_page.dart';
-import '../features/bt/bt_page.dart';
 import '../features/camera/camera_page.dart';
 import '../features/face/face_page.dart';
 import '../features/history/history_detail_page.dart';
@@ -15,7 +14,9 @@ import '../features/noise/noise_page.dart';
 import '../features/resources/resources_page.dart';
 import '../features/text/text_page.dart';
 
-/// 13 路由（03 §3.4.2 / §13.7）：12 屏 + 模拟系统蓝牙页 s-bt。
+/// 12 路由（03 §3.4.2 / §13.7）：12 屏。
+/// W10 起不再有 App 内的「模拟系统蓝牙页」：连接设备一律跳系统蓝牙设置，
+/// 这一屏留着只会和真系统页打架。
 /// 二级页不显示底部 Tab（W3 在 shell 层控制）。
 class AppRoutes {
   static const home = '/s-home';
@@ -30,7 +31,6 @@ class AppRoutes {
   static const historyDetail = '/s-history-detail';
   static const about = '/s-about';
   static const contact = '/s-contact';
-  static const bt = '/s-bt';
 
   /// 首次启动的协议同意页（未同意前不允许进入主界面）。
   static const consent = '/s-consent';
@@ -65,7 +65,6 @@ class AppRouter {
       AppRoutes.historyDetail => const HistoryDetailPage(),
       AppRoutes.about => const AboutPage(),
       AppRoutes.contact => const ContactPage(),
-      AppRoutes.bt => const BtPage(),
       AppRoutes.consent => const ConsentPage(),
       _ => const HomePage(),
     };

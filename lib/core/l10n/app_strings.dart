@@ -97,6 +97,7 @@ class AppStrings {
     'listen.liveHint': '说话中 · 停顿即出字',
     'listen.recognizingN': '正在识别 {n} 句…',
     'listen.noSpeech': '没听清，请再说一次',
+    'listen.skipped': '说得太快，中间一段跟不上了',
     'face.title': '面对面翻译',
     'face.empty': '点击下方麦克风，开始对话翻译',
     // 按钮上的「谁在说」，语言名由页面按当前语言对拼接（换语种后要跟着变）。
@@ -406,6 +407,7 @@ class AppStrings {
     'listen.liveHint': 'Listening · sentences appear as you pause',
     'listen.recognizingN': 'Recognizing {n} more…',
     'listen.noSpeech': 'Did not catch that, please try again',
+    'listen.skipped': 'Speaking too fast, one segment was skipped',
     'face.title': 'Face-to-Face',
     'face.empty': 'Tap a mic below to start the conversation',
     'face.me': 'Me',

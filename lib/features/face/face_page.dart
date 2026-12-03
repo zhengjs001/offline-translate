@@ -10,6 +10,7 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/promo_shots.dart';
+import '../../core/rec_config.dart';
 import '../../core/speak_action.dart';
 import '../../domain/pipeline_a.dart';
 import '../../engine/asr/asr_service.dart';
@@ -97,6 +98,27 @@ class _FacePageState extends State<FacePage> {
     } else {
       AsrService.instance.markReady();
     }
+    // 翻译器提前建好（见 [_warmUpTranslate]）。首帧之后：initState 里读不到 AppScope。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_warmUpTranslate());
+    });
+  }
+
+  /// 翻译器是「首次调用才创建」，构造 + 模型加载要 1~3 秒。面对面还是**双向**的，
+  /// 两个方向各有一份 translator，不预热就会连续两次卡在「第一次说话」上。
+  ///
+  /// 只在语言包已下载时预热，避免替用户偷偷触发下载。
+  Future<void> _warmUpTranslate() async {
+    final pair = AppScope.of(context).langPair(AppRoutes.face);
+    for (final side in const [FaceTurn.left, FaceTurn.right]) {
+      final dir = FaceTurn.langs(side, pair);
+      try {
+        if (!await _mt.isModelDownloaded(dir.to)) continue;
+        await _pipeline.translateText('你好', sourceLang: dir.from, targetLang: dir.to);
+      } catch (_) {
+        // 预热失败不影响功能：真到翻译时还会再试一次。
+      }
+    }
   }
 
   void _onAsrChanged() {
@@ -164,11 +186,7 @@ class _FacePageState extends State<FacePage> {
       // VAD 判定「这一轮说完了」→ 立刻收麦再识别（说/播必须错开）。
       vad.onSegment = (seg) => unawaited(_finishTurn(side, seg));
 
-      final stream = await _rec.startStream(const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: 16000,
-        numChannels: 1,
-      )).timeout(const Duration(seconds: 5));
+      final stream = await _rec.startStream(kSpeechRecordConfig).timeout(const Duration(seconds: 5));
       _vad = vad;
       _pcmSub = stream.listen(
         (bytes) => vad.add(pcm16ToFloat32(bytes)),
@@ -209,6 +227,9 @@ class _FacePageState extends State<FacePage> {
     try {
       final r = await AsrService.instance.engine.transcribe(
         seg,
+        // 两侧各说各的语言，必须把这侧选定的源语交给 ASR 强制出字：
+        // 否则「对方·English」说了句带口音的话，LID 猜成泰语，整行就废了。
+        srcLang: dir.from,
         onPartial: (text, _) {
           // 解码 0.28s/token，一句话 5s+；边解边上屏，第一个字约 1.5s 可见。
           if (!mounted) return;
@@ -260,13 +281,14 @@ class _FacePageState extends State<FacePage> {
       _rows[index] = FaceTurn.row(side, src, filled, dir.to);
       _thinking = false;
     });
-    // 只念对方那一轮（见 FaceTurn.shouldAutoSpeak）：我自己的话不用念给自己听。
+    // 两侧都念（见 FaceTurn.shouldAutoSpeak）：我方说的话译成对方语言要念出来，
+    // 对方说的话译回来也要念 —— 只播一半会让人以为播报坏了。
     if (FaceTurn.shouldAutoSpeak(side)) unawaited(_autoSpeak(filled, dir.to));
   }
 
-  /// 自动播报译文（只在对方那一轮，且必须接了耳机 / 外设）。
+  /// 自动播报译文（两侧都播，但必须接了耳机 / 外设）。
   ///
-  /// **必须接耳机才念**：外放的声音会被同一台手机的麦克风收进去，下一轮就变成
+  /// **必须接外设才念**：外放的声音会被同一台手机的麦克风收进去，下一轮就变成
   /// 「自己念给自己听」。没接耳机时只上屏，用户要看/要点喇叭都行。
   Future<void> _autoSpeak(String text, String lang) async {
     if (text.isEmpty || text == '—') return;

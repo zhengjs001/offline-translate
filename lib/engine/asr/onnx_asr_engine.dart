@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
@@ -44,6 +45,50 @@ class OnnxAsrEngine {
     _imStart, 872, 198, _audioStart, _audioPad, _audioEnd, _imEnd, 198,
     _imStart, 77091, 198,
   ];
+
+  /// 强制语种表：界面语种 code → `language` 之后那一个 token 的 id。
+  ///
+  /// 来源是模型自带 `config.json` 的 `support_languages`（30 种）与
+  /// `vocab.json` 里 `ĠXxx` 单 token 的交集，逐条反查验证过，
+  /// 不是凭印象写的 —— 写错一个，模型会输出另一种语言或直接退化成乱码。
+  ///
+  /// 故意不收录的两个：
+  /// - `Cantonese`：词表里拆成 `ĠCanton` + `ese` 两个 token，且界面 59 种里没有粤语；
+  /// - `Macedonian`：同样不是单 token，界面虽有 `mk`，但强行拼多 token 语种名
+  ///   收益极小（认错概率本来就低），宁可留给自动 LID。
+  ///
+  /// 表里没有的 code（如 `af` / `uk` / `ta`）一律不下发语言提示，走模型自己的 LID ——
+  /// 强行指定一个它没训过的语种，比不指定更糟。
+  static const Map<String, int> _langToken = {
+    'zh': 8453, // ĠChinese
+    'en': 6364, // ĠEnglish
+    'ja': 10769, // ĠJapanese
+    'ko': 16134, // ĠKorean
+    'fr': 8585, // ĠFrench
+    'de': 5938, // ĠGerman
+    'es': 15154, // ĠSpanish
+    'pt': 42188, // ĠPortuguese
+    'it': 14811, // ĠItalian
+    'ru': 8522, // ĠRussian
+    'ar': 34117, // ĠArabic
+    'th': 26392, // ĠThai
+    'vi': 48477, // ĠVietnamese
+    'id': 58829, // ĠIndonesian
+    'hi': 43980, // ĠHindi
+    'tr': 23734, // ĠTurkish
+    'nl': 23234, // ĠDutch
+    'ms': 79140, // ĠMalay
+    'sv': 30109, // ĠSwedish
+    'da': 43680, // ĠDanish
+    'fi': 57853, // ĠFinnish
+    'pl': 31984, // ĠPolish
+    'cs': 33150, // ĠCzech
+    'tl': 62417, // ĠFilipino
+    'fa': 49861, // ĠPersian
+    'el': 17860, // ĠGreek
+    'ro': 73597, // ĠRomanian
+    'hu': 56769, // ĠHungarian
+  };
 
   static const int _nLayers = 28;
   static const int _nKvHeads = 8;
@@ -102,7 +147,78 @@ class OnnxAsrEngine {
     _loaded = false;
   }
 
+  /// 用一段假音频跑一次**极短**的完整推理，把「首次」成本提前付掉。
+  ///
+  /// 为什么必须做：[ensureLoaded] 只建 session，不跑图。ORT 的首次 `run` 还要
+  /// 额外付出四笔一次性开销 —— 算子 kernel 初始化（int8 量化算子尤其贵）、
+  /// 内存池首次分配、750MB 权重页首次触碰、CPU 从低频升到大核。这四笔如果不
+  /// 预热，全部记在用户说的**第一句话**上，真机表现就是「第一句明显慢，
+  /// 第二句起就正常」。
+  ///
+  /// [maxTokens] 取很小：预热只要走通 prefill 和几步自回归，不需要解出完整文本。
+  Future<void> warmUpInference({int maxTokens = 4}) async {
+    if (!_loaded) return;
+    final sw = Stopwatch()..start();
+    await transcribe(_warmPcm(), maxTokens: maxTokens);
+    // 真机上开 verbose 就能看到预热带走了多少时间 —— 这直接等于「首句省下多少」。
+    if (verbose) debugPrint('[ASR] 预热完成 ${sw.elapsedMilliseconds}ms');
+  }
+
+  /// 1.5 秒 / 16k 的低幅双音信号。
+  ///
+  /// 不能用全零：mel 会对 `log(0)` 出 -inf，而且全静音可能被裁成极少帧，
+  /// 预热就只热了个壳。低幅正弦（约 -34 dBFS）足够被当成有声，帧数也够
+  /// encoder 真正跑一遍。加个谐波是让能量分布别太窄，更接近人声的频谱形状。
+  static Float32List _warmPcm() {
+    const int n = 16000 * 3 ~/ 2;
+    final pcm = Float32List(n);
+    for (var i = 0; i < n; i++) {
+      final t = i / 16000.0;
+      pcm[i] = 0.02 * math.sin(2 * math.pi * 440 * t) +
+          0.01 * math.sin(2 * math.pi * 1200 * t);
+    }
+    return pcm;
+  }
+
+  /// 仅供测试：检查预热信号本身的形状（长度 / 幅度 / 是否全零）。
+  @visibleForTesting
+  static Float32List debugWarmPcm() => _warmPcm();
+
+  /// 该界面语种 code 能不能被强制。null = 表里没有，交给模型自动 LID。
+  static int? languageTokenOf(String? code) {
+    if (code == null) return null;
+    final c = code.trim().toLowerCase();
+    if (c.isEmpty) return null;
+    return _langToken[c];
+  }
+
+  /// 本次识别真正使用的 prompt。
+  ///
+  /// 强制语种的做法不是「事后过滤」，而是**把 `language X<asr_text>` 直接预填到
+  /// assistant 前缀尾部**：模型的下一个 token 就是正文的第一个 token，它连
+  /// 「先猜语言」这一步都没有机会做。这是唯一能保证「说泰语也一定出英语」的位置 ——
+  /// 只要 `language X` 还是模型自己生成的，就有猜错的可能。
+  static List<int> _promptFor(int? langToken) {
+    if (langToken == null) return _promptIds;
+    return [..._promptIds, _language, langToken, _asrText];
+  }
+
+  /// 仅供测试：核对强制语种时拼出来的 prompt 序列。
+  @visibleForTesting
+  static List<int> debugPromptIds({String? srcLang}) =>
+      _promptFor(languageTokenOf(srcLang));
+
+  /// 仅供测试：`language` / `<asr_text>` 两个控制 token 的 id。
+  @visibleForTesting
+  static const int debugLanguageId = _language;
+  @visibleForTesting
+  static const int debugAsrTextId = _asrText;
+
   /// 识别 16k 单声道 PCM（-1..1）。串行互斥，避免两个 Session 同时跑爆内存。
+  ///
+  /// [srcLang] 是界面选定的「源语种」code（`zh` / `en` / `th` …）。给了且表里认，
+  /// 就**强制**按这个语种出字：把 `language X<asr_text>` 预填进 assistant 前缀，
+  /// 模型无从改口。不给或认不出，退回模型自带 LID（原行为）。
   ///
   /// [onPartial] 是**流式出字**回调：每解出一个 token 就把当前已解码的文本推出去。
   /// 为什么需要它：解码本身就是 0.28s/token、一句话要 5s+，等到全部解完才上屏，
@@ -111,10 +227,13 @@ class OnnxAsrEngine {
   Future<AsrResult> transcribe(
     Float32List pcm16k, {
     int maxTokens = 96,
+    String? srcLang,
     void Function(String text, int tokens)? onPartial,
   }) async {
     if (!_loaded) throw StateError('ASR engine not loaded');
     if (_busy) throw StateError('ASR engine busy');
+    final langToken = languageTokenOf(srcLang);
+    final forced = langToken != null;
     _busy = true;
     final sw = Stopwatch()..start();
     void trace(String tag) {
@@ -143,8 +262,9 @@ class OnnxAsrEngine {
       trace('encoder');
 
       // 2) 拼 inputs_embeds：prompt 文本 token 查表，音频占位展开成 N 个向量
+      final promptIds = _promptFor(langToken);
       final seq = <Float32List>[];
-      for (final id in _promptIds) {
+      for (final id in promptIds) {
         if (id == _audioPad) {
           for (var t = 0; t < audioTokens; t++) {
             seq.add(Float32List.sublistView(audioFlat, t * 1024, (t + 1) * 1024));
@@ -198,7 +318,7 @@ class OnnxAsrEngine {
           // 回调跑在推理循环里，抛异常会把整次识别炸掉（UI 正在 dispose 之类），
           // 所以吞掉——流式只是体验增强，不能反过来影响结果。
           try {
-            final partial = _bodyText(outIds);
+            final partial = _bodyText(outIds, forced: forced);
             if (partial.isNotEmpty) onPartial(partial, outIds.length);
           } catch (_) {}
         }
@@ -222,7 +342,8 @@ class OnnxAsrEngine {
 
       trace('decode ${outIds.length}tok');
       // 5) 解析 `language X<asr_text>正文`，只取正文
-      final text = _bodyText(outIds, fallbackAll: true);
+      final text = _bodyText(outIds, fallbackAll: true, forced: forced);
+      if (verbose) debugPrint('[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}');
 
       return AsrResult(
         text: text,
@@ -240,8 +361,17 @@ class OnnxAsrEngine {
   /// [fallbackAll] 为 true 时，标记还没出现就退回「把全部 token 当正文解码」
   /// （最终结果用，保持原有行为）；流式回调用 false —— 此时全是控制 token，
   /// 推出去只会在屏幕上闪一堆乱码。
-  String _bodyText(List<int> outIds, {bool fallbackAll = false}) {
+  ///
+  /// [forced] 为 true 表示 `language X<asr_text>` 已经预填进 prompt，生成的第一个
+  /// token 就是正文，直接整段解码即可。仍留一道 `indexOf(_asrText)` 的兜底：
+  /// 万一模型自己又吐了一遍 `language Y<asr_text>`，也能把前缀切掉而不是把
+  /// 「language Thai」念到屏幕上。
+  String _bodyText(List<int> outIds, {bool fallbackAll = false, bool forced = false}) {
     final start = outIds.indexOf(_asrText);
+    if (forced) {
+      final body = start < 0 ? outIds : outIds.sublist(start + 1);
+      return _bpe.decode(body, skip: {_imEnd, _language}).trim();
+    }
     if (start < 0) {
       return fallbackAll
           ? _bpe.decode(outIds, skip: {_imEnd, _language}).trim()

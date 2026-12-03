@@ -98,6 +98,62 @@ void main() {
     }
   });
 
+  test('软切：到软切阈值后遇到能量低谷就收句，不等硬切', () {
+    // 软切 1000ms、硬切 6000ms：说完 1.2s 后给一个 20ms 的极低能量帧，
+    // 应当在这里收句，而不是等 6s。
+    final v = VadSegmenter(softCutMs: 1000, maxSegmentMs: 6000, overlapMs: 0);
+    final segs = _feed(v, [
+      [_tone(1200)],
+      [_tone(20, amp: 0.09)], // 换气：能量约为语音的 0.3，仍算语音但明显偏低
+      [_tone(1200)],
+      [_tone(800, tone: false)],
+    ]);
+    expect(segs.length, 2, reason: '低能量点应触发软切');
+    for (final s in segs) {
+      expect(s.length / _sr, lessThan(2.6), reason: '不该攒到硬切上限');
+    }
+  });
+
+  test('软切关闭（默认 0）时不会提前切', () {
+    final v = VadSegmenter(maxSegmentMs: 6000);
+    final segs = _feed(v, [
+      [_tone(1200)],
+      [_tone(20, amp: 0.09)],
+      [_tone(1200)],
+      [_tone(800, tone: false)],
+    ]);
+    expect(segs.length, 1, reason: '没有软切就该是一整句');
+    expect(segs.first.length / _sr, greaterThan(2.2));
+  });
+
+  test('切开的相邻两段有重叠音频', () {
+    final v = VadSegmenter(
+      softCutMs: 1000,
+      maxSegmentMs: 6000,
+      overlapMs: 200,
+    );
+    final segs = _feed(v, [
+      [_tone(1200)],
+      [_tone(20, amp: 0.09)],
+      [_tone(1200)],
+      [_tone(800, tone: false)],
+    ]);
+    expect(segs.length, 2);
+    // 第二段开头必须带上一段的尾巴（200ms），否则切点上的字两边都缺
+    expect(segs[1].length / _sr, greaterThan(1.35));
+  });
+
+  test('切开的段内容不丢：总时长不短于原始语音', () {
+    final v = VadSegmenter(softCutMs: 1000, maxSegmentMs: 2000, overlapMs: 0);
+    final segs = _feed(v, [
+      [_tone(5000)],
+      [_tone(800, tone: false)],
+    ]);
+    expect(segs.length, greaterThanOrEqualTo(3));
+    final total = segs.fold<int>(0, (a, s) => a + s.length) / _sr;
+    expect(total, greaterThanOrEqualTo(4.9), reason: '切开不能丢内容');
+  });
+
   test('稳态噪声会被自适应阈值压住，不会一直出句', () {
     final v = VadSegmenter();
     // 0.05 幅度的稳态底噪（比 thresholdFloor 0.008 大得多）

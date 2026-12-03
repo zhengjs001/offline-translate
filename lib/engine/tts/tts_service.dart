@@ -83,9 +83,18 @@ class TtsService {
   bool get isBusy => _engine.isBusy;
   Object? get lastError => _lastError;
 
-  /// 会话配置只做一次；重复 setAudioContext 会打断正在播的音频。
-  Future<void> _applyAudioContext() async {
-    if (_ctxApplied) return;
+  /// 会话配置：把播放通道拉回「媒体 + 系统路由」。
+  ///
+  /// [force] 为 true 时无条件重设。这个必须有：`audioMode` 是**全局**的
+  /// `AudioManager.mode`，录音链路（`record`）或别的 App 都可能把它改成
+  /// `MODE_IN_COMMUNICATION`，媒体流一旦被当成通话音频，路由就跑到听筒 /
+  /// SCO 上去 —— 用户戴着耳机却听不到播报。只配一次的话，配完之后再被改掉
+  /// 就再也拉不回来了。
+  ///
+  /// 代价是 `setAudioContext` 会打断当前正在播的音频，所以只在**已经 stop
+  /// 之后、play 之前**调用。
+  Future<void> _applyAudioContext({bool force = false}) async {
+    if (_ctxApplied && !force) return;
     _ctxApplied = true;
     try {
       await _player.setAudioContext(
@@ -196,6 +205,9 @@ class TtsService {
       final wav = KokoroTtsEngine.toWav(pcm);
       await _player.stop();
       _markSilent();
+      // 必须在每次播放前重设：录音 / 通话 / 别的 App 都改过全局音频模式，
+      // 只在第一次配的话，配完之后被改掉就再也拉不回来（见 [_applyAudioContext]）。
+      await _applyAudioContext(force: true);
       await _play(wav);
       // 播报中：UI 把这条气泡的喇叭换成波形并禁掉点击。
       speaking.value = content;

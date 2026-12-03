@@ -17,9 +17,20 @@ import '../shared/proto_scaffold.dart';
 ///
 /// 现在用内嵌 WebView 打开**同一个公网地址**：
 /// - 商店提审填的 URL 仍是 [AppLinks] 里那个公网页面，内容随官网更新，不用发版；
-/// - 只放行初始域名，页内点到别的站会转交系统浏览器，避免把第三方页面困在 App 里；
 /// - **关闭 JavaScript**：协议页是静态 HTML，不需要脚本。少开一个执行环境，
 ///   既省事也避免第三方脚本影响 App 稳定性。
+///
+/// **导航策略：http/https 一律留在 App 内，只有非 http(s) 交给系统。**
+///
+/// 一开始写的是「host 与初始地址相同才放行，否则甩给浏览器」。线上立刻炸了：
+/// `AppLinks` 指向的 `cdn2.dhefeng.com` 会 **301** 到主域 `dhefeng.com`，
+/// 而 Android 的 `shouldOverrideUrlLoading` 对服务器 3xx 重定向同样会回调
+/// （`isRedirect = true`），于是「点用户协议 → 浏览器弹出来」。
+/// 比较 host 这条规则本质上是在赌「站点不会做跳转」，赌不起。
+///
+/// 现在只按 scheme 分流：`tel:` / `mailto:` / `weixin:` 这类 WebView 自己打不开的
+/// 交给系统，其余全部 `navigate`。协议页是自家静态文档，不该有被困住的第三方页面；
+/// 真出现站外链接，留在 App 内也比把用户踢出 App 强。
 ///
 /// 非 Android/iOS（桌面、单测、golden）没有 WebView 实现，直接给降级提示 +
 /// 「用浏览器打开」，不实例化任何平台视图。
@@ -82,12 +93,14 @@ class _LegalPageState extends State<LegalPage> {
           },
           onNavigationRequest: (req) {
             final target = Uri.tryParse(req.url);
-            final home = Uri.tryParse(widget.url);
             if (target == null) return NavigationDecision.prevent;
-            if (target.host == home?.host) return NavigationDecision.navigate;
-            // 页内点到外链：交给系统浏览器，别把第三方站困在我们自己的壳里。
-            unawaited(launchUrl(target, mode: LaunchMode.externalApplication));
-            return NavigationDecision.prevent;
+            // WebView 打不开的 scheme（tel: / mailto: / intent: / weixin: …）
+            // 才交给系统；http(s) 全部在 App 内继续导航。
+            if (!isWebNavigationScheme(target)) {
+              unawaited(_launchExternal(target));
+              return NavigationDecision.prevent;
+            }
+            return NavigationDecision.navigate;
           },
         ),
       )
@@ -104,14 +117,20 @@ class _LegalPageState extends State<LegalPage> {
     _controller?.loadRequest(Uri.parse(widget.url));
   }
 
-  Future<void> _openExternal() async {
+  Future<void> _openExternal() => _launchExternal(Uri.parse(widget.url));
+
+  /// 交给系统处理（浏览器 / 拨号 / 邮件）。
+  ///
+  /// 先取 messenger 再 await：await 之后 State 可能已经 dispose，拿不到 context。
+  Future<void> _launchExternal(Uri uri) async {
     final messenger = ScaffoldMessenger.of(context);
+    final failed = context.t('about.linkFailed');
     try {
-      final ok = await launchUrl(Uri.parse(widget.url), mode: LaunchMode.externalApplication);
-      if (!ok) throw Exception('launchUrl returned false');
+      final ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (!ok) throw StateError('launchUrl returned false');
     } catch (_) {
       if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text(context.t('about.linkFailed'))));
+      messenger.showSnackBar(SnackBar(content: Text(failed)));
     }
   }
 
@@ -202,4 +221,17 @@ class _LegalPageState extends State<LegalPage> {
       ),
     );
   }
+}
+
+/// WebView 自己能处理的 scheme（http / https）。
+///
+/// 这是「点协议会不会跳到浏览器」的唯一判据：只有返回 false 的地址才交给系统。
+///
+/// 抽成顶层函数是为了能单测 —— 上一版这里判断的是 host 是否与初始地址一致，
+/// 被 `cdn2.dhefeng.com → dhefeng.com` 的 301 打穿，而那部分逻辑没法在
+/// widget 测试里跑到（测试环境没有 WebView 实现）。
+@visibleForTesting
+bool isWebNavigationScheme(Uri uri) {
+  final s = uri.scheme.toLowerCase();
+  return s == 'http' || s == 'https';
 }

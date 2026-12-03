@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
@@ -22,7 +24,8 @@ class OfflineTranslateApp extends StatefulWidget {
   State<OfflineTranslateApp> createState() => _OfflineTranslateAppState();
 }
 
-class _OfflineTranslateAppState extends State<OfflineTranslateApp> {
+class _OfflineTranslateAppState extends State<OfflineTranslateApp>
+    with WidgetsBindingObserver {
   late final AppState _appState = widget.state ?? AppState();
 
   /// 原生侧（点通知「已下载完成」）跳转用。
@@ -31,9 +34,14 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp> {
   /// App，共享一个 GlobalKey 会撞上 duplicate key 断言。
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
 
+  /// 回前台查蓝牙的节流时间戳。权限框 / 通知栏会连着触发 resumed，
+  /// 不节流就是连着发一串平台调用，每次都起两个 profile 代理。
+  DateTime? _lastBtRefresh;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // 点通知「已下载完成」→ 回资源页。
     //
     // 通知是原生侧发起的入口，没有 BuildContext 可用，所以走一条全局回调 +
@@ -42,12 +50,34 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp> {
     DownloadForeground.installRouteChannel();
   }
 
+  /// 回到前台就补一次真实蓝牙状态。
+  ///
+  /// 原来是「冷启动查一次 + 靠 ACL_CONNECTED / ACL_DISCONNECTED 广播增量更新」，
+  /// 实测有两个洞：① 用户跳系统设置连耳机，广播没把状态带回来，首页停在
+  /// 「添加设备」；② 耳机断开后广播丢了，卡片一直显示已连接。广播在后台被 ROM
+  /// 掐掉是常态，所以改成**前台每次主动核对**，广播只当加速通道。
+  ///
+  /// 只在 resumed 做：paused / inactive 时查到的状态没有意义，还会多占一次
+  /// binder 往返。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    final now = DateTime.now();
+    final last = _lastBtRefresh;
+    if (last != null && now.difference(last) < const Duration(milliseconds: 800)) {
+      return;
+    }
+    _lastBtRefresh = now;
+    unawaited(_appState.bt.refresh());
+  }
+
   void _openRouteFromNotice(String route) {
     _navigatorKey.currentState?.pushNamed(route);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     DownloadForeground.onOpenRoute = null;
     _appState.dispose();
     super.dispose();

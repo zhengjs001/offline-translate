@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
 import 'package:offline_translate/core/app_state.dart';
+import 'package:offline_translate/features/history/history_detail_page.dart';
 import 'package:offline_translate/features/history/history_page.dart';
 
 /// 历史列表整行可点（TC-HI-05）。
@@ -99,5 +100,81 @@ void main() {
 
     expect(find.byType(HistoryPage), findsOneWidget);
     expect(find.text('暂无翻译记录，完成翻译后会保存在这里'), findsOneWidget);
+  });
+
+  /// 详情页语言胶囊的方向：源语在左、目标语在右。
+  ///
+  /// 真实故障：4027 及更早的拍照/文字记录保存时**没写** `srcLang/tgtLang`，
+  /// 落到 `HistoryEntry` 的默认 zh→en。用户拍的是 English→中文，列表读 summary
+  /// 显示正确，点进详情却变成「中文→English」。修了两处：写入侧补字段（新记录），
+  /// 展示侧从 summary 反解兜底（旧记录）。
+  group('详情页语言对方向', () {
+    Future<void> openDetail(WidgetTester tester, HistoryEntry e) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      final state = AppState()..prepareReady();
+      state.addHistory(e);
+      await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
+      await tester.pump();
+      await tester.tap(find.text('历史记录').first);
+      await tester.pumpAndSettle();
+      // 点第一行（整行可点，点标题即可）
+      await tester.tap(find.text(e.summary).first);
+      await tester.pumpAndSettle();
+      expect(find.byType(HistoryDetailPage), findsOneWidget);
+    }
+
+    testWidgets('English→中文 的记录，详情不能显示成 中文→English', (tester) async {
+      await openDetail(
+        tester,
+        HistoryEntry(
+          type: '拍照翻译',
+          summary: '拍照翻译 · English→中文',
+          meta: '0 句 · 18:31',
+          src: 'For Rent',
+          mt: '出租',
+          key: 'legacy-camera',
+          // 故意不传 srcLang/tgtLang：模拟旧存档落到默认 zh→en 的状态
+        ),
+      );
+
+      final en = tester.getTopLeft(find.descendant(
+        of: find.byType(HistoryDetailPage),
+        matching: find.text('English'),
+      ));
+      final zh = tester.getTopLeft(find.descendant(
+        of: find.byType(HistoryDetailPage),
+        matching: find.text('中文'),
+      ));
+      expect(en.dx, lessThan(zh.dx), reason: 'English 是源语，必须在左边');
+    });
+
+    testWidgets('新记录按存下来的字段显示（中→英）', (tester) async {
+      await openDetail(
+        tester,
+        HistoryEntry(
+          type: '文字翻译',
+          summary: '文字翻译 · 中文→English',
+          meta: '1 句 · 18:32',
+          src: '你好',
+          mt: 'Hello',
+          key: 'new-text',
+          srcLang: 'zh',
+          tgtLang: 'en',
+        ),
+      );
+
+      final zh = tester.getTopLeft(find.descendant(
+        of: find.byType(HistoryDetailPage),
+        matching: find.text('中文'),
+      ));
+      final en = tester.getTopLeft(find.descendant(
+        of: find.byType(HistoryDetailPage),
+        matching: find.text('English'),
+      ));
+      expect(zh.dx, lessThan(en.dx), reason: '中文是源语，必须在左边');
+    });
   });
 }

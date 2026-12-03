@@ -45,8 +45,10 @@ class HistoryDetailPage extends StatelessWidget {
     final isFace = entry?.type == '面对面';
     final hasShot = entry != null && (_shotFile(entry) != null || _renderedFile(entry) != null);
     final lines = entry?.effectiveLines ?? const <HistoryLine>[];
-    final tgtLang = entry?.tgtLang ?? 'en';
-    final srcLang = entry?.srcLang ?? 'zh';
+    // 语言对以记录为准；旧记录没存（等于默认 zh→en）就从 summary 反解一次。
+    final pair = _pairOfEntry(entry);
+    final tgtLang = pair.$2;
+    final srcLang = pair.$1;
 
     final e = entry;
     final Widget body;
@@ -87,7 +89,7 @@ class HistoryDetailPage extends StatelessWidget {
                           // 语种栏按**记录自身**的语言对展示（原型 it.pair），
                           // 不能读当前页面的选择：用户可能早就换成别的语种了。
                           _Pill(
-                            text: Languages.label(entry?.srcLang ?? 'zh',
+                            text: Languages.label(srcLang,
                                 isEn: AppStrings.of(context).isEn),
                             p: p,
                           ),
@@ -98,7 +100,7 @@ class HistoryDetailPage extends StatelessWidget {
                           ProtoIconWidget(isFace ? 'swap' : 'arrowR', size: 20, color: p.t2),
                           const SizedBox(width: 16),
                           _Pill(
-                            text: Languages.label(entry?.tgtLang ?? 'en',
+                            text: Languages.label(tgtLang,
                                 isEn: AppStrings.of(context).isEn),
                             p: p,
                           ),
@@ -140,6 +142,37 @@ class HistoryDetailPage extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 记录自己的语言对。
+///
+/// 4027 及更早的拍照/文字记录在保存时**没写** `srcLang/tgtLang`，于是落到
+/// `HistoryEntry` 的默认值 zh→en。用户把 English 翻成中文，列表读 summary
+/// 显示「English→中文」（对），详情读这两个字段显示「中文→English」（错）。
+/// 新记录已修好写入侧；这里对旧记录从 summary 的「A→B」反解一次兜底。
+(String, String) _pairOfEntry(HistoryEntry? e) {
+  if (e == null) return ('zh', 'en');
+  final stored = (e.srcLang, e.tgtLang);
+  // 存过非默认值就是新记录，字段可信。
+  if (stored != ('zh', 'en')) return stored;
+  final parsed = _pairFromSummary(e.summary);
+  return parsed ?? stored;
+}
+
+/// 从「拍照翻译 · English→中文」这类 summary 里读回语言对，读不出返回 null。
+(String, String)? _pairFromSummary(String summary) {
+  final sep = summary.contains('→')
+      ? '→'
+      : (summary.contains('⇄') ? '⇄' : null);
+  if (sep == null) return null;
+  final parts = summary.split(sep);
+  if (parts.length != 2) return null;
+  // 左边带「类型 · 」前缀，只取语言名。
+  final left = parts[0].contains(' · ') ? parts[0].split(' · ').last : parts[0];
+  final a = Languages.codeOfLabel(left);
+  final b = Languages.codeOfLabel(parts[1]);
+  if (a == null || b == null || a == b) return null;
+  return (a, b);
 }
 
 class _Pill extends StatelessWidget {
@@ -433,11 +466,16 @@ File? _renderedFile(HistoryEntry e) {
 /// 之前做成左右各占一半，每张图只剩约 150dp 宽，图里的小字完全看不清 ——
 /// 这就是「和原型相差太大」最直观的地方。
 ///
-/// 图框按原型 `.cam-cmp-photo`：`aspect-ratio:4/3` + `object-fit:cover`、
-/// 圆角 18、1px 描边、深底 `#171512`；标签 `.cam-cmp-label` 13px / t3 / 下边距 6。
+/// 图框按原型 `.cam-cmp-photo`：圆角 18、1px 描边、深底 `#171512`；
+/// 标签 `.cam-cmp-label` 13px / t3 / 下边距 6。
+///
+/// **比例取图片自身的真实宽高比**，不再写死 `4/3` + `cover`。写死那版在
+/// 相机出图不是精确 4:3（实测约 4:3.2）时，`cover` 会把上下各裁掉一条，
+/// 画面最上面那行字首当其冲 —— 原图和译图顶部都会被切掉半行。详情页是
+/// 回看场景，宁可整图高一点、也不能把内容裁掉。
 ///
 /// 胶囊用原型的**固定相对位置**（原文 `top:24%` 居中、译文 `bottom:20%; right:12%`）：
-/// 固定 4:3 再叠 `cover` 会裁掉画面，OCR 的归一化包围盒已无法直接映射；
+/// 没有译文图时只有原图可依，OCR 的归一化包围盒已无法直接映射；
 /// 详情页是回顾场景，两处固定位足以表达「这里被翻译过」。
 class _ShotCompare extends StatelessWidget {
   final HistoryEntry entry;
@@ -451,6 +489,8 @@ class _ShotCompare extends StatelessWidget {
     final after = _renderedFile(entry);
     final src = entry.src;
     final mt = entry.mt;
+    // 两张图同源，比例一致；原图缺失时退回译图，都没有就按 4:3 占位。
+    final ratioFile = before ?? after;
 
     return Padding(
       // 原型 .cam-cmp{margin-top:4px}
@@ -460,51 +500,54 @@ class _ShotCompare extends StatelessWidget {
         children: [
           _item(
             label: context.t('camera.before'),
-            child: before != null
-                ? SizedBox.expand(child: Image.file(before, fit: BoxFit.cover))
-                : const SizedBox.expand(),
+            ratioFile: ratioFile,
+            child: before == null
+                ? const SizedBox.expand()
+                : Image.file(before, fit: BoxFit.cover),
           ),
           // 原型 .cam-cmp{gap:16px}
           const SizedBox(height: 16),
           _item(
             label: context.t('camera.after'),
+            ratioFile: after ?? ratioFile,
             child: after != null
                 // 原地替换已经把译文烧进图片：直接展示，不再叠胶囊。
-                ? SizedBox.expand(child: Image.file(after, fit: BoxFit.cover))
-                : LayoutBuilder(
-                    builder: (context, c) {
-                      final w = c.maxWidth, h = c.maxHeight;
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          if (before != null) Image.file(before, fit: BoxFit.cover),
-                          if (src.isNotEmpty)
-                            Positioned(
-                              top: h * 0.24,
-                              left: 0,
-                              right: 0,
-                              child: Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [ShotPill(text: src)],
-                              ),
-                            ),
-                          if (mt.isNotEmpty)
-                            Positioned(
-                              bottom: h * 0.20,
-                              right: w * 0.12,
-                              child: ShotPill(text: mt),
-                            ),
-                        ],
-                      );
-                    },
-                  ),
+                ? Image.file(after, fit: BoxFit.cover)
+                : (before != null
+                    ? Image.file(before, fit: BoxFit.cover)
+                    : const SizedBox.expand()),
+            overlay: after != null || before == null
+                ? null
+                : (w, h) => [
+                      if (src.isNotEmpty)
+                        Positioned(
+                          top: h * 0.24,
+                          left: 0,
+                          right: 0,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [ShotPill(text: src)],
+                          ),
+                        ),
+                      if (mt.isNotEmpty)
+                        Positioned(
+                          bottom: h * 0.20,
+                          right: w * 0.12,
+                          child: ShotPill(text: mt),
+                        ),
+                    ],
           ),
         ],
       ),
     );
   }
 
-  Widget _item({required String label, required Widget child}) {
+  Widget _item({
+    required String label,
+    required Widget child,
+    File? ratioFile,
+    List<Widget> Function(double w, double h)? overlay,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -513,17 +556,136 @@ class _ShotCompare extends StatelessWidget {
           padding: const EdgeInsets.only(left: 2, right: 2, bottom: 6),
           child: Text(label, style: TextStyle(fontSize: 13, color: p.t3)),
         ),
-        Container(
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: const Color(0xFF171512), // .cam-cmp-photo background
-            border: Border.all(color: p.line),
-            borderRadius: BorderRadius.circular(18),
-          ),
-          clipBehavior: Clip.antiAlias,
-          child: AspectRatio(aspectRatio: 4 / 3, child: child),
+        _PhotoFrame(
+          file: ratioFile,
+          p: p,
+          knownW: entry.imageW,
+          knownH: entry.imageH,
+          overlay: overlay,
+          child: child,
         ),
       ],
+    );
+  }
+}
+
+/// 按图片真实宽高比撑开的图框。
+///
+/// 比例优先取存档里记下的 `imageW/imageH`（同步、无需解码，打开即正确）；
+/// 老存档没有这两个字段时才去 `ImageStream` 取实际尺寸（走 `ImageCache`，
+/// 不会二次解码）。两者都拿不到之前用 4:3 占位。
+class _PhotoFrame extends StatefulWidget {
+  final File? file;
+  final Palette p;
+  final Widget child;
+  final int knownW, knownH;
+  final List<Widget> Function(double w, double h)? overlay;
+
+  const _PhotoFrame({
+    required this.file,
+    required this.p,
+    required this.child,
+    this.knownW = 0,
+    this.knownH = 0,
+    this.overlay,
+  });
+
+  @override
+  State<_PhotoFrame> createState() => _PhotoFrameState();
+}
+
+class _PhotoFrameState extends State<_PhotoFrame> {
+  static const double _fallbackRatio = 4 / 3;
+
+  double _ratio = _fallbackRatio;
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+
+  /// 存档里记下的尺寸优先，且可信（与显示走同一条解码路径，含 EXIF 方向）。
+  double? get _knownRatio =>
+      (widget.knownW > 0 && widget.knownH > 0) ? widget.knownW / widget.knownH : null;
+
+  @override
+  void initState() {
+    super.initState();
+    _ratio = _knownRatio ?? _fallbackRatio;
+    _resolve();
+  }
+
+  @override
+  void didUpdateWidget(covariant _PhotoFrame old) {
+    super.didUpdateWidget(old);
+    if (old.file?.path != widget.file?.path ||
+        old.knownW != widget.knownW ||
+        old.knownH != widget.knownH) {
+      _detach();
+      _ratio = _knownRatio ?? _fallbackRatio;
+      _resolve();
+    }
+  }
+
+  @override
+  void dispose() {
+    _detach();
+    super.dispose();
+  }
+
+  void _detach() {
+    final s = _stream, l = _listener;
+    if (s != null && l != null) s.removeListener(l);
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolve() {
+    // 存档已有尺寸就不必再解码一遍。
+    if (_knownRatio != null) return;
+    final file = widget.file;
+    if (file == null) return;
+    final listener = ImageStreamListener(
+      (info, _) {
+        final img = info.image;
+        final w = img.width, h = img.height;
+        if (!mounted || w <= 0 || h <= 0) return;
+        final r = w / h;
+        // 同一张图会推多次（缓存命中 / 解码完成），比例没变就别重建。
+        if ((r - _ratio).abs() < 0.001) return;
+        setState(() => _ratio = r);
+      },
+      // 文件被删 / 解码失败：保持 4:3 占位，图片区域显示深底，不崩。
+      onError: (_, _) {},
+    );
+    final stream = FileImage(file).resolve(ImageConfiguration.empty);
+    stream.addListener(listener);
+    _stream = stream;
+    _listener = listener;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final overlay = widget.overlay;
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: const Color(0xFF171512), // .cam-cmp-photo background
+        border: Border.all(color: widget.p.line),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: AspectRatio(
+        aspectRatio: _ratio,
+        child: overlay == null
+            ? widget.child
+            : LayoutBuilder(
+                builder: (context, c) => Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    widget.child,
+                    ...overlay(c.maxWidth, c.maxHeight),
+                  ],
+                ),
+              ),
+      ),
     );
   }
 }

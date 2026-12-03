@@ -59,4 +59,65 @@ class TextUtils {
 
   static bool _isBoundary(String ch) =>
       ch == '。' || ch == '！' || ch == '？' || ch == '.' || ch == '!' || ch == '?';
+
+  /// 裁掉 [next] 开头与 [prev] 结尾重复的部分。
+  ///
+  /// 用在哪：VAD 把一个长句切开时，两段之间留了 [overlapMs] 的重叠音频，切点上
+  /// 那个字会被识别两遍 —— 上一句的结尾和下一句的开头各出现一次，界面就成了
+  /// 「我们明天明天上午开会」。这里按「上一句的后缀 == 本句的前缀」把重复的一半
+  /// 去掉。
+  ///
+  /// 只在 2~[maxLen] 个字符之间找，且必须整段相等：宁可留一处重复，也不能把
+  /// 正常的「谢谢谢谢」这种口语裁坏。
+  static String stripRepeatedPrefix(String prev, String next, {int maxLen = 8}) {
+    if (prev.isEmpty || next.isEmpty) return next;
+    final a = _normalizeForOverlap(prev);
+    final b = _normalizeForOverlap(next);
+    if (a.isEmpty || b.isEmpty) return next;
+
+    var best = 0;
+    for (var n = maxLen; n >= 2; n--) {
+      if (a.length < n || b.length < n) continue;
+      if (a.substring(a.length - n) == b.substring(0, n)) {
+        best = n;
+        break;
+      }
+    }
+    if (best == 0) return next;
+
+    // 归一化后的字符数 ≠ 原串字符数（标点/空格被跳过），所以按原串重新数一遍。
+    var count = 0;
+    for (var i = 0; i < next.length; i++) {
+      if (!_isOverlapSpace(next[i])) count++;
+      if (count == best) {
+        // 切点后面常跟着一个逗号（「开会，记得带电脑」→「，记得带电脑」），
+        // 一起吃掉，否则上屏会以标点开头。
+        var j = i + 1;
+        while (j < next.length &&
+            (_isOverlapSpace(next[j]) || _isPunct(next[j]))) {
+          j++;
+        }
+        return next.substring(j);
+      }
+    }
+    return next;
+  }
+
+  /// 比对用的归一化：去掉空白、标点、大小写差异，只留字。
+  static String _normalizeForOverlap(String s) {
+    final buf = StringBuffer();
+    for (final ch in s.toLowerCase().split('')) {
+      if (_isOverlapSpace(ch) || _isPunct(ch)) continue;
+      buf.write(ch);
+    }
+    return buf.toString();
+  }
+
+  static bool _isOverlapSpace(String ch) =>
+      ch == ' ' || ch == '\n' || ch == '\t' || ch == '\u3000';
+
+  static bool _isPunct(String ch) {
+    const punct = '，。！？、；：,.!?;:""\'\'（）()《》<>—…·';
+    return punct.contains(ch);
+  }
 }

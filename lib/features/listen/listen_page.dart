@@ -13,7 +13,9 @@ import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/mic_foreground.dart';
+import '../../core/rec_config.dart';
 import '../../core/promo_shots.dart';
+import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
 import '../../engine/asr/asr_service.dart';
 import '../../engine/asr/onnx_asr_engine.dart';
@@ -22,6 +24,7 @@ import '../../engine/asr/wav.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
+import 'listen_queue.dart';
 import 'listen_record_bar.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_scaffold.dart';
@@ -63,7 +66,18 @@ class _ListenPageState extends State<ListenPage> {
   /// 之前是「录完整个文件再识别」，用户必须点「结束」才看到第一个字。现在录音
   /// 不停，VAD 一判定句尾（停顿 600ms）就把这句丢进队列，识别完直接上屏，
   /// 用户接着说下一句即可。
-  final VadSegmenter _vad = VadSegmenter();
+  ///
+  /// 参数为什么这么定（W9「不跟手」的修法）：
+  /// - `softCutMs: 4500` 说到 4.5s 后，遇到句中能量低谷（换气 / 词间停顿）就先切；
+  /// - `maxSegmentMs: 6000` 一直没有低谷（比如一口气念稿）就 6s 硬切，兜住上限；
+  /// - `overlapMs: 200` 切点上留 200ms 重叠，避免半个字两边都听不全，重复的
+  ///   文本由 [TextUtils.stripRepeatedPrefix] 在识别后裁掉。
+  /// 原来只有 12s 硬切：长句要等到第 12 秒才见到第一个字，再等 5~8s 识别完。
+  final VadSegmenter _vad = VadSegmenter(
+    softCutMs: 4500,
+    maxSegmentMs: 6000,
+    overlapMs: 200,
+  );
 
   /// 实时 PCM 流；为 null 表示当前走的是「录音到文件」的回退路径。
   StreamSubscription<Uint8List>? _pcmSub;
@@ -73,6 +87,16 @@ class _ListenPageState extends State<ListenPage> {
   final List<Float32List> _segments = [];
   Future<void>? _worker;
   int _queued = 0;
+
+  /// 背压阈值：最多排 2 句、或排队音频累计 8 秒，再多就丢最旧的。
+  ///
+  /// 为什么必须有：识别是 0.29s/token 的串行队列，说话却可以一直说。不设上限时
+  /// 队列只进不出，延迟一路滚雪球 —— 用户看到的「实时翻译」其实是几十秒前的
+  /// 自己，而且永远追不上。宁可跳段，也不让延迟发散。
+  static const ListenQueue _queue = ListenQueue();
+
+  /// 「已跳过一段」的提示只弹一次，否则连续说话会一直弹。
+  bool _skipToastShown = false;
 
   // 录音器延迟创建：进页面就 new 会在没有插件的环境（桌面/测试）抛 MissingPluginException，
   // 而且用户可能只是来看看，没必要提前占麦克风通道。
@@ -116,6 +140,11 @@ class _ListenPageState extends State<ListenPage> {
     }
     // 播报用的 TTS 是另一个 325MB 的会话，和 ASR 并行预热，别等点喇叭才建。
     TtsService.instance.warmUp();
+    // 翻译器也提前建好（见 [_warmUpTranslate]）。放到首帧之后：它要读 AppScope，
+    // 而 initState 阶段还拿不到 InheritedWidget。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_warmUpTranslate());
+    });
     // 共享的 ASR 实例可能在别的页面被预热/加载失败，状态变了这里要重绘
     // （底部提示行、按钮可用性都依赖它）。
     AsrService.instance.addListener(_onAsrChanged);
@@ -233,6 +262,22 @@ class _ListenPageState extends State<ListenPage> {
     setState(() {});
   }
 
+  /// 翻译器同样是「首次调用才创建」：MLKit 的 `OnDeviceTranslator` 构造 + 模型
+  /// 加载要 1~3 秒，这段全压在第一句的译文上，会把「首句慢」叠得更明显。
+  ///
+  /// **只在语言包已下载时预热**：否则等于替用户偷偷触发 30MB 下载，还可能撞上
+  /// 资源页自己的下载流程。
+  Future<void> _warmUpTranslate() async {
+    final pair = AppScope.of(context).langPair(AppRoutes.listen);
+    try {
+      if (!await _mt.isModelDownloaded(pair.$2)) return;
+      // 内容无所谓，目的是让引擎把 translator 建起来；结果直接丢弃。
+      await _pipeline.translateText('你好', sourceLang: pair.$1, targetLang: pair.$2);
+    } catch (_) {
+      // 预热失败不影响功能：真到翻译时还会再试一次。
+    }
+  }
+
   /// 模型目录 / 完整度判断已挪进 [AsrService]（面对面页共用同一份会话）。
   Future<void> _pickLang(bool isSrc) async {
     final state = AppScope.of(context);
@@ -299,11 +344,7 @@ class _ListenPageState extends State<ListenPage> {
 
       // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
       try {
-        final stream = await _rec.startStream(const RecordConfig(
-          encoder: AudioEncoder.pcm16bits,
-          sampleRate: 16000,
-          numChannels: 1,
-        ));
+        final stream = await _rec.startStream(kSpeechRecordConfig);
         _pcmSub = stream.listen(
           (bytes) => _vad.add(pcm16ToFloat32(bytes)),
           // 单块解码失败不该终止整场录音，VAD 会自然地把这段当静音。
@@ -319,11 +360,7 @@ class _ListenPageState extends State<ListenPage> {
         final tmp = await getTemporaryDirectory();
         final path = '${tmp.path}/listen_${DateTime.now().millisecondsSinceEpoch}.wav';
         await _rec.start(
-          const RecordConfig(
-            encoder: AudioEncoder.wav,
-            sampleRate: 16000,
-            numChannels: 1,
-          ),
+          kSpeechFileRecordConfig,
           path: path,
         );
         _recPath = path;
@@ -346,9 +383,24 @@ class _ListenPageState extends State<ListenPage> {
   /// VAD 收出一句：入队，交给串行 worker 识别。
   void _enqueueSegment(Float32List seg) {
     _segments.add(seg);
+    _dropBacklog();
     _queued = _segments.length;
     if (mounted) setState(() {});
     _pump();
+  }
+
+  /// 队列过多就丢最旧的未识别段（只保留最新的一两句）。
+  ///
+  /// 丢的是「还没开始识别」的，正在识别的那一句不受影响 —— 打断它等于白烧一遍
+  /// CPU，结果还会丢。
+  void _dropBacklog() {
+    final drop = _queue.dropCount([for (final s in _segments) s.length]);
+    if (drop == 0) return;
+    _segments.removeRange(0, drop);
+    if (!_skipToastShown && mounted) {
+      _skipToastShown = true;
+      showProtoToast(context, context.t('listen.skipped'));
+    }
   }
 
   /// 串行消费队列。Dart 单线程，`_worker` 的赋值/清空之间没有 await，
@@ -384,10 +436,14 @@ class _ListenPageState extends State<ListenPage> {
 
   /// 识别一句 → 翻译 → 上屏。任何一步失败都只影响这一句，不打断后面的队列。
   Future<void> _recognizeOne(Float32List pcm) async {
+    // 源语必须在识别**之前**拿到：它要传给 ASR 强制出字（说了泰语也按英语解），
+    // 翻译那一层同样用它，两处用同一份 pair，避免中途改语言时两边不一致。
+    final pair = AppScope.of(context).langPair(AppRoutes.listen);
     String src;
     try {
       final r = await _asr.transcribe(
         pcm,
+        srcLang: pair.$1,
         onPartial: (text, _) {
           // 每 0.28s 一次，只改一行文本，重绘代价可忽略。
           if (!mounted) return;
@@ -401,9 +457,15 @@ class _ListenPageState extends State<ListenPage> {
       return;
     }
     if (!mounted || src.isEmpty) return;
+    // 软切/硬切点上有 200ms 重叠音频，切点那个字会被识别两遍（上一句结尾 +
+    // 本句开头）。按「上一句后缀 == 本句前缀」裁掉重复的那一半；
+    // 整句都是重复的（切点恰好落在同一处）就丢掉，别再上屏一条同样的。
+    final prev = _bubbles.isEmpty ? '' : _bubbles.last.src;
+    final trimmed = TextUtils.stripRepeatedPrefix(prev, src);
+    if (trimmed.isEmpty) return;
+    src = trimmed;
     var mt = '';
     try {
-      final pair = AppScope.of(context).langPair(AppRoutes.listen);
       final t = await _pipeline.translateText(
         src,
         sourceLang: pair.$1,
@@ -500,11 +562,7 @@ class _ListenPageState extends State<ListenPage> {
       _pcmSub = null;
     }
     try {
-      final stream = await _rec.startStream(const RecordConfig(
-        encoder: AudioEncoder.pcm16bits,
-        sampleRate: 16000,
-        numChannels: 1,
-      ));
+      final stream = await _rec.startStream(kSpeechRecordConfig);
       _pcmSub = stream.listen(
         (bytes) => _vad.add(pcm16ToFloat32(bytes)),
         onError: (_) {},
@@ -537,11 +595,13 @@ class _ListenPageState extends State<ListenPage> {
     if (!mounted) return;
     final p = path ?? _recPath;
     if (p == null) return;
+    final pair = AppScope.of(context).langPair(AppRoutes.listen);
     try {
       final wav = await WavData.readFile(p);
       if (wav.pcm.isEmpty) return;
       final r = await _asr.transcribe(
         wav.pcm,
+        srcLang: pair.$1,
         onPartial: (text, _) {
           if (!mounted) return;
           setState(() => _partial = text);
@@ -551,7 +611,6 @@ class _ListenPageState extends State<ListenPage> {
       if (!mounted || r.text.isEmpty) return;
       var mt = '';
       try {
-        final pair = AppScope.of(context).langPair(AppRoutes.listen);
         final t = await _pipeline.translateText(
           r.text,
           sourceLang: pair.$1,

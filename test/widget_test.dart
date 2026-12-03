@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
@@ -367,7 +368,7 @@ void main() {
     expect(find.text('译文将显示在这里'), findsOneWidget);
   });
 
-  testWidgets('W4 门控：未连接外设点同声听译弹拦截，去连接进蓝牙页', (tester) async {
+  testWidgets('W4 门控：未连接外设点同声听译弹拦截，去连接跳系统蓝牙设置', (tester) async {
     await pumpPhone(tester);
 
     await tester.tap(find.text('同声听译').first);
@@ -375,9 +376,34 @@ void main() {
     expect(find.text('设备未连接'), findsOneWidget);
     expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsOneWidget);
 
+    // W10：App 内那份「模拟系统蓝牙页」已删除，改为拉起真正的系统设置页。
+    // 宿主里没有原生实现，用桩通道确认它确实被调了一次。
+    const ch = MethodChannel('yileme/bt');
+    var opened = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(ch, (call) async {
+      if (call.method == 'openSettings') {
+        opened++;
+        return true;
+      }
+      if (call.method == 'status') {
+        return <String, Object?>{
+          'supported': true,
+          'enabled': false,
+          'permission': true,
+          'connected': false,
+        };
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+
     await tester.tap(find.text('去连接'));
     await tester.pumpAndSettle();
-    expect(find.text('蓝牙'), findsWidgets); // 进入模拟系统蓝牙页
+    expect(opened, 1, reason: '应拉起系统蓝牙设置');
+    expect(find.text('设备未连接'), findsNothing, reason: '弹窗已关闭');
+    expect(find.text('设备名称'), findsNothing, reason: '不再有 App 内的蓝牙页');
   });
 
   testWidgets('W8 门控：文字翻译按引擎自检放行，不再被「资源未下载」拦截', (tester) async {

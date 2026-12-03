@@ -17,14 +17,21 @@ class AsrService extends ChangeNotifier {
 
   static final AsrService instance = AsrService._();
 
-  /// 资源包必须齐这几个文件才算能跑。少了任何一个，`ensureLoaded` 都会抛，
-  /// 但抛出来的异常分不清「没下载」和「包坏了」—— 先自己查一遍。
+  /// 资源包必须齐这几个文件才算能跑。
+  ///
+  /// **encoder 是二选一**，不在这里列：新包只带动态长度版
+  /// `asr_encoder_dyn_int8.onnx`（184MB），老包只有 fixed 版（191MB）。
+  /// 早先把 fixed 写死成必需项，等于逼着新包也把 191MB 的 fixed 一起下下来，
+  /// 白占体积、还多一个下载失败点。判定见 [_hasEncoder]。
   static const List<String> requiredFiles = [
-    'asr_encoder_fixed_int8.onnx',
     'asr_decoder_int8.onnx',
     'token_embedding.bin',
     'vocab.json',
   ];
+
+  /// 两种 encoder 的文件名，`ensureLoaded` 内部也是按这个优先级挑的。
+  static const String dynEncoderFile = 'asr_encoder_dyn_int8.onnx';
+  static const String fixedEncoderFile = 'asr_encoder_fixed_int8.onnx';
 
   static const String modelId = 'asr.qwen3-asr-0.6b';
 
@@ -62,6 +69,20 @@ class AsrService extends ChangeNotifier {
       final dir = await resolveModelDir();
       if (dir == null) return; // 原因已写进 _issue
       await engine.ensureLoaded(dir.path);
+      // 建完会话再空跑一次：ORT 的首次 run 要额外付算子 kernel、内存池、
+      // 权重页、CPU 升频这几笔，不预热就全压在用户第一句话上。
+      //
+      // **必须在 `_ready = true` 之前完成**：预热期间引擎是 busy 的，用户此时
+      // 点开始说话，`transcribe` 会抛 `ASR engine busy`，而识别链路是 catch 后
+      // 静默返回 —— 那一句会凭空消失，用户完全无从察觉。
+      //
+      // 预热失败不否定「包可用」：加载本身已经成功，真实识别再去暴露问题，
+      // 总好过把 1.1GB 的包判成「损坏」逼用户重下。
+      try {
+        await engine.warmUpInference();
+      } catch (e) {
+        debugPrint('[ASR] 预热失败（不影响可用性）: $e');
+      }
       _ready = true;
       _issue = 'ok';
     } catch (_) {
@@ -89,8 +110,7 @@ class AsrService extends ChangeNotifier {
     Directory? partial;
     for (final d in candidates) {
       if (await _isComplete(d)) return d;
-      if (partial == null &&
-          await File('${d.path}/asr_encoder_fixed_int8.onnx').exists()) {
+      if (partial == null && await _hasEncoder(d)) {
         partial = d;
       }
     }
@@ -102,7 +122,13 @@ class AsrService extends ChangeNotifier {
     for (final name in requiredFiles) {
       if (!await File('${dir.path}/$name').exists()) return false;
     }
-    return true;
+    return _hasEncoder(dir);
+  }
+
+  /// 动态长度版优先，没有就认 fixed 版。
+  Future<bool> _hasEncoder(Directory dir) async {
+    if (await File('${dir.path}/$dynEncoderFile').exists()) return true;
+    return File('${dir.path}/$fixedEncoderFile').exists();
   }
 
   /// 宣传图模式（[kPromoShots]）/ 测试用：假装模型已就绪。

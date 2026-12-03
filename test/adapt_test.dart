@@ -28,7 +28,6 @@ void main() {
     'history_detail': AppRoutes.historyDetail,
     'about': AppRoutes.about,
     'contact': AppRoutes.contact,
-    'bt': AppRoutes.bt,
   };
 
   for (final vp in viewports.entries) {
