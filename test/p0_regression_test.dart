@@ -251,7 +251,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1700));
   });
 
-  testWidgets('TC-CM-06：点「拍摄」按钮本身也能出图（按钮行为要随文案切换）', (tester) async {
+  testWidgets('TC-CM-06：点「拍摄」按钮本身也能出图（文案固定，行为按状态分流）', (tester) async {
     final state = AppState()..prepareReady();
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.camera);
@@ -262,12 +262,15 @@ void main() {
     await tester.tap(find.text('拍摄'));
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsOneWidget, reason: '点「拍摄」按钮后应出图');
-    expect(find.text('重拍'), findsOneWidget, reason: '拍完按钮应变成「重拍」');
+    // 文案刻意固定：「拍完变成重拍」等于让按钮换了个身份，用户得重新找。
+    // 行为仍按状态分流，所以有图时点同一个按钮就是清空重拍。
+    expect(find.text('拍摄'), findsOneWidget, reason: '拍完后文案不得变成「重拍」');
+    expect(find.text('重拍'), findsNothing);
 
-    // 拍完之后再点是重拍：回到未拍摄态。
-    await tester.tap(find.text('重拍'));
+    // 有图时点「拍摄」= 清空重拍，回到未拍摄态。
+    await tester.tap(find.text('拍摄'));
     await tester.pumpAndSettle();
-    expect(find.text('拍摄'), findsOneWidget, reason: '重拍后应回到「拍摄」');
+    expect(find.byType(Image), findsNothing, reason: '重拍后应回到空取景框');
   });
 
   testWidgets('TC-CM-07：未拍摄时不得预置示例气泡，重拍后也要清干净', (tester) async {
@@ -293,7 +296,8 @@ void main() {
     expect(find.text('禁止吸烟'), findsNothing);
 
     // 重拍回到初始态：气泡必须一起清掉，不能残留在画面上。
-    await tester.tap(find.text('重拍'));
+    // 第一键文案固定为「拍摄」，有图时点它就是重拍。
+    await tester.tap(find.text('拍摄'));
     await tester.pumpAndSettle();
     expect(find.byType(ShotPill), findsNothing, reason: '重拍后不得残留上一轮气泡');
   });
@@ -521,11 +525,13 @@ void main() {
 
     /// 点预览区拍摄。首次以外的情况 _busy 可能还挂着（上一张还在识别），
     /// 守卫会吞掉这一击 —— 所以没进入已拍摄态就再点一次。
+    /// 判据用「场景里有没有 Image」：第一键文案现在恒为「拍摄」，
+    /// 不能再拿「重拍」当状态信号。
     Future<void> shoot() async {
       for (var i = 0; i < 40; i++) {
         await tester.tap(find.byKey(const Key('camera-preview')));
         await advanceReal(tester);
-        if (find.text('重拍').evaluate().isNotEmpty) return;
+        if (find.byType(Image).evaluate().isNotEmpty) return;
       }
     }
 
@@ -538,16 +544,16 @@ void main() {
 
     // 第一张：拍 → 保存。
     await shoot();
-    expect(find.text('重拍'), findsOneWidget, reason: '点预览区应进入已拍摄态');
+    expect(find.byType(Image), findsOneWidget, reason: '点预览区应进入已拍摄态');
     await save(until: 1);
     expect(saved, hasLength(1), reason: '第一张保存应插一条相册记录');
 
-    // 换第二张：点「重拍」回到未拍摄态，再拍一张。
-    await tester.tap(find.text('重拍'));
+    // 换第二张：点「拍摄」（有图时即重拍）回到未拍摄态，再拍一张。
+    await tester.tap(find.text('拍摄'));
     await tester.pumpAndSettle();
-    expect(find.text('拍摄'), findsOneWidget, reason: '重拍后按钮应回到「拍摄」');
+    expect(find.byType(Image), findsNothing, reason: '重拍后应回到空取景框');
     await shoot();
-    expect(find.text('重拍'), findsOneWidget, reason: '再拍一张后按钮应变成「重拍」');
+    expect(find.byType(Image), findsOneWidget, reason: '再拍一张后应重新出图');
 
     // 第二张保存：必须真的再插一条，不能被上一张的 _albumSaved 短路。
     await save(until: 2);

@@ -58,6 +58,13 @@ class _CameraPageState extends State<CameraPage> {
   /// 译文原地替换后的图片。非空时预览直接显示它，不再浮胶囊。
   Uint8List? _renderedBytes;
 
+  /// 是否正在看「原图」。
+  ///
+  /// 只影响显示，不影响任何落盘动作：保存图片和存历史永远用
+  /// [_renderedBytes]，否则用户在原文态点保存会拿到一张全英文的图，
+  /// 还以为翻译失败。
+  bool _showOrigin = false;
+
   /// 已落盘、待写入系统相册的那张图的本地路径。
   ///
   /// 只存路径不存字节：相册接口要的是文件，重复点「保存」时也不必再落一次盘。
@@ -182,10 +189,34 @@ class _CameraPageState extends State<CameraPage> {
     _shotBytes = bytes;
     _imgSize = null;
     _renderedBytes = null;
+    // 换一张图必须退回译文态：停在上一次的原图态，拍完新照片会看不到
+    // 译文，看起来像「这次没翻译成功」。
+    _showOrigin = false;
     _blocks = const [];
     _albumPath = null;
     _albumSaved = false;
     _albumTask = null;
+  }
+
+  /// 预览框宽高比：有实拍尺寸就跟着照片走，空态固定 3:4。
+  ///
+  /// 框高不能写死。屏宽从 360 到 430 差着 70，定值高会让照片在 `contain`
+  /// 下露出白边（360 屏上下各 24、平板左右各 200）。交给 [AspectRatio]
+  /// 由比例推高度，再让外层 [Flexible] 兜住可用高度：任何屏、任何照片
+  /// 比例都铺满，不变形也不裁字。
+  ///
+  /// [_imgSize] 为空（相册图还没解码完、解码失败）时按 3:4 兜底，
+  /// 不能返回 0 或 NaN —— AspectRatio 会直接抛断言。
+  double get _frameRatio {
+    final s = _imgSize;
+    if (s == null || s.height <= 0 || s.width <= 0) return 3 / 4;
+    return s.width / s.height;
+  }
+
+  /// 在原文态与译文态之间切换。没有译文就什么都不做（胶囊本身不渲染）。
+  void _toggleOrigin() {
+    if (_renderedBytes == null) return;
+    setState(() => _showOrigin = !_showOrigin);
   }
 
   /// 从系统相册选一张图走同一条识别链路（真机走查用：相机视野暗时可用相册图）。
@@ -606,13 +637,14 @@ class _CameraPageState extends State<CameraPage> {
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             _ActionBtn(
-                              label: context.t(_shot ? 'camera.reshoot' : 'camera.shoot'),
+                              // 文案恒为「拍摄」，不再在「拍摄 / 重拍」之间跳。
+                              // 用户拍完想再来一张时，图标、位置、文字全都没动过；
+                              // 之前变成「重拍」等于让按钮换了个身份，得重新找。
+                              // 行为仍按状态分流：没图就拍，有图就清空重拍。
+                              label: context.t('camera.shoot'),
                               icon: 'camera',
                               primary: false,
                               p: p,
-                              // 按钮文案会在「拍摄 / 重拍」之间切换，行为必须跟着切：
-                              // 未拍摄时是拍摄入口，拍过之后才是重拍。绑死一个会在
-                              // 首次拍摄时变成「点了没反应」。
                               onTap: _shot ? _reshoot : _shoot,
                             ),
                             const SizedBox(width: 8),
@@ -635,11 +667,13 @@ class _CameraPageState extends State<CameraPage> {
 
   Widget _preview({required Palette p}) {
     return GestureDetector(
-      // 测试与自动化用稳定锚点：点预览区 = 拍摄。
+      // 测试与自动化用稳定锚点：没图时点预览区 = 拍摄。
       key: const Key('camera-preview'),
-      onTap: _shoot,
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxHeight: 340),
+      // 有译图后点整张 = 切原图，不再是重拍。之前这里恒为 `_shoot`，
+      // 用户想看原图点一下图，译文直接被清空，等于误删。
+      onTap: _renderedBytes == null ? _shoot : _toggleOrigin,
+      child: AspectRatio(
+        aspectRatio: _frameRatio,
         child: Container(
           width: double.infinity,
           height: double.infinity,
@@ -649,35 +683,98 @@ class _CameraPageState extends State<CameraPage> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 原型 .cam-preview 底色：拍摄前是深色渐变取景框，不是照片
-              if (!_shot)
-                const DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment(-0.7, -1),
-                      end: Alignment(0.7, 1),
-                      colors: [Color(0xFF2A2620), Color(0xFF171512)],
-                    ),
-                  ),
+              // 空态：浅色底 + 四角取景角标 + 图标与两行提示。
+              //
+              // 这里原本是 `#2A2620 → #171512` 的深褐渐变。那块占了大半屏，
+              // 在浅色页面里像一个挖空的洞，且和「拍照后是浅色书页」的实际
+              // 结果反差过大。改成与页面同色的白底，靠角标界定可点区域。
+              if (!_shot) ...[
+                ColoredBox(color: p.panel),
+                Positioned.fill(
+                  child: CustomPaint(painter: _CornerMarksPainter(color: p.accent)),
                 ),
-              if (_shot) ..._shotLayers(p),
-              if (!_shot)
-                Center(
+                // 内容按 240 定宽排版，外层 FittedBox 负责在框被压得很矮时
+                // 整体等比缩小。横屏已锁，这里只是布局兜底：加图标的空态比
+                // 原来那一行字高得多，不缩的话 844×390 会溢出。
+                Align(
+                  alignment: const Alignment(0, -0.07),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 30),
-                    child: Text(
-                      context.t('camera.empty'),
-                      textAlign: TextAlign.center,
-                      style: TextStyle(fontSize: 13, color: p.t3),
+                    padding: const EdgeInsets.symmetric(horizontal: 24),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: SizedBox(width: 240, child: _emptyHint(p)),
                     ),
                   ),
                 ),
+              ],
+              if (_shot) ..._shotLayers(p),
+              // 对比入口：压在图上层，不参与布局，出现/消失不会让框跳动。
+              // 只在有译图时渲染 —— 空态和识别中没有可对比的对象。
+              if (_renderedBytes != null)
+                Positioned(top: 12, right: 12, child: _compareChip()),
             ],
           ),
         ),
       ),
-    ),
-  );
+      ),
+    );
+  }
+
+  /// 空态中央的相机图标与两行提示。
+  ///
+  /// 副文案不是凑数：这个功能是「把原文替换成译文」，不是「另外给一段译文」。
+  /// 不说清的话，第一次用的人会以为拍完还要再点一下才能看译文。
+  Widget _emptyHint(Palette p) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 64,
+          height: 64,
+          decoration: BoxDecoration(color: p.accentSoft, shape: BoxShape.circle),
+          child: Center(child: ProtoIconWidget('camera', size: 28, color: p.accent)),
+        ),
+        const SizedBox(height: 22),
+        Text(
+          context.t('camera.empty'),
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 14, color: p.t2, height: 1.4),
+        ),
+        const SizedBox(height: 8),
+        Text(
+          context.t('camera.emptySub'),
+          textAlign: TextAlign.center,
+          style: TextStyle(fontSize: 11.5, color: p.t3, height: 1.4),
+        ),
+      ],
+    );
+  }
+
+  /// 右上角的「看原图 / 看译文」胶囊。
+  ///
+  /// 做成开关而不是「对比」二字：点之前就能看出会切到哪张。两态宽度只差
+  /// 几个像素，切换时不横向跳动。
+  Widget _compareChip() {
+    final onOrigin = _showOrigin;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _toggleOrigin,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: onOrigin ? Colors.white : const Color(0xCC1E1E20),
+          borderRadius: BorderRadius.circular(15),
+        ),
+        child: Text(
+          context.t(onOrigin ? 'camera.viewTranslation' : 'camera.viewOrigin'),
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: onOrigin ? const Color(0xFF18181A) : Colors.white,
+          ),
+        ),
+      ),
+    );
   }
 
   /// 已拍摄后的图层：图片 + 原型遮罩 + 胶囊。
@@ -689,12 +786,23 @@ class _CameraPageState extends State<CameraPage> {
     final imgSize = _imgSize;
     final blocks = _blocks;
 
-    // 原地替换成功：直接显示渲染后的整图，不再叠胶囊/遮罩。
+    // 原地替换成功：显示渲染后的整图，不再叠胶囊/遮罩。
     // 用 contain 让 Flutter 按原图比例绘制，四周留白与替换用的像素坐标无关。
     final rendered = _renderedBytes;
     if (rendered != null) {
+      final shown = Image.memory(rendered, fit: BoxFit.contain, gaplessPlayback: true);
+      final origin = _shotBytes;
+      // 没有原图字节（示例图降级态）就没什么可切的，直接显示译文。
+      if (origin == null) return [shown];
+      // 两张图尺寸完全一致（原地替换的输出尺寸等于输入），叠着淡入不会错位。
+      // 硬切会像屏幕刷新出错，120ms 的交叉淡化才像一次「翻面」。
       return [
-        Image.memory(rendered, fit: BoxFit.contain, gaplessPlayback: true),
+        AnimatedCrossFade(
+          duration: const Duration(milliseconds: 120),
+          firstChild: shown,
+          secondChild: Image.memory(origin, fit: BoxFit.contain, gaplessPlayback: true),
+          crossFadeState: _showOrigin ? CrossFadeState.showSecond : CrossFadeState.showFirst,
+        ),
       ];
     }
 
@@ -799,4 +907,74 @@ class _ActionBtn extends StatelessWidget {
       ),
     );
   }
+}
+
+/// 空态的四角取景角标。
+///
+/// 用 L 形而不是整圈虚线：虚线框读起来像「上传区」，而四角开口在相机类界面
+/// 里已经是「取景区」的固定语汇，同时不把画面切成一块封闭的灰盒子。
+class _CornerMarksPainter extends CustomPainter {
+  const _CornerMarksPainter({required this.color});
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    const inset = 16.0;
+    const len = 26.0;
+    const r = 10.0;
+
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+
+    final l = inset;
+    final t = inset;
+    final rt = size.width - inset;
+    final b = size.height - inset;
+    final radius = Radius.circular(r);
+
+    // 左上
+    canvas.drawPath(
+      Path()
+        ..moveTo(l, t + len)
+        ..lineTo(l, t + r)
+        ..arcToPoint(Offset(l + r, t), radius: radius)
+        ..lineTo(l + len, t),
+      paint,
+    );
+    // 右上
+    canvas.drawPath(
+      Path()
+        ..moveTo(rt - len, t)
+        ..lineTo(rt - r, t)
+        ..arcToPoint(Offset(rt, t + r), radius: radius)
+        ..lineTo(rt, t + len),
+      paint,
+    );
+    // 右下
+    canvas.drawPath(
+      Path()
+        ..moveTo(rt, b - len)
+        ..lineTo(rt, b - r)
+        ..arcToPoint(Offset(rt - r, b), radius: radius)
+        ..lineTo(rt - len, b),
+      paint,
+    );
+    // 左下
+    canvas.drawPath(
+      Path()
+        ..moveTo(l + len, b)
+        ..lineTo(l + r, b)
+        ..arcToPoint(Offset(l, b - r), radius: radius)
+        ..lineTo(l, b - len),
+      paint,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_CornerMarksPainter old) => old.color != color;
 }
