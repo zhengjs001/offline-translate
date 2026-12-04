@@ -53,20 +53,8 @@ Future<void> main() async {
       }
     }
 
-    // UI id → index 包 id。MT 是「三选一」的两个 Qwen 选项（ML Kit 走语种模型，
-    // 不占资源包）；Qwen3-1.7B 目前 index 里没有条目，映射缺省即「源未配置」。
-    final idMap = <String, String>{};
-    for (final spec in specs) {
-      if (spec.kind == 'asr') idMap['asr'] = spec.id;
-      if (spec.kind == 'tts') idMap['tts'] = spec.id;
-      if (spec.kind == 'mt') {
-        if (spec.id.contains('1.7b')) {
-          idMap['mt2'] = spec.id;
-        } else {
-          idMap['mt1'] = spec.id;
-        }
-      }
-    }
+    // UI id → index 包 id。规则见 `buildUiIdMap`（TTS 多包时不能再覆盖写）。
+    final idMap = buildUiIdMap(specs);
     await state.attachDownloader(downloader, idMap: idMap);
 
     // 冷启动对账：`done` 只是标记，文件可能已不在或被服务端换包换掉。

@@ -48,6 +48,50 @@
       "manifest": "packages/tts/kokoro-82m-fp32/1.0.0/manifest.json"
     },
     {
+      "id": "tts.moss-nano-int8",
+      "kind": "tts",
+      "variant": "int8",
+      "version": "1.0.0",
+      "versionCode": 100,
+      "totalBytes": 243426041,
+      "minDeviceRamMb": 4500,
+      "default": false,
+      "priority": 2,
+      "sources": {
+        "cn": {
+          "repo": "zhengjs008/yileme-tts",
+          "tag": "tts-v1.0.0"
+        },
+        "overseas": {
+          "repo": "PENDING_HF_REPO",
+          "tag": "tts-v1.0.0"
+        }
+      },
+      "manifest": "packages/tts/moss-nano-int8/1.0.0/manifest.json"
+    },
+    {
+      "id": "tts.supertonic-3",
+      "kind": "tts",
+      "variant": "fp32",
+      "version": "1.0.0",
+      "versionCode": 100,
+      "totalBytes": 401276744,
+      "minDeviceRamMb": 4500,
+      "default": false,
+      "priority": 3,
+      "sources": {
+        "cn": {
+          "repo": "zhengjs008/yileme-tts",
+          "tag": "tts-v1.0.0"
+        },
+        "overseas": {
+          "repo": "PENDING_HF_REPO",
+          "tag": "tts-v1.0.0"
+        }
+      },
+      "manifest": "packages/tts/supertonic-3/1.0.0/manifest.json"
+    },
+    {
       "id": "mt.qwen3-0.6b",
       "kind": "mt",
       "variant": "int8",

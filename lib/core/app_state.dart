@@ -226,6 +226,9 @@ class AppState extends ChangeNotifier {
   /// 把它算进「资源就绪」会让下载完成提示与门控永远等不到。
   static const requiredPkgIds = {'asr', 'tts'};
 
+  /// 包状态表。初始四个键是「一期固定四包」的默认值；TTS 拆成多个包后
+  /// （中文 / 多语种），额外条目由 `attachDownloader` 按 idMap 动态补进来 ——
+  /// 不能在这里写死，否则新包的状态回调会被下面的 containsKey 拦掉。
   final Map<String, PkgStatus> _pkgs = {
     'asr': PkgStatus.idle,
     'tts': PkgStatus.idle,
@@ -410,6 +413,13 @@ class AppState extends ChangeNotifier {
     _downloader = downloader;
     _idMap = idMap;
     _revIdMap = {for (final e in idMap.entries) e.value: e.key};
+    // 为 idMap 里新增的 UI 包（如 tts.moss-nano-int8 / tts.supertonic-3）补状态槽。
+    // 不补的话，下面 changes 回调里的 containsKey 会直接 return，表现为
+    // 「资源页点了下载，进度永远 0」。
+    for (final key in idMap.keys) {
+      _pkgs.putIfAbsent(key, () => PkgStatus.idle);
+      _progress.putIfAbsent(key, () => 0);
+    }
     // 通知文案：引擎层只管「现在在不在收字节」，话术归这里（要跟随 App 语言）。
     downloader.noticeBuilder = _downloadNotice;
     await downloader.restore();

@@ -149,6 +149,30 @@ DlTask? buildTask(PackageSpec spec, RepositoryResolver resolver, {String? sha256
   );
 }
 
+/// UI id → index 包 id。
+///
+/// 同一个 kind 可能有多条定义（TTS 拆成 kokoro / moss 中文 / supertonic 多语种），
+/// 所以不能一律写 `map[kind] = spec.id` —— 那是覆盖写，先遍历到的会被后一条静默
+/// 吃掉，资源页永远只剩最后一行。规则：
+/// - `asr` 只有一个包，沿用旧别名 `asr`；
+/// - `tts` 里 `default: true` 的那条接管旧别名 `tts`（保持既有页面对 `tts` 的引用
+///   与 [requiredPkgIds] 不变），其余各自用完整包 id 作为 UI id；
+/// - `mt` 按 1.7b / 其余分成 `mt1` / `mt2`（三选一的两个选项）。
+Map<String, String> buildUiIdMap(List<PackageSpec> specs) {
+  final out = <String, String>{};
+  for (final spec in specs) {
+    switch (spec.kind) {
+      case 'asr':
+        out['asr'] = spec.id;
+      case 'tts':
+        out[spec.isDefault ? 'tts' : spec.id] = spec.id;
+      case 'mt':
+        out[spec.id.contains('1.7b') ? 'mt2' : 'mt1'] = spec.id;
+    }
+  }
+  return out;
+}
+
 /// 同一包 id 的多条定义里，按机型内存挑一条（档位变体选择）。
 ///
 /// 走 `upsert` 之前必须先过这一步：否则后写的低配变体会覆盖先写的高配变体，
