@@ -76,8 +76,9 @@ const _ttsVoice = <String, String>{
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
-  // 打开分段计时：只影响探针，正式包仍是 verbose=false。
-  OnnxAsrEngine.verbose = true;
+  // 分段计时现在是编译期开关：用
+  //   flutter run --target tool/probe/asr_probe.dart --dart-define=ASR_VERBOSE=true
+  // 启动才有 trace。默认 false 时它是常量，AOT 会把整段打点消掉。
   runApp(const _ProbeApp());
 }
 
