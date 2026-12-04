@@ -381,7 +381,12 @@ void main() {
     final engine = _FakeEngine()..modelDownloaded = true;
     await _pumpPage(tester, state, engine: engine);
 
-    await tester.tap(find.text('一键下载全部'));
+    // 资源页加了多语种 TTS 卡后，「一键下载全部」落到首屏之外，先滚进视口再点。
+    final batch = find.text('一键下载全部');
+    await tester.scrollUntilVisible(batch, 300,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+    await tester.tap(batch);
     await tester.pumpAndSettle();
 
     expect(find.text('所有语种都已下载'), findsOneWidget);
