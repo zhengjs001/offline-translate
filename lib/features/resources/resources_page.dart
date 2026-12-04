@@ -226,6 +226,20 @@ class _ResourcesPageState extends State<ResourcesPage> {
   /// MT 选项 → AppState 的包 id（index 里 qwen 包按档位选变体，UI 侧用 mt1/mt2）。
   static String _mtPkgId(int i) => i == 1 ? 'mt1' : 'mt2';
 
+  /// 多语种 TTS 包的 UI id（= index 里的包 id）。
+  ///
+  /// 中文包沿用旧别名 `tts`，由 index 里 `default: true` 的那条决定是谁 ——
+  /// 所以中文引擎从 Kokoro 换到 MOSS 时，这里和 UI 都不用改，只翻 index。
+  static const _kMultiTtsId = 'tts.supertonic-3';
+
+  /// 卡片上显示的模型名（Toast 与体积兜底共用）。
+  static String _pkgName(String id) => switch (id) {
+        'asr' => 'Qwen3-ASR 0.6B',
+        'tts' => 'Kokoro-82M',
+        _kMultiTtsId => 'Supertonic-3',
+        _ => id,
+      };
+
   @override
   void initState() {
     super.initState();
@@ -380,6 +394,13 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         _fixedCard(p: p, id: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
+                        // 多语种播报：中文走上面那张卡，其余语种走这张（自动路由，用户不选引擎）。
+                        SecHeader(title: context.t('res.ttsMulti'), fixedTag: context.t('res.fixed'), model: 'Supertonic-3'),
+                        _fixedCard(p: p, id: _kMultiTtsId, meta: [
+                          ('res.ttsMulti.m1', 'res.ttsMulti.m1s'),
+                          ('res.ttsMulti.m2', 'res.ttsMulti.m2s'),
+                          ('res.ttsMulti.m3', 'res.ttsMulti.m3s'),
+                        ]),
                         SecHeader(title: context.t('res.mt'), chipTag: context.t('res.three')),
                         _mtSelect(p: p),
                         const SizedBox(height: 12),
@@ -527,8 +548,13 @@ class _ResourcesPageState extends State<ResourcesPage> {
     // 原型 L1844-1845 / L1934：按包大小输出占用 MB；接入真实引擎后取实际包体量。
     // 引擎没给数（一期桩 / 测试）时用实测桩值兜底：ASR 1100 MB、TTS 337 MB，
     // 与卡片规格文案保持一致（原型早期估的 512 / 170 已过时）。
-    final usedMb =
-        _state.usedMB(id) ?? (id == 'asr' ? 1100 : (id == 'tts' ? 337 : 0));
+    final usedMb = _state.usedMB(id) ??
+        switch (id) {
+          'asr' => 1100,
+          'tts' => 337,
+          _kMultiTtsId => 383,
+          _ => 0,
+        };
     final verifying = _verifyingPkgs.contains(id);
     return Row(children: [
       _Btn(
@@ -547,7 +573,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
         p: p,
         onTap: () {
           _state.removePackage(id);
-          showProtoToast(context, context.t('toast.removed', {'x': id == 'asr' ? 'Qwen3-ASR 0.6B' : 'Kokoro-82M'}));
+          showProtoToast(context, context.t('toast.removed', {'x': _pkgName(id)}));
         },
       ),
     ]);

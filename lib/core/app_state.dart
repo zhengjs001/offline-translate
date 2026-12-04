@@ -631,6 +631,8 @@ class AppState extends ChangeNotifier {
     final total = switch (uiId) {
       'asr' => 1100,
       'tts' => 337,
+      'tts.moss-nano-int8' => 232,
+      'tts.supertonic-3' => 383,
       'mt1' => 470,  // 原型 mt2：Qwen3-0.6B
       'mt2' => 1150, // 原型 mt3：Qwen3-1.7B
       _ => 1100,
