@@ -802,7 +802,20 @@ class AppState extends ChangeNotifier {
   }
 
   PkgStatus status(String id) => _pkgs[id] ?? PkgStatus.idle;
-  double progress(String id) => _progress[id] ?? 0;
+  /// 下载进度百分比（0..100）。
+  ///
+  /// **优先读引擎任务的实时值**。`_progress` 只是流事件的缓存：某次事件没
+  /// 送到（页面重建 / 订阅切换的窗口期），UI 就会永远停在旧数字上 —— 真机上
+  /// 出现过「已下载 17 MB / 1.1 GB，右侧却写 0%」。引擎里的 `receivedBytes`
+  /// 才是真值，而且同一张卡片上的体积文案（[downloadSizeMB]）本来就是直读
+  /// 它的；两处必须同源，否则体积在涨、百分比不动，看着就像卡死。
+  double progress(String id) {
+    final t = _downloader?.task(_taskId(id));
+    if (t != null && t.totalBytes > 0) {
+      return (t.progress * 100).clamp(0.0, 100.0);
+    }
+    return _progress[id] ?? 0;
+  }
 
   /// 语种撞车时的兜底语言。
   ///
@@ -885,6 +898,8 @@ class AppState extends ChangeNotifier {
   /// （`ram` 机型档位不足 / `source` 该包没有配置下载源，如仓库仍是占位符）。
   bool startDownload(String id) {
     if (!_pkgs.containsKey(id) || _pkgs[id] == PkgStatus.done) return true;
+    // 已经在下了：重复调用不能把进度清零，否则用户看到的就是「越点越少」。
+    if (_pkgs[id] == PkgStatus.downloading) return true;
     if (!canRun(id)) {
       lastDownloadBlock = 'ram';
       notifyListeners();

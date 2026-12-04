@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/download_foreground.dart';
 import 'package_manifest.dart';
@@ -161,7 +162,10 @@ class ModelDownloader {
     ManifestFetcher? manifestFetcher,
     DownloadNoticeSink? noticeSink,
     this.noticeThrottle = const Duration(milliseconds: 700),
-  })  : _client = client ?? HttpClient(),
+    this.stallTimeout = const Duration(seconds: 30),
+    this.maxRetries = 2,
+  })  : _client = client ??
+            (HttpClient()..connectionTimeout = connectTimeout),
         _fetcher = manifestFetcher ?? ManifestFetcher(client: client),
         _noticeSink = noticeSink ?? const SystemDownloadNoticeSink();
 
@@ -176,6 +180,26 @@ class ModelDownloader {
   /// `_emit` 每收一个网络 chunk 都会走，一秒可能几十次，跨进程 IPC 撑不住，
   /// 所以默认 700ms 一推。测试里传 [Duration.zero] 关掉节流才好断言每一步。
   final Duration noticeThrottle;
+
+  /// 连接超时：DNS / TCP / TLS 都必须在这么久内完成。
+  ///
+  /// `HttpClient` 默认 **没有**这一项，连不上时会一直等到系统 TCP 超时
+  /// （部分网络下长达两分钟），用户看到的就是「点了下载毫无反应」。
+  static const Duration connectTimeout = Duration(seconds: 20);
+
+  /// 断流判定：连续这么久收不到任何字节，就认为这条连接已经死了。
+  ///
+  /// `HttpClient` 默认 **没有读超时**。服务器 / 代理 / CDN 边缘静默丢弃
+  /// 连接时，`await for (resp)` 会永久挂起：不抛错、不结束、任务永远停在
+  /// `downloading`，前台服务通知也一直挂着 —— 真机上就是「进度一直 0%」，
+  /// 除了手动取消没有任何出口。
+  final Duration stallTimeout;
+
+  /// 断流后自动续传重试的次数。
+  ///
+  /// 1.1 GB 的包在弱网 / VPN 下很难一次下完；每次重试都从 `.part` 已有
+  /// 字节继续，不会让已下的几百 MB 白费。
+  final int maxRetries;
 
   /// 通知文案构建钩子。
   ///
@@ -610,10 +634,61 @@ class ModelDownloader {
     await _persist();
   }
 
-  /// 下载单个文件，返回是否成功（失败时任务已置 failed）。
+  /// 下载单个文件：带「断流 → 续传重试」外壳。
   ///
   /// [baseBytes] 为排在它前面、已完整落盘的文件字节数，用于聚合进度。
+  ///
+  /// 为什么要重试：1.1 GB 的包在弱网 / 代理下极难一次下完，而断流的典型表现
+  /// 就是「进度不再增长、也不报错」（见 [stallTimeout]）。续传粒度到文件，
+  /// 每次重试都从 `.part` 已有字节继续，不会让已下的几百 MB 白费。
   Future<bool> _downloadOneFile(
+    DlTask t,
+    DlFile f,
+    File part,
+    File finalFile,
+    _Runner runner, {
+    required int baseBytes,
+  }) async {
+    for (var attempt = 0;; attempt++) {
+      final r = await _downloadOneFileOnce(
+        t,
+        f,
+        part,
+        finalFile,
+        runner,
+        baseBytes: baseBytes,
+      );
+      switch (r.outcome) {
+        case _FileOutcome.ok:
+          return true;
+        case _FileOutcome.cancelled:
+        case _FileOutcome.paused:
+        case _FileOutcome.fatal:
+          return false;
+        case _FileOutcome.retryable:
+          // 用户按了暂停 / 取消：不要把这次「可重试的失败」变成重试循环。
+          if (runner.cancelled || runner.paused) return false;
+          if (attempt >= maxRetries) {
+            t.state = DlState.failed;
+            t.error = r.code;
+            _emit(t);
+            await _persist();
+            return false;
+          }
+          debugPrint(
+            '[download] ${f.path} 中断（${r.code}），'
+            '第 ${attempt + 1}/$maxRetries 次续传重试',
+          );
+          await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
+      }
+    }
+  }
+
+  /// 单次尝试。
+  ///
+  /// 返回 [retryable] 时**不改任务状态** —— 状态留在 `downloading`，由外层
+  /// 决定是再试一次还是最终判失败。这样重试期间 UI 不会闪一下「下载失败」。
+  Future<({_FileOutcome outcome, String code})> _downloadOneFileOnce(
     DlTask t,
     DlFile f,
     File part,
@@ -635,26 +710,31 @@ class ModelDownloader {
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
       }
       resp = await req.close();
+    } on TimeoutException {
+      return (outcome: _FileOutcome.retryable, code: 'stall');
     } catch (_) {
-      t.state = DlState.failed;
-      t.error = 'io';
-      _emit(t);
-      await _persist();
-      return false;
+      return (outcome: _FileOutcome.retryable, code: 'io');
     }
 
     if (runner.cancelled) {
       await resp.drain<void>();
-      return false;
+      return (outcome: _FileOutcome.cancelled, code: '');
     }
     if (resp.statusCode != HttpStatus.ok &&
         resp.statusCode != HttpStatus.partialContent) {
-      t.state = DlState.failed;
-      t.error = 'http_${resp.statusCode}';
+      final code = resp.statusCode;
       await resp.drain<void>();
-      _emit(t);
-      await _persist();
-      return false;
+      // 403 多见于 CDN 签名直链过期（modelscope 会 302 到带 auth_key 的
+      // 地址，签名有时效），重新请求主域就能拿到新签名；5xx / 429 是服务端
+      // 临时不可用。这些都值得再试一次，404 这类试一万次也一样。
+      final canRetry = code == HttpStatus.forbidden ||
+          code == HttpStatus.requestTimeout ||
+          code == HttpStatus.tooManyRequests ||
+          code >= 500;
+      return (
+        outcome: canRetry ? _FileOutcome.retryable : _FileOutcome.fatal,
+        code: 'http_$code',
+      );
     }
 
     // 服务端不支持 Range 却回了 200：只能从头写，并截断旧分片。
@@ -677,7 +757,9 @@ class ModelDownloader {
       }
 
       var received = appendFrom;
-      await for (final chunk in resp) {
+      // `.timeout` 是这条链路的救命索：没有它，一条被中途掐死的 TCP 连接
+      // 会让 `await for` 永久挂住，进度条永远不动。
+      await for (final chunk in resp.timeout(stallTimeout)) {
         if (runner.cancelled) break;
         if (runner.paused) {
           await partSink.flush();
@@ -687,7 +769,7 @@ class ModelDownloader {
           t.receivedBytes = baseBytes + received;
           _emit(t);
           await _persist();
-          return false;
+          return (outcome: _FileOutcome.paused, code: '');
         }
         partSink.add(chunk);
         hashInput.add(chunk);
@@ -700,7 +782,9 @@ class ModelDownloader {
       await partSink.close();
       sinkClosed = true;
 
-      if (runner.cancelled) return false;
+      if (runner.cancelled) {
+        return (outcome: _FileOutcome.cancelled, code: '');
+      }
 
       // 校验：单文件失败只回滚该文件，已完成的其它文件保留。
       final got = digestSink.value?.toString();
@@ -712,7 +796,7 @@ class ModelDownloader {
         t.receivedBytes = baseBytes;
         _emit(t);
         await _persist();
-        return false;
+        return (outcome: _FileOutcome.fatal, code: 'sha');
       }
 
       t.state = DlState.verifying;
@@ -720,13 +804,12 @@ class ModelDownloader {
       if (await finalFile.exists()) await finalFile.delete();
       await part.rename(finalFile.path); // 同目录 rename 原子
       t.state = DlState.downloading;
-      return true;
+      return (outcome: _FileOutcome.ok, code: '');
+    } on TimeoutException {
+      // 断流：已写入的字节留在 `.part` 里，下一次请求带 Range 续上。
+      return (outcome: _FileOutcome.retryable, code: 'stall');
     } catch (_) {
-      t.state = DlState.failed;
-      t.error = 'io';
-      _emit(t);
-      await _persist();
-      return false;
+      return (outcome: _FileOutcome.retryable, code: 'io');
     } finally {
       if (!sinkClosed) {
         try {
@@ -807,7 +890,7 @@ class ModelDownloader {
         }
 
         var received = appendFrom;
-        await for (final chunk in resp) {
+        await for (final chunk in resp.timeout(stallTimeout)) {
           if (runner.cancelled) break;
           if (runner.paused) {
             // 暂停：先把已收字节落盘，保留分片供续传。
@@ -978,6 +1061,12 @@ class ModelDownloader {
     _client.close(force: true);
   }
 }
+
+/// 单文件下载一次的结局。
+///
+/// [retryable] 与 [fatal] 的区别只在「换条连接有没有可能成功」：网络抖动、
+/// 断流、签名过期都可以再试；文件校验不符（sha）再试也是错的。
+enum _FileOutcome { ok, cancelled, paused, retryable, fatal }
 
 class _Runner {
   bool cancelled = false;
