@@ -73,12 +73,18 @@ class MossTtsEngine {
   static bool get isPlatformSupported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
-  /// 开启门槛：物理内存 6 GB 以上。
+  /// 开启门槛：物理内存 5000 MB。
+  ///
+  /// 为什么不是 6000：`/proc/meminfo` 的 `MemTotal` **永远小于标称容量**
+  /// （内核、保留区、GPU 共享占掉 300~500 MB），标称 6 GB 的机器实测只有
+  /// 5.5~5.7 GB。门槛写 6000 等于把所有 6 GB 机型全挡在门外 —— 包括
+  /// MI 9 SE（5618 MB）。5000 对应「标称 5.5 GB 以上」，刚好让 6 GB 机型通过、
+  /// 4 GB 机型挡掉。
   ///
   /// 理由不是磁盘而是常驻内存：MOSS 权重 232 MB，再加上每步回灌的 KV cache，
-  /// 建会话后的常驻会明显高于权重本身。中低端机建会话慢，且连续播报时容易
-  /// 被系统回收，所以直接不给这类机型开。
-  static const int minRamMb = 6000;
+  /// 建会话后的常驻会明显高于权重本身。真正扛不住时 [ensureLoaded] 会返回
+  /// false，走 [TtsOutcome.noModel]，不会崩。
+  static const int minRamMb = 5000;
 
   /// 测试用强制开关：`flutter run --dart-define=MOSS_FORCE=true`。
   /// 5.6 GB 的测试机（MI 9 SE）靠它才能验证音质与 RTF。

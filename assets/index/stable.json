@@ -32,7 +32,7 @@
       "version": "1.0.0",
       "versionCode": 100,
       "totalBytes": 243426041,
-      "minDeviceRamMb": 4500,
+      "minDeviceRamMb": 5000,
       "default": true,
       "priority": 1,
       "sources": {
@@ -54,7 +54,7 @@
       "version": "1.0.0",
       "versionCode": 100,
       "totalBytes": 401276744,
-      "minDeviceRamMb": 4500,
+      "minDeviceRamMb": 5000,
       "default": false,
       "priority": 2,
       "sources": {

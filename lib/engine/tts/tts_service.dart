@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'moss_tts_engine.dart';
 import 'pcm_utils.dart';
+import 'supertonic_tts_engine.dart';
 import 'tts_router.dart';
 
 /// 播报结果：UI 据此决定提示什么，不在这里弹 toast。
@@ -30,9 +31,9 @@ enum TtsOutcome {
 /// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
 ///
 /// 引擎分工固定为「按语种自动路由」，用户不选引擎：
-/// - `zh` → [MossTtsEngine]（MOSS-TTS-Nano int8，232 MB）
-/// - 其余 31 种 → Supertonic-3，**尚未接入**，当前返回 [TtsOutcome.unsupported]
-/// - 剩下 27 种 → 同样不支持
+/// - `zh` → [MossTtsEngine]（MOSS-TTS-Nano int8，232 MB，Android only）
+/// - 其余 31 种 → [SupertonicTtsEngine]（Supertonic-3，380 MB）
+/// - 剩下 27 种 → 不支持
 ///
 /// 合成在端侧跑，一句话几百毫秒到数秒，所以调用方要给等待反馈；
 /// 这里不做队列——口语场景里新的一句应该打断旧的，而不是排队念完。
@@ -43,6 +44,9 @@ class TtsService {
 
   /// 中文引擎（MOSS-TTS-Nano int8）。
   final MossTtsEngine _moss = MossTtsEngine();
+
+  /// 多语种引擎（Supertonic-3）。
+  final SupertonicTtsEngine _st = SupertonicTtsEngine();
 
   /// 播放器**延迟到真的要播时**才建。
   ///
@@ -81,8 +85,8 @@ class TtsService {
   /// iOS 侧同时把 category 设成 playback，避免静音键把播报吃掉。
   bool _ctxApplied = false;
 
-  bool get isReady => _moss.isLoaded;
-  bool get isBusy => _moss.isBusy;
+  bool get isReady => _moss.isLoaded || _st.isLoaded;
+  bool get isBusy => _moss.isBusy || _st.isBusy;
   Object? get lastError => _lastError;
 
   /// 会话配置：把播放通道拉回「媒体 + 系统路由」。
@@ -176,10 +180,7 @@ class TtsService {
         case TtsRoute.zh:
           return await _speakViaMoss(content, voice: voice);
         case TtsRoute.multi:
-          // Supertonic-3 引擎尚未接入。语种本身是支持的，但此刻没有能出声的
-          // 后端 —— 判 unsupported 而不是 noModel，避免 UI 引导用户去下载一个
-          // 下载完也播不了的包。
-          return TtsOutcome.unsupported;
+          return await _speakViaSupertonic(content, l, voice: voice, speed: speed);
         case TtsRoute.unsupported:
           return TtsOutcome.unsupported;
       }
@@ -202,17 +203,51 @@ class TtsService {
     if (!await _moss.ensureLoaded()) return TtsOutcome.noModel;
 
     _lastError = null;
-    await _applyAudioContext();
     final pcm = await _moss.synthesize(
       content,
       voice: voice ?? MossTtsEngine.defaultVoice,
     );
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
-    // 响度按 MOSS 实测峰值归一（0.43 → 0.9），sampleRate 按引擎实际值传，
-    // 48 kHz 直接给播放器，不在 Dart 侧重采样（重采样引入的混叠比省下的
-    // 内存更值得避免）。
-    final samples = PcmUtils.normalizeForPlayback(pcm.samples);
-    final wav = PcmUtils.toWav(samples, sampleRate: pcm.sampleRate);
+    return _playPcm(pcm.samples, pcm.sampleRate, content);
+  }
+
+  /// 其余 31 种走 Supertonic-3。
+  ///
+  /// [speed] 传 1.0（默认）时按引擎推荐的 1.05 走 —— 1.0 在这里的语义是
+  /// 「没指定语速」，不是「精确原速」；调低到 1.05 以下反而会听出拖音。
+  Future<TtsOutcome> _speakViaSupertonic(
+    String content,
+    String lang, {
+    String? voice,
+    double speed = 1.0,
+  }) async {
+    if (!await SupertonicTtsEngine.isAvailable()) return TtsOutcome.noModel;
+    if (!await _st.ensureLoaded()) return TtsOutcome.noModel;
+
+    _lastError = null;
+    final pcm = await _st.synthesize(
+      content,
+      lang: lang,
+      voice: voice ?? SupertonicTtsEngine.defaultVoice,
+      speed: speed == 1.0 ? SupertonicTtsEngine.defaultSpeed : speed,
+    );
+    if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
+    return _playPcm(pcm.samples, pcm.sampleRate, content);
+  }
+
+  /// 两个引擎共用的「归一化 → 出 WAV → 播放 → 计时复位」。
+  ///
+  /// 归一化按各自引擎的实测峰值做（MOSS 0.43 / Supertonic 0.31~0.41），
+  /// 统一抬到 0.9：不归一的话，英文那台听起来比中文轻一截，同一段对话里
+  /// 音量忽大忽小比「不够响」更难受。
+  Future<TtsOutcome> _playPcm(
+    Float32List samples,
+    int sampleRate,
+    String content,
+  ) async {
+    await _applyAudioContext();
+    final normalized = PcmUtils.normalizeForPlayback(samples);
+    final wav = PcmUtils.toWav(normalized, sampleRate: sampleRate);
     await _player.stop();
     _markSilent();
     // **不要**在这里重设音频上下文。`setAudioContext` 是进程级的，
@@ -224,7 +259,7 @@ class TtsService {
     speaking.value = content;
     // 播放结束靠时长自己算，不依赖 onPlayerComplete —— 上一句被 stop 打断时
     // 那个事件会迟到，正好把下一句的状态清掉，屏幕上就闪一下。
-    final ms = samples.length * 1000 ~/ pcm.sampleRate;
+    final ms = normalized.length * 1000 ~/ sampleRate;
     _endTimer?.cancel();
     _endTimer = Timer(Duration(milliseconds: ms + 200), _markSilent);
     return TtsOutcome.playing;
@@ -263,24 +298,35 @@ class TtsService {
     }
   }
 
-  /// 预热：进翻译页就把中文引擎的会话建起来，别等用户点了喇叭才开始转。
+  /// 预热：进翻译页就把当前语种对应的会话建起来，别等用户点喇叭才开始转。
   ///
-  /// [lang] 只区分「中文 / 其他」——非中文的引擎还没接入，预热没有意义。
+  /// 只预热**当前语种**那一台。两台同时驻留是 612 MB 权重，虽然门槛定在 6 GB，
+  /// 但多数用户一整个会话只用一种语言，没必要为「可能切语种」先付这笔钱。
+  /// 真切换时另一台在首次播报里建会话（1~3 s），这段时间 UI 有转圈。
   /// 失败静默，真正点播报时 `speak` 会用同一套判断给出提示。
   Future<void> warmUp({String? lang}) async {
     try {
-      if (ttsRouteFor(lang ?? 'zh') != TtsRoute.zh) return;
-      if (!MossTtsEngine.isPlatformSupported) return;
-      if (!await MossTtsEngine.isAvailable()) return;
-      await _moss.ensureLoaded();
+      switch (ttsRouteFor(lang ?? 'zh')) {
+        case TtsRoute.zh:
+          if (!MossTtsEngine.isPlatformSupported) return;
+          if (!await MossTtsEngine.isAvailable()) return;
+          await _moss.ensureLoaded();
+        case TtsRoute.multi:
+          if (!await SupertonicTtsEngine.isAvailable()) return;
+          await _st.ensureLoaded();
+        case TtsRoute.unsupported:
+          return;
+      }
     } catch (_) {}
   }
 
   Future<void> stop() async {
     _markSilent();
-    // 原生生成循环也要打断：只停播放器的话，模型会继续跑完这句
-    // （375 帧最长 30 s），下一句点播报会直接撞 busy。
+    // 生成循环也要打断：只停播放器的话，模型会继续跑完这句
+    // （MOSS 375 帧最长 30 s、Supertonic 还要走完 8 步），下一句点播报
+    // 会直接撞 busy。
     if (_moss.isBusy) await _moss.cancel();
+    if (_st.isBusy) _st.cancel();
     final p = _playerOrNull;
     if (p == null) return;
     await p.stop();
@@ -292,5 +338,6 @@ class TtsService {
     _playerOrNull = null;
     _ctxApplied = false;
     await _moss.dispose();
+    await _st.dispose();
   }
 }

@@ -1164,4 +1164,12 @@ class AppScope extends InheritedNotifier<AppState> {
     assert(scope != null, 'AppScope 未找到：页面必须在 OfflineTranslateApp 内');
     return scope!.notifier!;
   }
+
+  /// 只读一次，不建立依赖。给 onTap / 异步回调用。
+  ///
+  /// `of` 走的是 `dependOnInheritedWidgetOfExactType`，在 build 之外调用会给
+  /// 当前 Element 挂上一个依赖 —— 回调里根本不会重建，这个依赖纯属噪音；
+  /// 而且回调可能跑在页面已 dispose 之后，那时再 dependOn 会直接抛。
+  static AppState? read(BuildContext context) =>
+      context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
 }

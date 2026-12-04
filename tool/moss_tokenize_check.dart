@@ -1,7 +1,8 @@
 /// 校验 Dart 侧 SentencePiece 与官方 Python `sp.encode` 是否逐 id 一致。
 ///
-/// 用法：dart run tool/moss_tokenize_check.dart <tokenizer.model> <cases.json>
-/// 输出：每行一个 JSON，{"text": ..., "ids": [...]}，供 Python 侧比对。
+/// 用法：`dart run tool/moss_tokenize_check.dart <tokenizer.model> <cases.json>`
+/// 输出：每行一个 JSON，`{"text": ..., "ids": [...]}`，供 Python 侧比对。
+library;
 import 'dart:convert';
 import 'dart:io';
 
