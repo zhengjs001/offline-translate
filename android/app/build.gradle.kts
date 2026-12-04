@@ -74,6 +74,12 @@ dependencies {
     // 用到哪种脚本就必须由 App 侧显式引入，否则 R8 报 Missing class、运行期 ClassNotFound。
     // 本工程 OCR 走中文脚本（含日/韩共用中文识别器），故只引入 chinese。
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+
+    // MOSS-TTS 原生推理桥直接使用 ORT 的 Java API。flutter_onnxruntime 插件
+    // 自己也是 implementation 引入同一个坐标，但 **implementation 依赖不会
+    // 暴露给消费方编译期**，所以这里必须显式再声明一次；版本与插件保持一致，
+    // Gradle 会去重成一份，不会多打进一个 so。
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
 }
 
 kotlin {

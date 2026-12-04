@@ -156,15 +156,15 @@ void main() {
 
     test('取消下载后收服务', () async {
       dl.upsert(DlTask(
-        id: 'tts.kokoro-82m',
+        id: 'tts.moss-nano-int8',
         url: srv.uri,
         sha256: srv.sha,
         totalBytes: payload.length,
       ));
-      await dl.start('tts.kokoro-82m');
+      await dl.start('tts.moss-nano-int8');
       final before = sink.stops;
 
-      dl.cancel('tts.kokoro-82m');
+      dl.cancel('tts.moss-nano-int8');
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
       expect(sink.stops, greaterThan(before));
@@ -235,13 +235,13 @@ void main() {
         totalBytes: payload.length,
       ));
       dl2.upsert(DlTask(
-        id: 'tts.kokoro-82m',
+        id: 'tts.moss-nano-int8',
         url: slow.uri,
         sha256: slow.sha,
         totalBytes: payload.length,
       ));
       await dl2.start('asr.qwen3-asr-0.6b');
-      await dl2.start('tts.kokoro-82m');
+      await dl2.start('tts.moss-nano-int8');
 
       expect(
         sink.syncs.any((e) => e.total == payload.length * 2),

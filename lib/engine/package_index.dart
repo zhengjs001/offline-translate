@@ -151,7 +151,7 @@ DlTask? buildTask(PackageSpec spec, RepositoryResolver resolver, {String? sha256
 
 /// UI id → index 包 id。
 ///
-/// 同一个 kind 可能有多条定义（TTS 拆成 kokoro / moss 中文 / supertonic 多语种），
+/// 同一个 kind 可能有多条定义（TTS 拆成 moss 中文 / supertonic 多语种），
 /// 所以不能一律写 `map[kind] = spec.id` —— 那是覆盖写，先遍历到的会被后一条静默
 /// 吃掉，资源页永远只剩最后一行。规则：
 /// - `asr` 只有一个包，沿用旧别名 `asr`；

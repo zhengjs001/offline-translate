@@ -112,7 +112,7 @@ class _FacePageState extends State<FacePage> {
       () => _rows.isNotEmpty,
       onSave: _saveToHistory,
     );
-    // 325MB 的 TTS 会话建起来要 1~3s，进页面就预热，别等要播报才转。
+    // 232MB 的 TTS 会话建起来要 1~3s，进页面就预热，别等要播报才转。
     TtsService.instance.warmUp();
     // ASR 是进程级共享的（和听译页同一份），这里只负责触发与回灌状态。
     AsrService.instance.addListener(_onAsrChanged);

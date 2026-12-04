@@ -25,7 +25,7 @@ void main() {
       addTearDown(state.dispose);
       // ASR 桩值按真机实际占用校正成 1100 MB（≈1.07 GB，卡片按 fmtMB 显示 1.1 GB）。
       expect(state.downloadSizeMB('asr'), (done: 0, total: 1100));
-      expect(state.downloadSizeMB('tts'), (done: 0, total: 337));
+      expect(state.downloadSizeMB('tts'), (done: 0, total: 232));
       expect(state.downloadSizeMB('mt1'), (done: 0, total: 470));
       expect(state.downloadSizeMB('mt2'), (done: 0, total: 1150));
 

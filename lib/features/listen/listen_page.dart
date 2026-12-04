@@ -201,8 +201,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   /// 自动播报的失败提示只弹一次。
   ///
-  /// 自动播报最大的坑是**静默失败**：资源包没下、目标语不在 TTS 支持的 8 种
-  /// 里、音素表缺件 —— 全都表现为「识别翻译都正常，就是没声音」，用户完全
+  /// 自动播报最大的坑是**静默失败**：资源包没下、目标语种没有可用引擎 ——
+  /// 全都表现为「识别翻译都正常，就是没声音」，用户完全
   /// 无从判断该去修什么。手动喇叭按钮会弹 toast，自动路径没人点按钮，就得
   /// 自己说一次；但不能每句都弹（一场会几十句，屏幕会被 toast 糊满）。
   bool _speakWarned = false;
@@ -250,7 +250,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     } else {
       _warmUpAsr();
     }
-    // 播报用的 TTS 是另一个 325MB 的会话，和 ASR 并行预热，别等点喇叭才建。
+    // 播报用的 TTS 是另一个 232MB 的会话，和 ASR 并行预热，别等点喇叭才建。
     TtsService.instance.warmUp();
     // 翻译器也提前建好（见 [_warmUpTranslate]）。放到首帧之后：它要读 AppScope，
     // 而 initState 阶段还拿不到 InheritedWidget。

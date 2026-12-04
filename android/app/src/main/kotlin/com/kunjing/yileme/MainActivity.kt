@@ -63,10 +63,15 @@ class MainActivity : FlutterActivity() {
     /// 否则 Activity 重建时旧 receiver 会挂在已销毁的 context 上。
     private var btBridge: BtBridge? = null
 
+    /// MOSS-TTS 原生推理桥（TTS 方案 B）。KV cache 必须留在原生侧，
+    /// 详见 MossTtsBridge 类头注释。
+    private var mossBridge: MossTtsBridge? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         captureLaunchRoute()
         btBridge = BtBridge(this, flutterEngine.dartExecutor.binaryMessenger).also { it.attach() }
+        mossBridge = MossTtsBridge(flutterEngine.dartExecutor.binaryMessenger).also { it.attach() }
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -379,6 +384,8 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         btBridge?.detach()
         btBridge = null
+        mossBridge?.detach()
+        mossBridge = null
         super.onDestroy()
     }
 }

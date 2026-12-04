@@ -407,8 +407,8 @@ class AppState extends ChangeNotifier {
 
   /// 某语种要出声，需要哪些 UI 包就绪（方案 B §2.1：按语种自动路由，用户不选引擎）。
   ///
-  /// - `zh` → 中文播报包（沿用别名 `tts`，具体是 Kokoro 还是 MOSS 由 index 的
-  ///   `default` 决定，调用方不需要知道）；
+  /// - `zh` → 中文播报包（沿用别名 `tts`，具体指向哪个包由 index 的
+  ///   `default: true` 决定，调用方不需要知道）；
   /// - 其余可播的 31 种 → 多语种包 [kMultiTtsPkgId]；
   /// - 不支持的 27 种 → 空集。空集**不等于**「可以播」，所以 [canSpeakLang] 会
   ///   单独把「不支持」判成 false，避免调用方只看到「依赖已满足」就放行。
@@ -665,7 +665,7 @@ class AppState extends ChangeNotifier {
     }
     final total = switch (uiId) {
       'asr' => 1100,
-      'tts' => 337,
+      'tts' => 232,
       'tts.moss-nano-int8' => 232,
       'tts.supertonic-3' => 383,
       'mt1' => 470,  // 原型 mt2：Qwen3-0.6B

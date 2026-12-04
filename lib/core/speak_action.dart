@@ -12,7 +12,7 @@ import 'l10n/app_strings.dart';
 /// [lang] 是给拉丁系语言用的提示（en/es/fr/it/pt 光看字形分不出来）；
 /// 中日韩印地语会按脚本自动识别，不传也行。
 Future<TtsOutcome> speakText(BuildContext context, String text, {String? lang}) async {
-  // 首次播报要先建 325MB 的 ONNX 会话（1~3s），这段时间屏幕上什么都没有，
+  // 首次播报要先建 232MB 的 ONNX 会话（1~3s），这段时间屏幕上什么都没有，
   // 用户会以为按钮坏了。先给一句「正在加载」，再进合成。
   final cold = !TtsService.instance.isReady;
   if (cold) showProtoToast(context, context.t('toast.ttsLoading'));

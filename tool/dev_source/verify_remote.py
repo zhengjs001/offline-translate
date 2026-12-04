@@ -62,5 +62,3 @@ if __name__ == "__main__":
                "packages/mt/qwen3-0.6b-int8/1.0.0")
     verify_pkg(os.path.join(STAGE, "mt", "qwen3-0.6b-int8g", "1.0.0"),
                "packages/mt/qwen3-0.6b-int8g/1.0.0")
-    verify_pkg(os.path.join(STAGE, "tts", "kokoro-82m-fp32", "1.0.0"),
-               "packages/tts/kokoro-82m-fp32/1.0.0")

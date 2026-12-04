@@ -5,9 +5,9 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'kokoro_tts_engine.dart';
-import 'tts_g2p.dart';
-import 'zh_g2p.dart';
+import 'moss_tts_engine.dart';
+import 'pcm_utils.dart';
+import 'tts_router.dart';
 
 /// 播报结果：UI 据此决定提示什么，不在这里弹 toast。
 enum TtsOutcome {
@@ -17,7 +17,7 @@ enum TtsOutcome {
   /// 资源包没下载 / 加载失败
   noModel,
 
-  /// 文本里没有可读内容（比如纯英文，中文音素表覆盖不到）
+  /// 文本里没有可读内容，或该语种的引擎还没接入
   unsupported,
 
   /// 引擎忙（上一句还在合成）
@@ -27,18 +27,22 @@ enum TtsOutcome {
   failed,
 }
 
-/// TTS 的门面：懒加载「资源包 + 音素表 + 播放器」，对外只留 speak / stop。
+/// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
 ///
-/// 合成在 325MB 的 fp32 主干上跑，中端机一句话约 1~2s，所以调用方要给等待反馈；
+/// 引擎分工固定为「按语种自动路由」，用户不选引擎：
+/// - `zh` → [MossTtsEngine]（MOSS-TTS-Nano int8，232 MB）
+/// - 其余 31 种 → Supertonic-3，**尚未接入**，当前返回 [TtsOutcome.unsupported]
+/// - 剩下 27 种 → 同样不支持
+///
+/// 合成在端侧跑，一句话几百毫秒到数秒，所以调用方要给等待反馈；
 /// 这里不做队列——口语场景里新的一句应该打断旧的，而不是排队念完。
 class TtsService {
   TtsService._();
 
   static final TtsService instance = TtsService._();
 
-  static const String _packageId = 'tts.kokoro-82m';
-
-  final KokoroTtsEngine _engine = KokoroTtsEngine();
+  /// 中文引擎（MOSS-TTS-Nano int8）。
+  final MossTtsEngine _moss = MossTtsEngine();
 
   /// 播放器**延迟到真的要播时**才建。
   ///
@@ -49,8 +53,6 @@ class TtsService {
   AudioPlayer? _playerOrNull;
   AudioPlayer get _player => _playerOrNull ??= AudioPlayer();
 
-  bool _ready = false;
-  bool _loading = false;
   Object? _lastError;
 
   /// 正在播报的文本；null 表示没在播。
@@ -63,8 +65,8 @@ class TtsService {
 
   /// 正在**合成**（还没出声）的文本；null 表示没有合成任务。
   ///
-  /// 和 [speaking] 分开是因为这两段体验完全不同：325MB fp32 主干上合成一句话
-  /// 要 1~2s，这段时间如果按钮毫无变化，用户会判定「点了没反应 / 语音坏了」。
+  /// 和 [speaking] 分开是因为这两段体验完全不同：合成一句话要几百毫秒到
+  /// 数秒，这段时间如果按钮毫无变化，用户会判定「点了没反应 / 语音坏了」。
   /// UI 拿它在原位置转一个小圈，出声后再切成波形。
   final ValueNotifier<String?> preparing = ValueNotifier<String?>(null);
 
@@ -79,8 +81,8 @@ class TtsService {
   /// iOS 侧同时把 category 设成 playback，避免静音键把播报吃掉。
   bool _ctxApplied = false;
 
-  bool get isReady => _ready;
-  bool get isBusy => _engine.isBusy;
+  bool get isReady => _moss.isLoaded;
+  bool get isBusy => _moss.isBusy;
   Object? get lastError => _lastError;
 
   /// 会话配置：把播放通道拉回「媒体 + 系统路由」。
@@ -129,42 +131,6 @@ class TtsService {
     }
   }
 
-  /// 资源包目录：优先应用私有 support（正式下载落点），回退外部私有（开发期 adb push）。
-  Future<Directory> _modelDir() async {
-    final support = await getApplicationSupportDirectory();
-    final inner = Directory('${support.path}/models/$_packageId');
-    if (await File('${inner.path}/kokoro-v1.0.onnx').exists()) return inner;
-    final ext = await getExternalStorageDirectory();
-    if (ext != null) {
-      final dev = Directory('${ext.path}/models/$_packageId');
-      if (await File('${dev.path}/kokoro-v1.0.onnx').exists()) return dev;
-    }
-    return inner;
-  }
-
-  Future<bool> ensureReady() async {
-    if (_ready) return true;
-    if (_loading) return false;
-    _loading = true;
-    try {
-      final dir = await _modelDir();
-      if (!await File('${dir.path}/kokoro-v1.0.onnx').exists()) {
-        _lastError = 'model missing';
-        return false;
-      }
-      await _engine.ensureLoaded(dir.path);
-      // 音素表按语言懒加载：7 张表全读进来要几十 MB 堆，
-      // 用户一次只说一种语言，没必要。
-      _ready = true;
-      return true;
-    } catch (e) {
-      _lastError = e;
-      return false;
-    } finally {
-      _loading = false;
-    }
-  }
-
   /// 按脚本猜语言：假名→ja、天城文→hi、汉字→zh，其余按拉丁系默认 en。
   ///
   /// 拉丁系（en/es/fr/it/pt）光看字形分不出来，这时候要靠调用方传 [lang]
@@ -186,11 +152,11 @@ class TtsService {
     return 'en';
   }
 
-  /// 播报一段文字。Kokoro 支持 8 种语言（中文走 [ZhG2p]，其余走 [TtsG2p]）。
+  /// 播报一段文字。路由见 [ttsRouteFor]，用户不选引擎。
   ///
   /// [lang] 不传就按脚本猜；拉丁系语言建议由调用方传入（听译页有语言对）。
-  /// [voice] 不传就按语言取默认女声——**音色和语言必须匹配**，用中文音色念英文
-  /// 只会得到一堆噪音，所以这里不做「跨语言借用音色」。
+  /// [voice] 只对中文引擎有效，不传就用默认音色。
+  /// [speed] 目前没有引擎支持变速，保留签名给后续 Supertonic 用。
   Future<TtsOutcome> speak(
     String text, {
     String? lang,
@@ -200,47 +166,68 @@ class TtsService {
     final content = text.trim();
     if (content.isEmpty) return TtsOutcome.unsupported;
     final l = lang ?? detectLang(content);
-    // Kokoro 只有 8 种语言。目标语不在里面时，phonemize 会拿到一张不存在的
-    // 音素表 —— 那是「不支持」，不是「合成失败」，文案要能指向用户能做的事。
-    if (l != 'zh' && !TtsG2p.languages.contains(l)) return TtsOutcome.unsupported;
-    final v = voice ?? TtsG2p.defaultVoice[l] ?? TtsG2p.defaultVoice['zh']!;
-    if (_engine.isBusy) return TtsOutcome.busy;
+    if (isBusy) return TtsOutcome.busy;
+
     // 从这里到出声之前，UI 都要显示「合成中」。放在 isBusy 判断之后：
     // 上一句还在合成时直接返回 busy，不该把按钮点亮。
     preparing.value = content;
     try {
-      if (!await ensureReady()) return TtsOutcome.noModel;
-      _lastError = null;
-      await _applyAudioContext();
-      final phonemes = l == 'zh'
-          ? (await ZhG2p.load()).phonemize(content)
-          : (await TtsG2p.load(l)).phonemize(content);
-      if (phonemes.isEmpty) return TtsOutcome.unsupported;
-      final pcm = await _engine.synthesize(phonemes, voice: v, speed: speed);
-      if (pcm.isEmpty) return TtsOutcome.unsupported;
-      final wav = KokoroTtsEngine.toWav(pcm);
-      await _player.stop();
-      _markSilent();
-      // **不要**在这里重设音频上下文。`setAudioContext` 是进程级的，
-      // 重设的一瞬间会打断正在录的 AudioRecord —— 用户一边说话一边听译文时，
-      // 表现就是「播报那几秒完全没录到」。兜底挪进 [_play]：只有真的播不出
-      // 来才 force 一次。
-      await _play(wav);
-      // 播报中：UI 把这条气泡的喇叭换成波形并禁掉点击。
-      speaking.value = content;
-      // 播放结束靠时长自己算，不依赖 onPlayerComplete —— 上一句被 stop 打断时
-      // 那个事件会迟到，正好把下一句的状态清掉，屏幕上就闪一下。
-      final ms = pcm.length * 1000 ~/ KokoroTtsEngine.sampleRate;
-      _endTimer?.cancel();
-      _endTimer = Timer(Duration(milliseconds: ms + 200), _markSilent);
-      return TtsOutcome.playing;
+      switch (ttsRouteFor(l)) {
+        case TtsRoute.zh:
+          return await _speakViaMoss(content, voice: voice);
+        case TtsRoute.multi:
+          // Supertonic-3 引擎尚未接入。语种本身是支持的，但此刻没有能出声的
+          // 后端 —— 判 unsupported 而不是 noModel，避免 UI 引导用户去下载一个
+          // 下载完也播不了的包。
+          return TtsOutcome.unsupported;
+        case TtsRoute.unsupported:
+          return TtsOutcome.unsupported;
+      }
     } catch (e) {
       _lastError = e;
-      _markSilent();
       return TtsOutcome.failed;
     } finally {
       if (preparing.value == content) preparing.value = null;
     }
+  }
+
+  /// 中文走 MOSS-Nano。
+  ///
+  /// 没有备用引擎了（Kokoro 已退役），所以这里要把「为什么播不了」区分清楚：
+  /// - 平台不支持（当前只有 Android 有原生实现）→ [TtsOutcome.unsupported]
+  /// - 机型内存不够 / 包没下 / int8 图建会话失败 → [TtsOutcome.noModel]
+  Future<TtsOutcome> _speakViaMoss(String content, {String? voice}) async {
+    if (!MossTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
+    if (!await MossTtsEngine.isAvailable()) return TtsOutcome.noModel;
+    if (!await _moss.ensureLoaded()) return TtsOutcome.noModel;
+
+    _lastError = null;
+    await _applyAudioContext();
+    final pcm = await _moss.synthesize(
+      content,
+      voice: voice ?? MossTtsEngine.defaultVoice,
+    );
+    if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
+    // 响度按 MOSS 实测峰值归一（0.43 → 0.9），sampleRate 按引擎实际值传，
+    // 48 kHz 直接给播放器，不在 Dart 侧重采样（重采样引入的混叠比省下的
+    // 内存更值得避免）。
+    final samples = PcmUtils.normalizeForPlayback(pcm.samples);
+    final wav = PcmUtils.toWav(samples, sampleRate: pcm.sampleRate);
+    await _player.stop();
+    _markSilent();
+    // **不要**在这里重设音频上下文。`setAudioContext` 是进程级的，
+    // 重设的一瞬间会打断正在录的 AudioRecord —— 用户一边说话一边听译文时，
+    // 表现就是「播报那几秒完全没录到」。兜底挪进 [_play]：只有真的播不出
+    // 来才 force 一次。
+    await _play(wav);
+    // 播报中：UI 把这条气泡的喇叭换成波形并禁掉点击。
+    speaking.value = content;
+    // 播放结束靠时长自己算，不依赖 onPlayerComplete —— 上一句被 stop 打断时
+    // 那个事件会迟到，正好把下一句的状态清掉，屏幕上就闪一下。
+    final ms = samples.length * 1000 ~/ pcm.sampleRate;
+    _endTimer?.cancel();
+    _endTimer = Timer(Duration(milliseconds: ms + 200), _markSilent);
+    return TtsOutcome.playing;
   }
 
   void _markSilent() {
@@ -276,17 +263,24 @@ class TtsService {
     }
   }
 
-  /// 预热：进翻译页就把 325MB 的会话建起来，别等用户点了喇叭才开始转。
+  /// 预热：进翻译页就把中文引擎的会话建起来，别等用户点了喇叭才开始转。
   ///
-  /// 失败静默 —— 真正点播报时 `speak` 会用同一套判断给出 `noModel` 提示。
-  Future<void> warmUp() async {
+  /// [lang] 只区分「中文 / 其他」——非中文的引擎还没接入，预热没有意义。
+  /// 失败静默，真正点播报时 `speak` 会用同一套判断给出提示。
+  Future<void> warmUp({String? lang}) async {
     try {
-      await ensureReady();
+      if (ttsRouteFor(lang ?? 'zh') != TtsRoute.zh) return;
+      if (!MossTtsEngine.isPlatformSupported) return;
+      if (!await MossTtsEngine.isAvailable()) return;
+      await _moss.ensureLoaded();
     } catch (_) {}
   }
 
   Future<void> stop() async {
     _markSilent();
+    // 原生生成循环也要打断：只停播放器的话，模型会继续跑完这句
+    // （375 帧最长 30 s），下一句点播报会直接撞 busy。
+    if (_moss.isBusy) await _moss.cancel();
     final p = _playerOrNull;
     if (p == null) return;
     await p.stop();
@@ -297,7 +291,6 @@ class TtsService {
     await _playerOrNull?.dispose();
     _playerOrNull = null;
     _ctxApplied = false;
-    await _engine.dispose();
-    _ready = false;
+    await _moss.dispose();
   }
 }

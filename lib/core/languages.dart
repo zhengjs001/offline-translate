@@ -17,16 +17,17 @@ class Language {
 }
 
 class Languages {
-  /// 端侧 TTS（Kokoro-82M）能出声的 8 种语言，顺序即语种列表的置顶顺序。
+  /// 语种列表置顶的 8 种，顺序即选择器里最前面的 8 条。
   ///
-  /// 59 种语言里只有这 8 种点喇叭能念出来，其余 51 种 ML Kit 能翻译但合成不了
-  /// （`TtsService.speak` 会返回 `TtsOutcome.unsupported`）。所以把「能读」的
-  /// 语种顶到选择器最前面，用户不用在 59 条里翻找；顺序是产品定死的
+  /// 这 8 种都在端侧播报的覆盖范围内（`zh` 由 MOSS 承担，其余 7 种属于多语种包
+  /// 的 31 种）。59 条里把它们顶到最前，用户不用翻找；顺序是产品定死的
   /// 中→英→日→法→西→葡→意→印，改动需同步 [fallback] 前 8 条。
+  ///
+  /// 没有把多语种包覆盖的 31 种全部前置：全置顶等于没有主次。
   static const List<String> ttsFirst = ['zh', 'en', 'ja', 'fr', 'es', 'pt', 'it', 'hi'];
 
   static const List<Language> fallback = [
-    // —— 端侧 TTS 支持的 8 种语言置顶（顺序同 ttsFirst） ——
+    // —— 端侧播报覆盖内的 8 种常用语言置顶（顺序同 ttsFirst） ——
     Language('zh', '中文', 'Chinese'),
     Language('en', '英语', 'English'),
     Language('ja', '日语', 'Japanese'),

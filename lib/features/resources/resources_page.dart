@@ -229,12 +229,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
 
   /// 多语种 TTS 包的 UI id 见 [kMultiTtsPkgId]（与路由表同源，不在这里再写一份）。
   /// 中文包沿用旧别名 `tts`，由 index 里 `default: true` 的那条决定是谁 ——
-  /// 所以中文引擎从 Kokoro 换到 MOSS 时，这里和 UI 都不用改，只翻 index。
+  /// 所以以后换中文引擎时，这里和 UI 都不用改，只翻 index。
 
   /// 卡片上显示的模型名（Toast 与体积兜底共用）。
   static String _pkgName(String id) => switch (id) {
         'asr' => 'Qwen3-ASR 0.6B',
-        'tts' => 'Kokoro-82M',
+        'tts' => 'MOSS-TTS-Nano',
         kMultiTtsPkgId => 'Supertonic-3',
         _ => id,
       };
@@ -389,7 +389,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         _fixedCard(p: p, id: 'asr', meta: [
                           ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
-                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: 'Kokoro-82M'),
+                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: 'MOSS-TTS-Nano'),
                         _fixedCard(p: p, id: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
@@ -545,12 +545,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
     // done
     // 原型 L1844-1845 / L1934：按包大小输出占用 MB；接入真实引擎后取实际包体量。
-    // 引擎没给数（一期桩 / 测试）时用实测桩值兜底：ASR 1100 MB、TTS 337 MB，
+    // 引擎没给数（一期桩 / 测试）时用实测桩值兜底：ASR 1100 MB、中文 TTS 232 MB，
     // 与卡片规格文案保持一致（原型早期估的 512 / 170 已过时）。
     final usedMb = _state.usedMB(id) ??
         switch (id) {
           'asr' => 1100,
-          'tts' => 337,
+          'tts' => 232,
           kMultiTtsPkgId => 383,
           _ => 0,
         };
