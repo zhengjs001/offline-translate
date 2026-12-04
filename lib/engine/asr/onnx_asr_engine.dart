@@ -105,7 +105,11 @@ class OnnxAsrEngine {
   bool _busy = false;
 
   /// 打开后把各阶段耗时打到 logcat（真机定位慢在哪一段用，发布不开）。
-  static bool verbose = false;
+  ///
+  /// 用编译期开关而不是写死 true/false：`--dart-define=ASR_VERBOSE=true` 打开，
+  /// 默认 false 时它是编译期常量，整段 trace 会被 AOT 直接消掉，release 包
+  /// 一个字节的耗时开销都没有。测性能时开一次即可，不用改源码再改回来。
+  static const bool verbose = bool.fromEnvironment('ASR_VERBOSE');
 
   /// 会话参数（真机调优用）。null = 交给 ORT 自己决定。
   static int? intraOpThreads;
@@ -241,6 +245,12 @@ class OnnxAsrEngine {
     }
     Map<String, OrtValue> present = {};
     try {
+      // 音频长度是算「速度比」的分母：只有 token 数没有秒数，就判断不了
+      // 「识别 1 秒语音要几秒」，也就没法回答「边说边识别跟不跟得上」。
+      if (verbose) {
+        final secs = pcm16k.length / WhisperMel.sampleRate;
+        debugPrint('[ASR] 音频 ${secs.toStringAsFixed(2)}s (${pcm16k.length} 样本)');
+      }
       // 1) mel → encoder
       final mel = _dynEncoder ? null : _mel.compute(pcm16k);
       final trimmed = _dynEncoder ? _mel.computeTrimmed(pcm16k) : null;
