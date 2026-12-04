@@ -98,6 +98,8 @@ class AppStrings {
     'listen.recognizingN': '正在识别 {n} 句…',
     'listen.noSpeech': '没听清，请再说一次',
     'listen.skipped': '说得太快，中间一段跟不上了',
+    'listen.micReconnected': '麦克风已重连，继续说话',
+    'listen.micLost': '麦克风已断开，点一下继续',
     'face.title': '面对面翻译',
     'face.empty': '点击下方麦克风，开始对话翻译',
     // 按钮上的「谁在说」，语言名由页面按当前语言对拼接（换语种后要跟着变）。
@@ -413,6 +415,8 @@ class AppStrings {
     'listen.recognizingN': 'Recognizing {n} more…',
     'listen.noSpeech': 'Did not catch that, please try again',
     'listen.skipped': 'Speaking too fast, one segment was skipped',
+    'listen.micReconnected': 'Microphone reconnected, keep talking',
+    'listen.micLost': 'Microphone disconnected, tap to resume',
     'face.title': 'Face-to-Face',
     'face.empty': 'Tap a mic below to start the conversation',
     'face.me': 'Me',

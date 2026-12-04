@@ -26,6 +26,7 @@ import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
 import 'listen_queue.dart';
+import 'mic_health.dart';
 import 'listen_record_bar.dart';
 import 'listen_speak.dart';
 import '../shared/proto_dialogs.dart';
@@ -83,6 +84,38 @@ class _ListenPageState extends State<ListenPage> {
 
   /// 实时 PCM 流；为 null 表示当前走的是「录音到文件」的回退路径。
   StreamSubscription<Uint8List>? _pcmSub;
+
+  /// 最后一次收到 PCM 数据的时刻。
+  ///
+  /// 录音流死掉时**不会报错、也不会结束**（`AudioRecord` 变成 DEAD_OBJECT 后
+  /// `record` 插件只是不再推数据），而录音状态和计时器都还在跑 —— 界面看起来
+  /// 一切正常，实际麦克风早就哑了。只能靠「多久没数据」这一个信号判断。
+  DateTime? _lastPcmAt;
+
+  /// 录音流看门狗：录音中每秒核对一次 [_lastPcmAt]。
+  Timer? _watchdog;
+
+  /// 本场录音里自动重建过几次流。只在新会话开始时清零：
+  /// 一场录音最多自救 [`MicHealth.maxRebuilds`] 次，再多就明说断开，别无限重连烧电。
+  int _micRebuilds = 0;
+
+  /// 正在重建流 —— 看门狗和「继续」可能同时发现流死了，别重复重建。
+  bool _micRebuilding = false;
+
+  /// 「用户希望麦克风在工作」。
+  ///
+  /// 不能拿 `_recState` 判断：`_startRecording` 里流是先开、状态后设，
+  /// 这中间的 onDone/onError 会被误判成「没在录」而放过。暂停、保存、离开页面
+  /// 都会把它置 false，自动重建只在这个标志为 true 时才动手。
+  bool _micWanted = false;
+
+  /// 多久没有 PCM 就判定流已死、一场录音最多自动重建几次。
+  ///
+  /// 判据本身在 [MicHealth]（纯函数、可单测），这里只放实例。
+  static const MicHealth _micHealth = MicHealth();
+
+  /// 看门狗检查间隔。
+  static const Duration _watchdogTick = Duration(seconds: 1);
 
   /// 待识别的句子队列。ASR 会话是单例（同时只能跑一句、且要串行用 KV 缓存），
   /// 所以只能排队，不能并发。
@@ -297,6 +330,10 @@ class _ListenPageState extends State<ListenPage> {
     AppNav.unregisterUnsaved(AppRoutes.listen);
     AsrService.instance.removeListener(_onAsrChanged);
     _timer?.cancel();
+    // 先撤意图再停看门狗：页面销毁时 cancel 流会触发 onDone，
+    // 那时再去重建麦克风就纯属浪费了。
+    _micWanted = false;
+    _stopWatchdog();
     _pcmSub?.cancel();
     _vad.onSegment = null;
     // 页面没了就没人消费队列了，留着只会让 worker 往死掉的 State 里 setState。
@@ -409,16 +446,14 @@ class _ListenPageState extends State<ListenPage> {
       _queued = 0;
       _vad.reset();
       _vad.onSegment = _enqueueSegment;
+      // 新会话：允许重新自动救流（上一场用掉的重建次数不算到这一场）。
+      _micWanted = true;
+      _micRebuilds = 0;
 
       // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
       try {
         final stream = await _rec.startStream(kSpeechRecordConfig);
-        _pcmSub = stream.listen(
-          (bytes) => _vad.add(pcm16ToFloat32(bytes)),
-          // 单块解码失败不该终止整场录音，VAD 会自然地把这段当静音。
-          onError: (_) {},
-          cancelOnError: false,
-        );
+        _attachStream(stream);
         // 上一次可能走过文件回退，路径不清会让 [_fileMode] 误判。
         _recPath = null;
       } catch (_) {
@@ -439,11 +474,13 @@ class _ListenPageState extends State<ListenPage> {
         _seconds = 0;
       });
       _startTimer();
+      _startWatchdog();
       // 必须在**还在前台**的这一刻拉起 microphone 类型的前台服务：
       // Android 14 起，应用不可见时启动这类服务会被系统直接拒绝。
       // 晚一步就只能录到前台这一段，切后台立刻哑掉。
       unawaited(MicForeground.start(text: '正在同声传译'));
     } catch (_) {
+      _micWanted = false;
       if (mounted) showProtoToast(context, context.t('listen.recFailed'));
     }
   }
@@ -502,6 +539,27 @@ class _ListenPageState extends State<ListenPage> {
     if (mounted) setState(() => _partial = null);
   }
 
+  /// 识别一句，失败重试一次。
+  ///
+  /// ASR 会话是进程级单例，`busy` / `not loaded` 这类瞬时错误重试一次就能过；
+  /// 以前直接丢弃，表现就是「说了一句，什么都没发生」，而且不留任何痕迹。
+  Future<AsrResult> _transcribeWithRetry(
+    Float32List pcm, {
+    String? srcLang,
+    void Function(String text, int tokens)? onPartial,
+  }) async {
+    for (var attempt = 1; ; attempt++) {
+      try {
+        return await _asr.transcribe(pcm, srcLang: srcLang, onPartial: onPartial);
+      } catch (e) {
+        if (attempt >= 2) rethrow;
+        debugPrint('[listen] asr 第 $attempt 次失败，重试：$e');
+        // 给引擎一拍时间收尾（上一个 finally 正在释放 KV）。
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+      }
+    }
+  }
+
   /// 识别一句 → 翻译 → 上屏。任何一步失败都只影响这一句，不打断后面的队列。
   Future<void> _recognizeOne(Float32List pcm) async {
     // 源语必须在识别**之前**拿到：它要传给 ASR 强制出字（说了泰语也按英语解），
@@ -509,7 +567,7 @@ class _ListenPageState extends State<ListenPage> {
     final pair = AppScope.of(context).langPair(AppRoutes.listen);
     String src;
     try {
-      final r = await _asr.transcribe(
+      final r = await _transcribeWithRetry(
         pcm,
         srcLang: pair.$1,
         onPartial: (text, _) {
@@ -521,7 +579,10 @@ class _ListenPageState extends State<ListenPage> {
         },
       );
       src = r.text;
-    } catch (_) {
+    } catch (e) {
+      // 以前这里是空 catch，一句话凭空消失、连日志都没有。留痕才能区分
+      // 「模型没听清」和「引擎真的报错了」。
+      debugPrint('[listen] asr failed: $e');
       return;
     }
     if (!mounted || src.isEmpty) return;
@@ -585,6 +646,10 @@ class _ListenPageState extends State<ListenPage> {
   Future<void> _pauseRecording() async {
     if (_recState != 'recording') return;
     _timer?.cancel();
+    // 先关意图，再停麦克风：否则 stop/pause 触发的 onDone 会把这次正常的
+    // 停止当成「流意外中断」，转头又去重建一条流。
+    _micWanted = false;
+    _stopWatchdog();
     setState(() => _recState = 'paused');
 
     try {
@@ -623,15 +688,140 @@ class _ListenPageState extends State<ListenPage> {
   /// 初始化逻辑，继续用会把已攒的缓冲和计时清掉。
   Future<void> _resumeRecording() async {
     if (_recState != 'paused') return;
+    // 先要意图再开流：_reopenMic 里若走重建，onDone/onError 的恢复逻辑要能认
+    // 「现在确实在录」。
+    _micWanted = true;
     final ok = await _reopenMic();
     if (!mounted) return;
     if (!ok) {
+      _micWanted = false;
       showProtoToast(context, context.t('listen.recFailed'));
       return; // 停在 paused，用户可再点一次
     }
     setState(() => _recState = 'recording');
     _startTimer();
+    _startWatchdog();
     unawaited(MicForeground.update('正在同声传译'));
+  }
+
+  /// 订阅一条新的 PCM 流。
+  ///
+  /// 三个回调都要接：`onData` 刷新「还活着」的时间戳，`onError` 与 `onDone`
+  /// 都走同一套恢复逻辑。**旧实现只写了 `onError: (_) {}`**，等于把「录音已经
+  /// 死了」这件事整个吞掉 —— 用户看到的是「界面还在录，却再也不出字」。
+  void _attachStream(Stream<Uint8List> stream) {
+    unawaited(_pcmSub?.cancel());
+    _lastPcmAt = DateTime.now();
+    _pcmSub = stream.listen(
+      (bytes) {
+        _lastPcmAt = DateTime.now();
+        _vad.add(pcm16ToFloat32(bytes));
+      },
+      // 单块解码失败不该终止整场录音，VAD 会自然地把这段当静音；
+      // 但整条流报错就别装作没看见了。
+      onError: (Object err) {
+        debugPrint('[listen] pcm stream error: $err');
+        unawaited(_recoverMic('error'));
+      },
+      onDone: () {
+        debugPrint('[listen] pcm stream done');
+        unawaited(_recoverMic('done'));
+      },
+      cancelOnError: false,
+    );
+  }
+
+  /// 丢掉旧流、重新开一条。
+  Future<bool> _startFreshStream() async {
+    try {
+      final stream = await _rec.startStream(kSpeechRecordConfig);
+      _attachStream(stream);
+      return true;
+    } catch (e) {
+      debugPrint('[listen] startStream failed: $e');
+      return false;
+    }
+  }
+
+  /// 等一段时间，看这段时间里有没有新的 PCM 进来。
+  ///
+  /// `resume()` 返回成功不代表真有音频：流已经死掉时 `record` 不会抛，
+  /// 只是继续沉默。只有「时间戳有没有前进」能区分。
+  ///
+  /// 每 50ms 看一次，拿到数据立刻返回 —— 流是好的时候「继续」几乎无感；
+  /// 只有真死了才等满 [window]。
+  Future<bool> _probeAudio(Duration window) async {
+    final before = _lastPcmAt;
+    final done = Completer<bool>();
+    final poll = Timer.periodic(const Duration(milliseconds: 50), (t) {
+      if (done.isCompleted) {
+        t.cancel();
+        return;
+      }
+      if (_micHealth.advanced(before, _lastPcmAt)) done.complete(true);
+    });
+    final timeout = Timer(window, () {
+      if (!done.isCompleted) done.complete(false);
+    });
+    final ok = await done.future;
+    poll.cancel();
+    timeout.cancel();
+    return ok;
+  }
+
+  void _startWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = Timer.periodic(_watchdogTick, (_) {
+      if (!mounted || !_micWanted || _saving || _micRebuilding) return;
+      if (!_micHealth.isDead(_lastPcmAt, DateTime.now())) return;
+      unawaited(_recoverMic('silent'));
+    });
+  }
+
+  void _stopWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = null;
+  }
+
+  /// 录音流没了：能救就救，救不动就明说断开。
+  ///
+  /// 触发来源三种：看门狗发现长时间没数据、流报错、流正常结束。都走同一条路，
+  /// 因为对用户来说没区别 —— 都是「麦克风不出声了」。
+  Future<void> _recoverMic(String reason) async {
+    if (!mounted || !_micWanted || _saving || _micRebuilding) return;
+    // 文件回退模式没有流可重建，交给 stop() 时整段识别。
+    if (_fileMode) return;
+
+    if (!_micHealth.canRebuild(_micRebuilds)) {
+      // 连续救不回来：停止假装在录，让用户自己决定要不要继续。
+      debugPrint('[listen] mic lost after $_micRebuilds rebuilds ($reason)');
+      _micWanted = false;
+      _stopWatchdog();
+      unawaited(_pcmSub?.cancel());
+      _pcmSub = null;
+      if (mounted) {
+        setState(() => _recState = 'paused');
+        showProtoToast(context, context.t('listen.micLost'));
+      }
+      return;
+    }
+
+    _micRebuilding = true;
+    _micRebuilds++;
+    debugPrint('[listen] mic recover #$_micRebuilds ($reason)');
+    try {
+      unawaited(_pcmSub?.cancel());
+      _pcmSub = null;
+      // stop 在流式模式下可能抛（没有文件可给），失败不影响后面的重建。
+      try {
+        await _rec.stop();
+      } catch (_) {}
+      if (await _startFreshStream()) {
+        if (mounted) showProtoToast(context, context.t('listen.micReconnected'));
+      }
+    } finally {
+      _micRebuilding = false;
+    }
   }
 
   /// 重新拿到录音输入。返回 false 表示这次没成功（保持「已暂停」）。
@@ -644,28 +834,23 @@ class _ListenPageState extends State<ListenPage> {
         return false;
       }
     }
-    try {
-      if (_pcmSub != null) {
+    // 先试 resume。但**resume 成功不等于有声音**：流已经死掉时 record 不会抛，
+    // 界面回到「录音中」，实际一个字节都没有 —— 用户「暂停再继续」之后彻底
+    // 没反应，就是这么来的。所以 resume 之后必须探一次有没有真数据。
+    if (_pcmSub != null) {
+      try {
         await _rec.resume();
-        return true;
+        if (await _probeAudio(const Duration(milliseconds: 600))) return true;
+        debugPrint('[listen] resume 没有数据，改为重建流');
+      } catch (_) {
+        // 暂停期间蓝牙路由被别的应用抢走时 resume 会抛
+        // RecordResumeNoDeviceException —— 拿不回来，只能重建一条流。
       }
-    } catch (_) {
-      // 暂停期间蓝牙路由被别的应用抢走时 resume 会抛
-      // RecordResumeNoDeviceException —— 拿不回来，只能重建一条流。
-      // 重建后 VAD 与计时都不动：用户感知上只是「继续」。
+      unawaited(_pcmSub?.cancel());
       _pcmSub = null;
     }
-    try {
-      final stream = await _rec.startStream(kSpeechRecordConfig);
-      _pcmSub = stream.listen(
-        (bytes) => _vad.add(pcm16ToFloat32(bytes)),
-        onError: (_) {},
-        cancelOnError: false,
-      );
-      return true;
-    } catch (_) {
-      return false;
-    }
+    // 重建后 VAD 与计时都不动：用户感知上只是「继续」。
+    return _startFreshStream();
   }
 
   /// 离开页面（左上角返回 / 系统返回键）。
