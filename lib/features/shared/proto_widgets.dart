@@ -483,7 +483,11 @@ class PkgProgress extends StatelessWidget {
 }
 
 /// 原型 .toast：底部提示。
-void showProtoToast(BuildContext context, String message) {
+///
+/// [bottom] 是距屏幕底部的距离。默认 110 适合底部没有控件遮挡的页面；
+/// 自带底部操作条的页面（同声听译的录音条高 196）必须传更大的值，否则提示
+/// 会正好压在用户正在按的按钮上。
+void showProtoToast(BuildContext context, String message, {double bottom = 110}) {
   final overlay = Overlay.of(context);
   final p = Tokens.of(context);
   late OverlayEntry entry;
@@ -491,7 +495,7 @@ void showProtoToast(BuildContext context, String message) {
     builder: (_) => Positioned(
       left: 0,
       right: 0,
-      bottom: 110,
+      bottom: bottom,
       child: Center(
         child: Material(
           color: Colors.transparent,

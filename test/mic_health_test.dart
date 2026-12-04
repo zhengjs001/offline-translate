@@ -51,6 +51,29 @@ void main() {
     });
   });
 
+  group('stalled（这一跳定时器有没有被解码堵住）', () {
+    test('准点到达 = 观测有效，可以正常判死', () {
+      expect(health.stalled(t0, t0), isFalse);
+    });
+
+    test('抖动 300ms 以内仍算准点', () {
+      expect(
+        health.stalled(t0, t0.add(const Duration(milliseconds: 300))),
+        isFalse,
+      );
+    });
+
+    test('迟到 2 秒 = 主 isolate 被占住过，这一跳不下判断', () {
+      // 这是「麦克风已重连」在最不该出现的时候弹出的根因：ASR 推理同步跑在
+      // 主 isolate 上，解完一句时定时器和积压的 PCM 事件一起到，先到的是
+      // 定时器 → 时间戳还是旧的 → 好流被判死 → 白重建一次、丢半句话。
+      expect(
+        health.stalled(t0, t0.add(const Duration(seconds: 2))),
+        isTrue,
+      );
+    });
+  });
+
   group('canRebuild', () {
     test('前三次允许自动重建', () {
       expect(health.canRebuild(0), isTrue);

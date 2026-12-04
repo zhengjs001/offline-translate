@@ -37,6 +37,19 @@ class MicHealth {
   bool advanced(DateTime? before, DateTime? after) =>
       before != null && after != null && after.isAfter(before);
 
+  /// 定时器比预定时间晚到多少，就认为主 isolate 刚被占住过。
+  static const Duration stallGuard = Duration(milliseconds: 600);
+
+  /// 这一跳定时器是否「失准」—— 晚到说明主 isolate 期间没在跑事件循环。
+  ///
+  /// 为什么重要：ASR 推理是同步的 native 调用，跑在**主 isolate** 上。解码一句
+  /// 的 1~3 秒里，PCM 流事件和这个看门狗定时器会一起堵在事件队列里。等解码
+  /// 结束，定时器可能先于积压的 PCM 事件被调度 —— 此时 [lastPcmAt] 还是旧的，
+  /// 按 3 秒阈值就会把一条好流判死，白 stop/restart 一次，顺手丢掉正在说的
+  /// 半句话。所以只要这一跳迟到，就当作「这段时间没观测」，重置时间戳。
+  bool stalled(DateTime scheduledFor, DateTime actual) =>
+      actual.difference(scheduledFor) > stallGuard;
+
   /// 还能不能再自动重建。
   bool canRebuild(int rebuilds) => rebuilds < maxRebuilds;
 }

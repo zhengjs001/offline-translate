@@ -1,6 +1,6 @@
 import 'dart:async';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:record/record.dart';
@@ -204,7 +204,7 @@ class _ListenPageState extends State<ListenPage> {
     };
     if (key == null) return;
     _speakWarned = true;
-    showProtoToast(context, context.t(key));
+    _toast(context.t(key));
   }
 
   bool get _asrLoading => AsrService.instance.loading;
@@ -269,7 +269,7 @@ class _ListenPageState extends State<ListenPage> {
     // 说完立刻点返回时还在解码的那句。不等它们上屏就写历史，最后 1~2 句会
     // 静默丢掉。识别一句要 1~3 秒，所以要给个提示，否则像卡死。
     if (_segments.isNotEmpty && mounted) {
-      showProtoToast(context, context.t('listen.recognizingN', {'n': '${_segments.length}'}));
+      _toast(context.t('listen.recognizingN', {'n': '${_segments.length}'}));
     }
     await _pump();
     if (!mounted || _bubbles.isEmpty) return;
@@ -433,13 +433,13 @@ class _ListenPageState extends State<ListenPage> {
 
   Future<void> _startRecording() async {
     if (!_asrReady) {
-      showProtoToast(context, context.t(_asrHintKey));
+      _toast(context.t(_asrHintKey));
       if (!_asrLoading) _warmUpAsr();
       return;
     }
     try {
       if (!await _rec.hasPermission()) {
-        if (mounted) showProtoToast(context, context.t('listen.micDenied'));
+        if (mounted) _toast(context.t('listen.micDenied'));
         return;
       }
       _segments.clear();
@@ -481,7 +481,7 @@ class _ListenPageState extends State<ListenPage> {
       unawaited(MicForeground.start(text: '正在同声传译'));
     } catch (_) {
       _micWanted = false;
-      if (mounted) showProtoToast(context, context.t('listen.recFailed'));
+      if (mounted) _toast(context.t('listen.recFailed'));
     }
   }
 
@@ -504,7 +504,7 @@ class _ListenPageState extends State<ListenPage> {
     _segments.removeRange(0, drop);
     if (!_skipToastShown && mounted) {
       _skipToastShown = true;
-      showProtoToast(context, context.t('listen.skipped'));
+      _toast(context.t('listen.skipped'));
     }
   }
 
@@ -695,7 +695,7 @@ class _ListenPageState extends State<ListenPage> {
     if (!mounted) return;
     if (!ok) {
       _micWanted = false;
-      showProtoToast(context, context.t('listen.recFailed'));
+      _toast(context.t('listen.recFailed'));
       return; // 停在 paused，用户可再点一次
     }
     setState(() => _recState = 'recording');
@@ -769,11 +769,29 @@ class _ListenPageState extends State<ListenPage> {
     return ok;
   }
 
+  /// 听译页的提示统一浮在录音条**上方**。
+  ///
+  /// [ListenRecordBar.totalHeight] 是 196，而 [showProtoToast] 默认的 bottom 110
+  /// 正好落在录音条内部，把「暂停 / 继续」两个字盖住 —— 用户正在看的按钮被挡，
+  /// 比不提示更糟。这里固定抬高到录音条之上。
+  void _toast(String message) =>
+      showProtoToast(context, message, bottom: ListenRecordBar.totalHeight + 16);
+
   void _startWatchdog() {
     _watchdog?.cancel();
+    // 记住「这一跳本该什么时候到」，用来识别主 isolate 被解码占住的时段。
+    var nextTick = DateTime.now().add(_watchdogTick);
     _watchdog = Timer.periodic(_watchdogTick, (_) {
+      final now = DateTime.now();
+      final scheduled = nextTick;
+      nextTick = now.add(_watchdogTick);
       if (!mounted || !_micWanted || _saving || _micRebuilding) return;
-      if (!_micHealth.isDead(_lastPcmAt, DateTime.now())) return;
+      if (_micHealth.stalled(scheduled, now)) {
+        // 这一跳迟到了：刚才在解码，根本没在观测，不能据此判死流。
+        _lastPcmAt = now;
+        return;
+      }
+      if (!_micHealth.isDead(_lastPcmAt, now)) return;
       unawaited(_recoverMic('silent'));
     });
   }
@@ -801,7 +819,9 @@ class _ListenPageState extends State<ListenPage> {
       _pcmSub = null;
       if (mounted) {
         setState(() => _recState = 'paused');
-        showProtoToast(context, context.t('listen.micLost'));
+        // 「麦克风已断开」是排障信息，不是产品文案：release 包里一律不弹，
+        // 界面退回「已暂停」让用户自己点继续就够了。
+        if (kDebugMode) _toast(context.t('listen.micLost'));
       }
       return;
     }
@@ -817,7 +837,10 @@ class _ListenPageState extends State<ListenPage> {
         await _rec.stop();
       } catch (_) {}
       if (await _startFreshStream()) {
-        if (mounted) showProtoToast(context, context.t('listen.micReconnected'));
+        // 自愈成功是内部动作，用户不该看见「麦克风已重连」这种系统话术 ——
+        // 客户演示时它还会正好压在暂停按钮上。只在调试包里弹。
+        debugPrint('[listen] mic recovered');
+        if (kDebugMode && mounted) _toast(context.t('listen.micReconnected'));
       }
     } finally {
       _micRebuilding = false;
@@ -904,7 +927,7 @@ class _ListenPageState extends State<ListenPage> {
       });
       _followEnd(force: true);
     } catch (_) {
-      if (mounted) showProtoToast(context, context.t('listen.recFailed'));
+      if (mounted) _toast(context.t('listen.recFailed'));
     }
   }
 
