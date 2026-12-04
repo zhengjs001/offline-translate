@@ -34,11 +34,11 @@ void main() {
     await pumpFace(tester, state);
 
     expect(find.text('点击下方麦克风，开始对话翻译'), findsOneWidget);
-    expect(find.text('我 · 中文'), findsOneWidget);
-    expect(find.text('对方 · English'), findsOneWidget);
+    // 底部两张卡片只写语种（不再带「我 / 对方」前缀），语种栏写的是同一对词，
+    // 所以每个语言名各出现两次：语种栏一次 + 对应那张卡一次。
     // 面对面是双向对话，语种栏是双箭头（swap 图标）
-    expect(find.text('中文'), findsOneWidget);
-    expect(find.text('English'), findsOneWidget);
+    expect(find.text('中文'), findsNWidgets(2));
+    expect(find.text('English'), findsNWidgets(2));
   });
 
   testWidgets('换了语种，按钮上的语言名跟着变（不是写死的「中文」）', (tester) async {
@@ -48,23 +48,25 @@ void main() {
     state.setLang(AppRoutes.face, src: 'en', tgt: 'ja');
     await tester.pumpAndSettle();
 
-    expect(find.text('我 · English'), findsOneWidget);
-    expect(find.text('对方 · 日语'), findsOneWidget);
-    expect(find.text('我 · 中文'), findsNothing, reason: '旧标签不能残留');
+    // 左卡跟着源语变成 English、右卡跟着目标语变成日语；语种栏同名各一次。
+    expect(find.text('English'), findsNWidgets(2));
+    expect(find.text('日语'), findsNWidgets(2));
+    expect(find.text('我 · English'), findsNothing, reason: '旧前缀不能残留');
   });
 
   testWidgets('没有语音模型时点麦克风只给提示，不会进入「正在听」', (tester) async {
     final state = AppState()..prepareReady();
     await pumpFace(tester, state);
 
-    await tester.tap(find.text('我 · 中文'));
+    // 卡片文字与语种栏重名，最后一个是底部左卡（语种栏在页面顶部）。
+    await tester.tap(find.text('中文').last);
     await tester.pump(const Duration(milliseconds: 120));
 
     final hinted = find.text('请先下载 ASR 资源包').evaluate().isNotEmpty ||
         find.text('语音模型加载中…').evaluate().isNotEmpty ||
         find.text('ASR 资源包不完整，请到资源包管理中删除后重新下载').evaluate().isNotEmpty;
     expect(hinted, isTrue, reason: '没模型必须明确告诉用户，而不是静默什么都不发生');
-    expect(find.text('正在听…说完停顿一下，就会自动翻译'), findsNothing,
+    expect(find.text('正在听…'), findsNothing,
         reason: '模型没就绪却显示在听，是骗人');
 
     // toast 自带 1.8s 定时器，测试结束前要走完，否则会被判「Timer 仍挂起」。

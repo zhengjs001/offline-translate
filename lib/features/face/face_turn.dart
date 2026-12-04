@@ -31,31 +31,78 @@ class FaceTurn {
   ) =>
       (right: side == right, src: src, mt: mt, lang: lang);
 
-  /// 一轮收尾用的 VAD 参数。
+  /// 切句与时长参数。
   ///
-  /// hangover 是听译页（600ms）的两倍：面对面是短句轮流，说完通常会停一下等
-  /// 对方反应或想一想，600ms 会把一句话劈成两半；1.2s 才等得到真正的句尾。
-  /// 上限 15s 兜住「一直说不停」——ASR 的 mel 顶到 30s 之后的内容会直接丢。
-  static const int hangoverMs = 1200;
-  static const int maxSegmentMs = 15000;
+  /// 改版后「一轮」的边界由用户点按钮决定，VAD 只负责切**识别单元**，所以
+  /// 三个切句参数全部与听译页对齐（见方案 3.2）：
+  ///
+  /// - [hangoverMs] 600：句尾静音判定。旧版是 1200，理由是「一句 = 一个人
+  ///   说完一轮」，要等对方反应；现在一轮由按钮划界，1200 只会让每句多等
+  ///   0.6 秒，出字延迟从约 2.1s 涨到 2.7s。
+  /// - [maxSegmentMs] 12000：ASR 的 mel 顶到 30s 之后的内容会直接丢，留一半
+  ///   余量给切点误差。
+  /// - [softCutMs] 4000：说到 4 秒后遇到句中能量低谷（换气、逗号）就先收句。
+  ///   旧版面对面刻意关掉它，原因是「提前切会把一轮拆成两半」——那条前提在
+  ///   手动模式下已不成立，打开后出字明显更跟手。
+  static const int hangoverMs = 600;
+  static const int maxSegmentMs = 12000;
+  static const int softCutMs = 4000;
 
   /// 点了麦克风却始终没出声：多久自动收回。
   ///
   /// 不收的话麦克风一直开着耗电，屏上也一直显示「正在听」，用户以为卡死了。
   static const Duration silenceTimeout = Duration(seconds: 10);
 
+  /// 手动模式独有的兜底：忘点按钮时 5 分钟自动收尾。
+  ///
+  /// 不设上限的话，一路录下去既吃内存（每句 PCM 都要留在队列里等识别），
+  /// 又会让用户一直等着一个永远不会自己到来的结果。
+  static const Duration hardLimit = Duration(minutes: 5);
+
+  /// 把逐句识别结果拼成整段文本。
+  ///
+  /// 中文直接相接；两侧都是拉丁字母/数字时补一个空格 —— VAD 软切会把
+  /// "how are you" 切成 "how are" + "you"，不补空格就成了 "how areyou"。
+  static String joinSegments(Iterable<String> parts) {
+    bool latin(int c) =>
+        (c >= 0x30 && c <= 0x39) || // 0-9
+        (c >= 0x41 && c <= 0x5A) || // A-Z
+        (c >= 0x61 && c <= 0x7A); // a-z
+
+    final out = StringBuffer();
+    for (final raw in parts) {
+      final t = raw.trim();
+      if (t.isEmpty) continue;
+      if (out.isNotEmpty) {
+        final prev = out.toString();
+        if (latin(prev.codeUnitAt(prev.length - 1)) && latin(t.codeUnitAt(0))) {
+          out.write(' ');
+        }
+      }
+      out.write(t);
+    }
+    return out.toString();
+  }
+
+  /// 浮层右上角的计时文案：mm:ss。
+  static String clock(Duration d) {
+    final m = d.inMinutes.toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
   /// 这一侧的固定标识（= [row] 的 right 值），UI 上区分左右。
   static bool isRight(String side) => side == right;
 
-  /// 接外设时自动播报哪几轮：**两侧都播**。
+  /// 自动播报哪几轮：**两侧都播**。
   ///
   /// 早先只播对方那一轮（我说的译文本来是给对方听的，念进自己耳机像自说自话）。
   /// 但那是在「一人一只耳机、各听各的」的前提下才成立；实际用起来更多是
   /// 「手机放桌上、一个人戴耳机」或者单耳耳机换来换去，只播一半就会出现
   /// 「我这边没声音，以为坏了」。产品决定统一都念。
   ///
-  /// 前提仍然是**必须接了外设**（见 `_autoSpeak`）：外放的声音会被同一台手机
-  /// 的麦克风收进去，下一轮就变成自己念给自己听。
+  /// **不要求接耳机**：面对面是收麦之后才播，麦克风已关，外放不会被录进下一轮
+  /// （见 `FacePage._autoSpeak`）。这里只决定「播哪几轮」，不再参与外设判断。
   static bool shouldAutoSpeak(String side) => true;
 
   /// 历史条目的摘要：面对面是双向对话，语言对用双箭头。

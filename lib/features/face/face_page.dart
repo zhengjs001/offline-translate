@@ -27,13 +27,12 @@ import 'face_turn.dart';
 
 /// 高保真原型 s-face：双向语种栏 + 双列对话气泡 + 左右双麦克风，1:1 还原。
 ///
-/// 管线：点一侧麦克风 → 录这一侧说的话 → VAD 判定「说完了」（停顿 1.2s）→
-/// 收麦 → Qwen3-ASR 识别 → 管线 A 翻译 → 上屏 → **接了耳机时**自动用对方的
-/// 语言念出来。
+/// 管线：点某一侧麦克风 → 边说边识别（VAD 切句 + token 流式，与听译同一条）→
+/// 点「点击翻译」→ 收麦 → 补尾巴 → 管线 A 整段翻译 → 上屏 → **不要求耳机**，
+/// 直接用对方的语言念出来。
 ///
-/// 为什么收麦之后才播报：手机麦克风就在扬声器旁边，边播边录会把译文原封不动
-/// 录进下一轮，变成「自己念给自己听」。所以「说」和「播」必须严格错开 ——
-/// 一轮结束才播，播报期间不收音。
+/// 「说」和「播」仍然严格错开：播报发生在收麦之后，麦克风已经关了，所以外放
+/// 不会被录进下一轮。这正是面对面可以不带耳机播报、听译页却必须接耳机的原因。
 class FacePage extends StatefulWidget {
   const FacePage({super.key});
 
@@ -49,9 +48,23 @@ class _FacePageState extends State<FacePage> {
   /// 正在收音的一侧（left / right）；null 表示没在录。
   String? _activeSide;
 
-  /// 识别中的中间结果，显示成最后一条临时行。
-  String? _partial;
-  String? _partialSide;
+  /// 这一轮固化的说话方与语种方向。
+  ///
+  /// 收尾时 [_activeSide] 要先清空（底部按钮得立刻复原），但识别队列还在跑，
+  /// 语种不能跟着一起丢 —— 否则最后半句会拿错源语，整段报废。
+  String _turnSide = FaceTurn.left;
+  String _turnFrom = '';
+  String _turnTo = '';
+
+  /// 已经识别完的句子，按说话顺序累积。浮层里显示它们拼起来的整段。
+  final List<String> _sentences = [];
+
+  /// 当前正在流式解码的那一句（onPartial 每解出一个 token 刷新一次）。
+  String _live = '';
+
+  /// 待识别的音频段。ASR 是进程级单例、串行执行，只能一段一段来。
+  final List<Float32List> _queue = [];
+  bool _draining = false;
 
   /// 识别 + 翻译进行中。这期间不许开新的一轮：ASR 会话是串行的，
   /// 硬插进来只会两边一起卡。
@@ -71,10 +84,20 @@ class _FacePageState extends State<FacePage> {
   final TranslatorEngine _mt = MlkitTranslatorEngine();
   late final PipelineA _pipeline = PipelineA(_mt);
 
-  /// 没出声的兜底计时器。
-  Timer? _watchdog;
-  DateTime? _turnStart;
-  DateTime? _lastVoiceSeen;
+  /// 计时刷新（每秒一次，驱动浮层右上角的 mm:ss）。
+  Timer? _tick;
+
+  /// 5 分钟兜底：手动模式没人点按钮时会一直录下去。
+  Timer? _hardStop;
+
+  DateTime? _recStart;
+  Duration _elapsed = Duration.zero;
+
+  /// 一句话都没说的起点：点下麦克风后一直不开口就自动收回。
+  DateTime? _silenceSince;
+
+  /// 浮层正文的滚动位置（内容超出 3 行时用）。
+  final ScrollController _textScroll = ScrollController();
 
   final ScrollController _scroll = ScrollController();
 
@@ -139,10 +162,12 @@ class _FacePageState extends State<FacePage> {
   void dispose() {
     AppNav.unregisterUnsaved(AppRoutes.face);
     AsrService.instance.removeListener(_onAsrChanged);
-    _watchdog?.cancel();
+    _tick?.cancel();
+    _hardStop?.cancel();
     _pcmSub?.cancel();
     _vad?.onSegment = null;
     _scroll.dispose();
+    _textScroll.dispose();
     // 播报中的 TTS 不会自己停：离开页面还在念，用户以为关不掉了。
     unawaited(TtsService.instance.stop());
     _recorder?.dispose();
@@ -151,19 +176,17 @@ class _FacePageState extends State<FacePage> {
 
   // ───────────────────────── 录音与一轮对话 ─────────────────────────
 
-  /// 点某一侧的麦克风：开始说；再点同一边 = 放弃这一轮。
+  /// 点某一侧的麦克风：立刻开始录这一段（手动模式，不再靠静音自动断句）。
+  ///
+  /// 与旧版最大的区别：这里不再「点同一边 = 放弃」，也不再在一轮中途换边。
+  /// 一段只由底部那颗「点击翻译」结束 —— 录音时两侧卡片已经换成单按钮，
+  /// 用户没有第二个可点的入口，所以这里只需要挡住重入。
   Future<void> _onMicTap(String side) async {
-    if (_activeSide == side) {
-      await _cancelTurn();
-      return;
-    }
-    if (_thinking) return; // 上一轮还在识别，等它出结果
-    // 换边说：先把当前这一轮收掉（不识别，直接丢），再开新的。
-    if (_activeSide != null) await _stopMic();
-    await _startTurn(side);
+    if (_thinking || _activeSide != null) return;
+    await _beginTurn(side);
   }
 
-  Future<void> _startTurn(String side) async {
+  Future<void> _beginTurn(String side) async {
     // 正在播报上一句：先停，否则这一轮会把译文原样录进去。
     await TtsService.instance.stop();
     if (!mounted) return;
@@ -174,102 +197,203 @@ class _FacePageState extends State<FacePage> {
       return;
     }
 
+    final pair = AppScope.of(context).langPair(AppRoutes.face);
+    final dir = FaceTurn.langs(side, pair);
+
     try {
       if (!await _rec.hasPermission().timeout(const Duration(seconds: 3))) {
         if (mounted) showProtoToast(context, context.t('listen.micDenied'));
         return;
       }
+      // 与听译页同一套参数（见 FaceTurn.hangoverMs 的注释）：一段的边界交给
+      // 按钮，VAD 只负责切识别单元，所以不用再等 1.2 秒判句尾。
       final vad = VadSegmenter(
         hangoverMs: FaceTurn.hangoverMs,
         maxSegmentMs: FaceTurn.maxSegmentMs,
+        softCutMs: FaceTurn.softCutMs,
       );
-      // VAD 判定「这一轮说完了」→ 立刻收麦再识别（说/播必须错开）。
-      vad.onSegment = (seg) => unawaited(_finishTurn(side, seg));
+      // 切出一句就送识别。onSegment 在 add() 的调用栈里同步触发，只能入队。
+      vad.onSegment = _enqueue;
 
-      final stream = await _rec.startStream(kSpeechRecordConfig).timeout(const Duration(seconds: 5));
+      final stream = await _rec
+          .startStream(kSpeechRecordConfig)
+          .timeout(const Duration(seconds: 5));
+
+      _turnSide = side;
+      _turnFrom = dir.from;
+      _turnTo = dir.to;
+
       _vad = vad;
       _pcmSub = stream.listen(
         (bytes) => vad.add(pcm16ToFloat32(bytes)),
-        // 单块解码失败不该终止整轮，VAD 会自然地把这段当静音。
+        // 单块解码失败不该终止整段，VAD 会自然地把这段当静音。
         onError: (_) {},
         cancelOnError: false,
       );
       if (!mounted) return;
       setState(() {
         _activeSide = side;
-        _partial = null;
-        _partialSide = null;
+        _sentences.clear();
+        _live = '';
+        _queue.clear();
+        _recStart = DateTime.now();
+        _elapsed = Duration.zero;
+        _silenceSince = DateTime.now();
       });
-      _armWatchdog();
+      _startClock();
     } catch (_) {
       // 少数定制 ROM 不提供流式录音。面对面没有「录到文件」的回退路径：
-      // 一轮只有几秒，回退到文件模式等于每次都要等整段落盘，不如直接报错。
+      // 一段只有几秒，回退到文件模式等于每次都要等整段落盘，不如直接报错。
       await _stopMic();
       if (mounted) showProtoToast(context, context.t('listen.recFailed'));
     }
   }
 
-  /// 这一轮说完了：收麦 → 识别 → 翻译 → 上屏 →（有耳机时）播报。
-  Future<void> _finishTurn(String side, Float32List seg) async {
-    if (_activeSide != side) return; // 已被取消或换边
+  /// 计时 + 两个兜底：一直不开口（10s）、忘了点按钮（5min）。
+  void _startClock() {
+    _tick?.cancel();
+    _hardStop?.cancel();
+    _tick = Timer.periodic(const Duration(milliseconds: 500), (_) {
+      if (!mounted || _activeSide == null) return;
+      final start = _recStart;
+      if (start != null) {
+        setState(() => _elapsed = DateTime.now().difference(start));
+      }
+      // 一直没开口就收回麦克风；一旦有字或有声就重新计时。
+      final vad = _vad;
+      final silent = (vad == null || !vad.inSpeech) &&
+          _sentences.isEmpty &&
+          _live.isEmpty;
+      if (!silent) {
+        _silenceSince = DateTime.now();
+        return;
+      }
+      final since = _silenceSince;
+      if (since != null &&
+          DateTime.now().difference(since) >= FaceTurn.silenceTimeout) {
+        unawaited(_cancelTurn(noSpeech: true));
+      }
+    });
+    _hardStop = Timer(FaceTurn.hardLimit, () {
+      // 忘了点按钮也别一直录：到点按「点击翻译」处理，说过的话不能白说。
+      unawaited(_commitTurn());
+    });
+  }
+
+  /// VAD 切出一段 → 入队。同步回调，不能在这里 await 识别。
+  void _enqueue(Float32List seg) {
+    _queue.add(seg);
+    unawaited(_drainQueue());
+  }
+
+  /// 串行识别：一次只喂一段给 ASR（引擎 _busy 时会直接抛错）。
+  Future<void> _drainQueue() async {
+    if (_draining) return;
+    _draining = true;
+    try {
+      while (_queue.isNotEmpty) {
+        final seg = _queue.removeAt(0);
+        if (!mounted) return;
+        // 上一段的结果已经并入 _sentences，流式文本要清掉，避免重复显示。
+        setState(() => _live = '');
+        var text = '';
+        try {
+          final r = await AsrService.instance.engine.transcribe(
+            seg,
+            // 两侧各说各的语言，必须把这侧选定的源语交给 ASR 强制出字：
+            // 否则「对方·English」说了句带口音的话，LID 猜成泰语，整行就废了。
+            srcLang: _turnFrom,
+            onPartial: (partial, _) {
+              // 解码 0.28s/token，一句 5s+；边解边上屏，第一个字约 1.5s 可见。
+              if (!mounted) return;
+              setState(() => _live = partial);
+              _followText();
+            },
+          );
+          text = r.text.trim();
+        } catch (e) {
+          // 单段失败不打断整段：已经识别出的句子仍然有效。
+          debugPrint('[face] asr failed: $e');
+        }
+        if (!mounted) return;
+        setState(() {
+          _live = '';
+          if (text.isNotEmpty) _sentences.add(text);
+        });
+        _followText();
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  /// 等识别队列彻底排空（含正在跑的那一段）。
+  ///
+  /// 收尾时最怕「用户说完就点按钮」：最后半句还在 VAD 缓冲/识别中，不能丢。
+  /// 加 30 秒上限是为了防某个 ROM 上 transcribe 卡死不返回，整页跟着挂住。
+  Future<void> _waitQueueIdle() async {
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (mounted && (_queue.isNotEmpty || _draining)) {
+      if (DateTime.now().isAfter(deadline)) break;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
+  /// 点「点击翻译」：停麦 → 等末句 → 补尾巴 → 拼接 → 整段翻译 → 上屏。
+  Future<void> _commitTurn() async {
+    if (_activeSide == null) return;
+    final side = _turnSide;
+    final from = _turnFrom;
+    final to = _turnTo;
+
+    // 1. 先把最后半句切出来：用户说完没停顿就点按钮，这段还压在 VAD 缓冲里。
+    _vad?.flush();
+    // 2. 停麦。之后不再喂数据，队列里剩下的段由 _drainQueue 继续消化。
     await _stopMic();
     if (!mounted) return;
+    final start = _recStart;
     setState(() {
       _activeSide = null;
       _thinking = true;
-      _partialSide = side;
-      _partial = '';
+      if (start != null) _elapsed = DateTime.now().difference(start);
     });
 
-    final pair = AppScope.of(context).langPair(AppRoutes.face);
-    final dir = FaceTurn.langs(side, pair);
-    var src = '';
-    try {
-      final r = await AsrService.instance.engine.transcribe(
-        seg,
-        // 两侧各说各的语言，必须把这侧选定的源语交给 ASR 强制出字：
-        // 否则「对方·English」说了句带口音的话，LID 猜成泰语，整行就废了。
-        srcLang: dir.from,
-        onPartial: (text, _) {
-          // 解码 0.28s/token，一句话 5s+；边解边上屏，第一个字约 1.5s 可见。
-          if (!mounted) return;
-          setState(() => _partial = text);
-        },
-      );
-      src = r.text;
-    } catch (_) {
-      src = '';
-    }
+    // 3. 等在跑的那一句和队列全部解完 —— 半句不能说丢就丢。
+    await _waitQueueIdle();
     if (!mounted) return;
+
+    final parts = List<String>.from(_sentences);
+    final src = FaceTurn.joinSegments(parts);
     if (src.isEmpty) {
       setState(() {
         _thinking = false;
-        _partial = null;
-        _partialSide = null;
+        _sentences.clear();
+        _live = '';
       });
+      showProtoToast(context, context.t('face.noSpeech'));
       return;
     }
 
-    // 原话先上屏（译文留空占位），别让用户盯着转圈等 MT。
+    // 4. 原话先上屏（译文留空占位），别让用户盯着转圈等 MT。
     var index = -1;
     setState(() {
       index = _rows.length;
-      _rows.add(FaceTurn.row(side, src, '', dir.to));
-      _partial = null;
-      _partialSide = null;
+      _rows.add(FaceTurn.row(side, src, '', to));
+      _sentences.clear();
+      _live = '';
     });
     _followEnd(force: true);
 
-    var mt = '';
-    try {
-      final t = await _pipeline.translateText(
-        src,
-        sourceLang: dir.from,
-        targetLang: dir.to,
-      );
-      mt = t.translation ?? '';
-    } catch (_) {
-      // 无 GMS / 语种模型缺失：保留原文，译文标成不可用。
+    // 5. 整段翻。管线 A 有长度上限，一次送几百字可能翻不动，退回按句翻再拼。
+    var mt = await _translate(src, from: from, to: to);
+    if (mt.isEmpty && parts.length > 1) {
+      final outs = <String>[];
+      for (final p in parts) {
+        final one = await _translate(p, from: from, to: to);
+        if (one.isEmpty) break;
+        outs.add(one);
+      }
+      mt = FaceTurn.joinSegments(outs);
     }
     if (!mounted) return;
     // 译文和原文一模一样 = 这句其实没翻（用户在「对方」那侧说了中文，MT 拿着
@@ -278,25 +402,34 @@ class _FacePageState extends State<FacePage> {
     if (mt.trim() == src.trim()) mt = '';
     final filled = mt.isEmpty ? '—' : mt;
     setState(() {
-      _rows[index] = FaceTurn.row(side, src, filled, dir.to);
+      _rows[index] = FaceTurn.row(side, src, filled, to);
       _thinking = false;
     });
-    // 两侧都念（见 FaceTurn.shouldAutoSpeak）：我方说的话译成对方语言要念出来，
-    // 对方说的话译回来也要念 —— 只播一半会让人以为播报坏了。
-    if (FaceTurn.shouldAutoSpeak(side)) unawaited(_autoSpeak(filled, dir.to));
+    if (FaceTurn.shouldAutoSpeak(side)) unawaited(_autoSpeak(filled, to));
   }
 
-  /// 自动播报译文（两侧都播，但必须接了耳机 / 外设）。
+  /// 单次翻译，失败返回空串（由调用方决定是否按句重试）。
+  Future<String> _translate(String src, {required String from, required String to}) async {
+    try {
+      final t = await _pipeline.translateText(src, sourceLang: from, targetLang: to);
+      return t.translation?.trim() ?? '';
+    } catch (_) {
+      // 无 GMS / 语种模型缺失：交给上层兜底。
+      return '';
+    }
+  }
+
+  /// 自动播报译文（两侧都播，**不要求接耳机**）。
   ///
-  /// **必须接外设才念**：外放的声音会被同一台手机的麦克风收进去，下一轮就变成
-  /// 「自己念给自己听」。没接耳机时只上屏，用户要看/要点喇叭都行。
+  /// 和听译页最大的区别在播报时机：面对面是「点开始才开麦、点翻译先停麦」，
+  /// 念的时候麦克风已经关了，外放不会被自己录进去。所以这里不再检查
+  /// `deviceConnected` / `hasExternalAudio` —— 对面看不到屏幕，不念出来
+  /// 这一句就等于没翻译。
+  ///
+  /// ⚠️ 听译页相反：那边麦克风常开、边录边播，外放会被录成下一句的输入，
+  /// 所以那边仍然必须接耳机。**不要把两页的播报门控「对齐」**。
   Future<void> _autoSpeak(String text, String lang) async {
     if (text.isEmpty || text == '—') return;
-    if (!mounted) return;
-    final st = AppScope.of(context);
-    // 蓝牙状态只覆盖经典蓝牙，有线 / USB-C 耳机要问系统当前输出路由，
-    // 否则「接了耳机还是不念」。
-    if (!st.deviceConnected && !await st.bt.hasExternalAudio()) return;
     if (!mounted) return;
     try {
       await TtsService.instance.speak(text, lang: lang);
@@ -306,8 +439,10 @@ class _FacePageState extends State<FacePage> {
   }
 
   Future<void> _stopMic() async {
-    _watchdog?.cancel();
-    _watchdog = null;
+    _tick?.cancel();
+    _tick = null;
+    _hardStop?.cancel();
+    _hardStop = null;
     final sub = _pcmSub;
     _pcmSub = null;
     _vad?.onSegment = null;
@@ -323,36 +458,21 @@ class _FacePageState extends State<FacePage> {
     } catch (_) {}
   }
 
-  /// 放弃这一轮（再点一下麦克风 / 一直没出声）。
+  /// 放弃这一段（一直没开口 / 离开页面）。
+  ///
+  /// 只清本地状态，不动已经上屏的对话行：用户可能只是想重新说一遍这一段。
   Future<void> _cancelTurn({bool noSpeech = false}) async {
     if (_activeSide == null) return;
     await _stopMic();
     if (!mounted) return;
     setState(() {
       _activeSide = null;
-      _partial = null;
-      _partialSide = null;
+      _sentences.clear();
+      _live = '';
+      _queue.clear();
+      _elapsed = Duration.zero;
     });
     if (noSpeech) showProtoToast(context, context.t('face.noSpeech'));
-  }
-
-  /// 兜底：点了麦克风却一直没出声就自动收回。
-  void _armWatchdog() {
-    _watchdog?.cancel();
-    _turnStart = DateTime.now();
-    _lastVoiceSeen = null;
-    _watchdog = Timer.periodic(const Duration(seconds: 1), (_) {
-      final vad = _vad;
-      if (!mounted || _activeSide == null || vad == null) return;
-      if (vad.inSpeech) {
-        _lastVoiceSeen = DateTime.now();
-        return;
-      }
-      final since = DateTime.now().difference(_lastVoiceSeen ?? _turnStart!);
-      if (since >= FaceTurn.silenceTimeout) {
-        unawaited(_cancelTurn(noSpeech: true));
-      }
-    });
   }
 
   /// 有新内容就滚到底（对齐听译页：用户正往上翻时不硬拽）。
@@ -498,7 +618,7 @@ class _FacePageState extends State<FacePage> {
                           );
                         },
                       ),
-                      Expanded(child: _list(p: p)),
+                      Expanded(child: _body(p: p)),
                       _faceCta(p: p),
                     ],
                   ),
@@ -511,9 +631,172 @@ class _FacePageState extends State<FacePage> {
     );
   }
 
+  bool get _recording => _activeSide != null;
+
+  /// 浮层里显示的整段草稿：已确认的句子 + 正在流式解码的这一句。
+  String get _draftText => FaceTurn.joinSegments([..._sentences, _live]);
+
+  /// 浮层正文贴底跟随；用户手动上滑看前文时不把人拽回来。
+  void _followText() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_textScroll.hasClients) return;
+      final pos = _textScroll.position;
+      if (pos.maxScrollExtent - pos.pixels > 24) return;
+      if ((pos.maxScrollExtent - pos.pixels).abs() < 2) return;
+      _textScroll.jumpTo(pos.maxScrollExtent);
+    });
+  }
+
+  /// 内容区：对话列表 + 录音时的压暗层与浮层。
+  ///
+  /// 压暗层盖在列表上且不穿透：录音中列表不该被滑动或点按，否则手指一蹭就
+  /// 把刚说的话滚出视野。
+  Widget _body({required Palette p}) {
+    return Stack(
+      children: [
+        _list(p: p),
+        if (_recording) ...[
+          Positioned.fill(
+            child: ColoredBox(color: p.bg.withValues(alpha: 0.62)),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 12,
+            child: _overlay(p: p),
+          ),
+        ],
+      ],
+    );
+  }
+
+  /// 录音浮层：起步态只给波纹，出字后换成「小波形 + 计时 + 正文」。
+  ///
+  /// 正文限高 3 行、内部滚动，浮层本身不随文字增长 —— 否则浮层会越长越高，
+  /// 把底部的「点击翻译」顶下去，用户点不到结束。
+  Widget _overlay({required Palette p}) {
+    final text = _draftText;
+    final hasText = text.isNotEmpty;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      decoration: BoxDecoration(
+        color: p.card,
+        border: Border.all(color: p.line),
+        borderRadius: BorderRadius.circular(18),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            height: hasText ? 20 : 32,
+            width: double.infinity,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                hasText ? _miniWaves(p: p) : _pulse(p: p),
+                Positioned(
+                  right: 0,
+                  child: Text(
+                    FaceTurn.clock(_elapsed),
+                    style: TextStyle(fontSize: 12, color: p.t3),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          if (hasText)
+            _draftBody(p: p, text: text)
+          else
+            Text(
+              context.t('face.listening'),
+              style: TextStyle(fontSize: 14, height: 1.55, color: p.t3),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// 浮层正文：最多 3 行，溢出才挂滚动条。
+  ///
+  /// 用 TextPainter 预估高度而不是「永远显示滚动条」：一句话也挂一条满高的
+  /// 灰条很难看，而内容不溢出时 Flutter 的 Scrollbar 会把 thumb 画满整条。
+  Widget _draftBody({required Palette p, required String text}) {
+    final style = TextStyle(fontSize: 14, height: 1.55, color: p.t1);
+    return LayoutBuilder(
+      builder: (context, c) {
+        final tp = TextPainter(
+          text: TextSpan(text: text, style: style),
+          textDirection: TextDirection.ltr,
+        )..layout(maxWidth: c.maxWidth - 8);
+        final overflows = tp.height > 66.5;
+        final view = SingleChildScrollView(
+          controller: _textScroll,
+          padding: const EdgeInsets.only(right: 8),
+          child: Text(text, style: style),
+        );
+        return ConstrainedBox(
+          constraints: const BoxConstraints(maxHeight: 66),
+          child: overflows
+              ? Scrollbar(
+                  controller: _textScroll,
+                  thumbVisibility: true,
+                  thickness: 3,
+                  radius: const Radius.circular(2),
+                  child: view,
+                )
+              : view,
+        );
+      },
+    );
+  }
+
+  /// 听着但还没出字：7 根中间高两侧淡的波纹。
+  Widget _pulse({required Palette p}) {
+    const heights = [6.0, 13.0, 21.0, 30.0, 21.0, 13.0, 6.0];
+    const alphas = [0.28, 0.5, 0.75, 1.0, 0.75, 0.5, 0.28];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (var i = 0; i < heights.length; i++)
+          Container(
+            width: 3.5,
+            height: heights[i],
+            margin: const EdgeInsets.symmetric(horizontal: 2.5),
+            decoration: BoxDecoration(
+              color: p.accent.withValues(alpha: alphas[i]),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+      ],
+    );
+  }
+
+  /// 已在出字：5 根等高节奏的竖柱，和原型 .waves 一致。
+  Widget _miniWaves({required Palette p}) {
+    const heights = [10.0, 18.0, 14.0, 20.0, 10.0];
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        for (final h in heights)
+          Container(
+            width: 3,
+            height: h,
+            margin: const EdgeInsets.symmetric(horizontal: 1.5),
+            decoration: BoxDecoration(
+              color: p.accent,
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+      ],
+    );
+  }
+
   Widget _list({required Palette p}) {
-    final showPartial = _partial != null && _partialSide != null;
-    if (_rows.isEmpty && !showPartial) {
+    if (_rows.isEmpty) {
       // 原型 .empty-tip：贴顶 48px，不垂直居中
       return Padding(
         padding: const EdgeInsets.fromLTRB(20, 48, 20, 0),
@@ -527,56 +810,47 @@ class _FacePageState extends State<FacePage> {
         ),
       );
     }
-    final total = _rows.length + (showPartial ? 1 : 0);
     return ListView.separated(
       controller: _scroll,
-      itemCount: total,
+      itemCount: _rows.length,
       separatorBuilder: (_, _) => const SizedBox(height: 18),
-      itemBuilder: (_, i) {
-        if (i >= _rows.length) {
-          // 识别中的临时行：只有原话，译文留空。
-          return _faceRow(
-            row: (
-              right: FaceTurn.isRight(_partialSide!),
-              src: _partial!,
-              mt: '',
-              // 还没有译文：占位用空串（mt 为空时不挂喇叭，用不到这个值）。
-              lang: '',
-            ),
-            p: p,
-            live: true,
-          );
-        }
-        return _faceRow(row: _rows[i], p: p);
-      },
+      itemBuilder: (_, i) => _faceRow(row: _rows[i], p: p),
     );
   }
 
   Widget _faceRow({
     required ({bool right, String src, String mt, String lang}) row,
     required Palette p,
-    bool live = false,
   }) {
     // 气泡外侧的喇叭：产品要求「逐条播报」，播的是**译文**（用户要听的是
     // 对方能懂的那一句）。识别中的临时行没有译文，不给喇叭。
     // 播报语言跟着行走：右侧那行的译文是**我的语言**，统一按目标语播会拿错
     // 音素表（中文配英文音素 = 空，界面报「没有可播报的内容」）。
     void speak() => speakText(context, row.mt, lang: row.lang);
-    return ValueListenableBuilder<String?>(
-      valueListenable: TtsService.instance.speaking,
-      builder: (context, speakingText, _) {
-        // 与听译页一致：播报中换成波形并禁用点击。
+    // TtsService 把「合成中」和「出声」拆成两个独立状态：合成要 1~2s，这段
+    // 时间只转圈、没声音。两个都得监听 —— 只听 speaking 的话，从点下去到
+    // 出声之间有 1~2 秒毫无反馈，用户会以为播报坏了。面对面刚改成不连耳机
+    // 也自动播，这个静默期会更常被看到，所以必须和听译页一样有转圈态。
+    final tts = TtsService.instance;
+    return AnimatedBuilder(
+      animation: Listenable.merge([tts.speaking, tts.preparing]),
+      builder: (context, _) {
+        final speakingText = tts.speaking.value;
+        final preparingText = tts.preparing.value;
+        // 与听译页一致：合成中转圈，出声换成波形，两态都禁用点击。
         final playing = row.mt.isNotEmpty && speakingText == row.mt;
+        final preparing = row.mt.isNotEmpty && preparingText == row.mt;
         final dot = SpeakCircle(
           size: 36,
           iconSize: 18,
           playing: playing,
+          preparing: preparing,
           p: p,
           onTap: row.mt.isEmpty ? null : speak,
         );
-        // 播报中整块不可点：和外侧喇叭圆点保持同一套规则，避免念到一半
+        // 播报/合成中整块不可点：和外侧喇叭圆点保持同一套规则，避免念到一半
         // 手指一碰就把这句话从头再念一遍。
-        final canTap = row.mt.isNotEmpty && !playing;
+        final canTap = row.mt.isNotEmpty && !playing && !preparing;
         return Row(
           mainAxisAlignment: row.right ? MainAxisAlignment.end : MainAxisAlignment.start,
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -622,26 +896,67 @@ class _FacePageState extends State<FacePage> {
   }
 
   Widget _faceCta({required Palette p}) {
+    // 录音中：两侧卡片换成一颗整宽按钮 —— 这是唯一的结束入口，所以不存在
+    // 「点错了边」的问题，也顺手关掉了录音中途换边（换边等于把这段丢掉）。
+    if (_recording) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 28, top: 20),
+        child: SizedBox(
+          height: 52,
+          width: double.infinity,
+          child: GestureDetector(
+            onTap: () => unawaited(_commitTurn()),
+            child: Container(
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: p.accent,
+                borderRadius: BorderRadius.circular(18),
+              ),
+              child: Text(
+                context.t('face.tapToEnd'),
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
     final pair = AppScope.of(context).langPair(AppRoutes.face);
     return Padding(
       padding: const EdgeInsets.only(bottom: 28, top: 20),
       child: Row(
         children: [
           Expanded(
-            child: _micBtn(
-              // 按钮上写「我 · 中文」，跟着语言对走 —— 用户把目标语换成日语后
-              // 还写着 English，会让人以为没生效。
+            // 卡片上只写语种，不写「我 / 对方」：左右位置本身就区分说话方，
+            // 前缀只会把长语种名挤到省略号。语种跟着语言对走 —— 用户把目标
+            // 语换成日语后还写着 English，会让人以为没生效。
+            // 读屏仍保留说话方：否则两个按钮听起来都只叫「中文 / English」。
+            child: Semantics(
+              button: true,
               label: '${context.t('face.me')} · ${_langName(pair.$1)}',
-              side: FaceTurn.left,
-              p: p,
+              excludeSemantics: true,
+              child: _micBtn(
+                label: _langName(pair.$1),
+                side: FaceTurn.left,
+                p: p,
+              ),
             ),
           ),
           const SizedBox(width: 14),
           Expanded(
-            child: _micBtn(
+            child: Semantics(
+              button: true,
               label: '${context.t('face.other')} · ${_langName(pair.$2)}',
-              side: FaceTurn.right,
-              p: p,
+              excludeSemantics: true,
+              child: _micBtn(
+                label: _langName(pair.$2),
+                side: FaceTurn.right,
+                p: p,
+              ),
             ),
           ),
         ],

@@ -105,7 +105,9 @@ class AppStrings {
     // 按钮上的「谁在说」，语言名由页面按当前语言对拼接（换语种后要跟着变）。
     'face.me': '我',
     'face.other': '对方',
-    'face.listening': '正在听…说完停顿一下，就会自动翻译',
+    'face.listening': '正在听…',
+    // 手动模式：不再「说完停顿就翻」，由用户点这颗按钮收尾。
+    'face.tapToEnd': '点击翻译',
     'face.thinking': '正在识别…',
     'face.noSpeech': '没听到声音，已收回麦克风',
     'camera.title': '拍照翻译',
@@ -421,7 +423,8 @@ class AppStrings {
     'face.empty': 'Tap a mic below to start the conversation',
     'face.me': 'Me',
     'face.other': 'Other',
-    'face.listening': 'Listening… pause when you finish and it translates',
+    'face.listening': 'Listening…',
+    'face.tapToEnd': 'Translate',
     'face.thinking': 'Transcribing…',
     'face.noSpeech': 'No speech detected, mic released',
     'camera.title': 'Camera Translation',

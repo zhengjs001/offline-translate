@@ -7,8 +7,9 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
-// 正式签名配置放在 android/key.properties（已 gitignore），密钥库 android/app/upload-keystore.jks。
-// 文件缺失时回退 debug 签名，保证新环境仍能出包。
+// 正式签名配置放在 android/key.properties，密钥库本体在 D:/AI/project/marketToken/app-keystore/upload-keystore.jks
+// （凭证统一收在 marketToken，不在工程目录内；storeFile 写绝对路径）。
+// 文件缺失时回退 debug 签名，保证新环境仍能出包 —— 注意这会出**未签名正式包**，发布前务必确认 key.properties 存在。
 val keystorePropertiesFile = rootProject.file("key.properties")
 val keystoreProperties = Properties().apply {
     if (keystorePropertiesFile.exists()) {

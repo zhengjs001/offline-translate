@@ -76,18 +76,63 @@ void main() {
     });
   });
 
-  group('VAD 参数', () {
-    test('停顿阈值长于听译页的 600ms：面对面会停下来等对方反应', () {
-      expect(FaceTurn.hangoverMs, greaterThan(600));
+  group('VAD 参数（改版后与听译对齐）', () {
+    test('停顿阈值改为 600ms：一轮的边界交给按钮，VAD 只切识别单元', () {
+      // 旧版是 1200，理由是「一句 = 一个人说完一轮」，要等对方反应再判句尾。
+      // 手动模式下这条前提不成立，1200 只会让每句多等 0.6 秒才出字。
+      expect(FaceTurn.hangoverMs, 600);
     });
 
-    test('单轮上限给够，但不越过 ASR 的 30s mel 上限', () {
-      expect(FaceTurn.maxSegmentMs, greaterThan(FaceTurn.hangoverMs));
-      expect(FaceTurn.maxSegmentMs, lessThanOrEqualTo(30000));
+    test('softCut 打开：连续说话靠句中自然停顿切分，出字才跟手', () {
+      // 旧版面对面刻意关掉（怕把一轮拆成两半），现在一轮由按钮划界。
+      expect(FaceTurn.softCutMs, 4000);
+    });
+
+    test('单段上限给够，但不越过 ASR 的 30s mel 上限', () {
+      expect(FaceTurn.maxSegmentMs, 12000);
+      expect(FaceTurn.maxSegmentMs, lessThan(30000));
+      expect(FaceTurn.maxSegmentMs, greaterThan(FaceTurn.softCutMs));
+    });
+
+    test('手动模式才有 5 分钟硬上限：防止忘了点按钮', () {
+      expect(FaceTurn.hardLimit, const Duration(minutes: 5));
     });
 
     test('没出声的兜底要在 5~20s 之间：太短会切掉开口慢的人，太长等于麦一直开着', () {
       expect(FaceTurn.silenceTimeout.inSeconds, inInclusiveRange(5, 20));
+    });
+  });
+
+  group('joinSegments 拼接整段', () {
+    test('中文句子直接相接，不插空格', () {
+      expect(
+        FaceTurn.joinSegments(['我们下午三点在酒店大堂集合，', '然后一起去海边。']),
+        '我们下午三点在酒店大堂集合，然后一起去海边。',
+      );
+    });
+
+    test('英文被切开时补回空格', () {
+      // VAD 软切会把 "how are you" 切成 "how are" + "you"，
+      // 直接相接就成了 "how areyou"。
+      expect(FaceTurn.joinSegments(['how are', 'you doing']), 'how are you doing');
+    });
+
+    test('中文与英文之间不补空格', () {
+      expect(FaceTurn.joinSegments(['好的', 'OK']), '好的OK');
+    });
+
+    test('空串与纯空白被跳过，首尾空格被裁掉', () {
+      expect(FaceTurn.joinSegments(['', '   ', ' 你好 ']), '你好');
+      expect(FaceTurn.joinSegments(const []), '');
+    });
+  });
+
+  group('clock 计时文案', () {
+    test('mm:ss 补零', () {
+      expect(FaceTurn.clock(Duration.zero), '00:00');
+      expect(FaceTurn.clock(const Duration(seconds: 19)), '00:19');
+      expect(FaceTurn.clock(const Duration(minutes: 3, seconds: 5)), '03:05');
+      expect(FaceTurn.clock(const Duration(minutes: 12)), '12:00');
     });
   });
 }
