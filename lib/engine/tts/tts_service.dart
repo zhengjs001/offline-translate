@@ -85,14 +85,17 @@ class TtsService {
 
   /// 会话配置：把播放通道拉回「媒体 + 系统路由」。
   ///
-  /// [force] 为 true 时无条件重设。这个必须有：`audioMode` 是**全局**的
-  /// `AudioManager.mode`，录音链路（`record`）或别的 App 都可能把它改成
-  /// `MODE_IN_COMMUNICATION`，媒体流一旦被当成通话音频，路由就跑到听筒 /
-  /// SCO 上去 —— 用户戴着耳机却听不到播报。只配一次的话，配完之后再被改掉
-  /// 就再也拉不回来了。
+  /// **只配一次**，播报过程中绝不再动。`setAudioContext` 改的是**进程级**
+  /// 音频会话（Android 动 `AudioManager` 焦点，iOS 动 `AVAudioSession` 的
+  /// category），重设的瞬间会把正在工作的 `AudioRecord` 打断 —— 同传听译是
+  /// 「一边说话一边听译文」，每一句都重设一次，就等于每句都把录音掐掉。
   ///
-  /// 代价是 `setAudioContext` 会打断当前正在播的音频，所以只在**已经 stop
-  /// 之后、play 之前**调用。
+  /// 加过一版「每句前 `force: true` 重设」，用来解决「音频模式被别的 App 改掉
+  /// 后拉不回来」。结果是播报那 2~4 秒完全录不到音，属于修 A 引出 B。
+  /// 现在只在 [_play] 两条播放路径都失败时才 force 一次 —— 那时候反正没声音，
+  /// 重设不会打断任何正在播的东西，也不会影响录音（那时已经不指望它了）。
+  ///
+  /// [force] 为 true 时无条件重设，仅供播放失败的兜底使用。
   Future<void> _applyAudioContext({bool force = false}) async {
     if (_ctxApplied && !force) return;
     _ctxApplied = true;
@@ -101,8 +104,11 @@ class TtsService {
         AudioContextConfig(
           // system：不强行抢听筒/扬声器，尊重系统路由（插了耳机就走耳机）。
           route: AudioContextConfigRoute.system,
-          // gain：短句播报需要完整焦点，不然被别的 App 压低声音会像没播。
-          focus: AudioContextConfigFocus.gain,
+          // duckOthers 而不是 gain：gain 是「我要独占」，会让别的 App 暂停，
+          // 在部分 ROM 上还会连带影响录音；duck 只是把别人压低一点就够我们
+          // 把一句短译文念清楚。iOS 上这个选项会强制 category 为
+          // playAndRecord —— 这正是「同时录 + 放」必须的 category。
+          focus: AudioContextConfigFocus.duckOthers,
           // false：静音键不影响播报——翻译场景用户是主动点的喇叭。
           respectSilence: false,
         ).build(),
@@ -205,9 +211,10 @@ class TtsService {
       final wav = KokoroTtsEngine.toWav(pcm);
       await _player.stop();
       _markSilent();
-      // 必须在每次播放前重设：录音 / 通话 / 别的 App 都改过全局音频模式，
-      // 只在第一次配的话，配完之后被改掉就再也拉不回来（见 [_applyAudioContext]）。
-      await _applyAudioContext(force: true);
+      // **不要**在这里重设音频上下文。`setAudioContext` 是进程级的，
+      // 重设的一瞬间会打断正在录的 AudioRecord —— 用户一边说话一边听译文时，
+      // 表现就是「播报那几秒完全没录到」。兜底挪进 [_play]：只有真的播不出
+      // 来才 force 一次。
       await _play(wav);
       // 播报中：UI 把这条气泡的喇叭换成波形并禁掉点击。
       speaking.value = content;
@@ -247,7 +254,16 @@ class TtsService {
     final dir = await getTemporaryDirectory();
     final f = File('${dir.path}/tts_say.wav');
     await f.writeAsBytes(wav, flush: true);
-    await _player.play(DeviceFileSource(f.path));
+    try {
+      await _player.play(DeviceFileSource(f.path));
+    } catch (e) {
+      _lastError = e;
+      // 两条路都播不出来：多半是音频会话被录音 / 通话 / 别的 App 改掉了。
+      // 只有走到这一步才动全局会话 —— 现在反正没有声音，重设不会打断
+      // 正在播的东西；这一步也不能再失败一次，所以不 catch。
+      await _applyAudioContext(force: true);
+      await _player.play(DeviceFileSource(f.path));
+    }
   }
 
   /// 预热：进翻译页就把 325MB 的会话建起来，别等用户点了喇叭才开始转。
