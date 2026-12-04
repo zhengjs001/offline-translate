@@ -78,9 +78,16 @@
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
+	<!-- iPad 必须四向全给：TARGETED_DEVICE_FAMILY 含 2 且未设 UIRequiresFullScreen 时，
+	     Apple 要求支持多任务，只写 Portrait 会被 ITMS 拒收
+	     (Invalid bundle ... to support iPad multitasking)。
+	     手机端只锁竖屏，见上一组。 -->
 	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 </dict>
 </plist>

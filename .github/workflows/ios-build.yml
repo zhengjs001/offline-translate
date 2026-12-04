@@ -184,8 +184,23 @@ jobs:
           python3 -c 'import base64,os,sys; sys.stdout.buffer.write(base64.b64decode(os.environ["ASC_API_KEY_BASE64"]))' > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
           echo "==> Uploading to TestFlight: $IPA_PATH"
+          # altool 在「被 Apple 校验拒收」时仍然退出 0（只在输出里写 UPLOAD FAILED），
+          # 于是 workflow 一片绿、TestFlight 里却什么都没有。必须自己看输出。
+          set +e
           xcrun altool --upload-app --type ios -f "$IPA_PATH" \
-            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose 2>&1 \
+            | tee "$RUNNER_TEMP/altool.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if grep -qE "UPLOAD FAILED|^UPLOAD FAILED|Validation failed|STATE_ERROR" "$RUNNER_TEMP/altool.log"; then
+            echo "::error::altool 报告上传失败（退出码 $rc，该工具失败时仍可能返回 0）"
+            grep -E "ERROR|Validation failed|Invalid bundle" "$RUNNER_TEMP/altool.log" | tail -6
+            exit 1
+          fi
+          if [ "$rc" -ne 0 ]; then
+            echo "::error::altool 退出码 $rc"
+            exit "$rc"
+          fi
           echo "==> 上传请求已提交，到 App Store Connect → TestFlight 查看处理状态"
 
       - name: Publish GitHub Release (tag builds only)
