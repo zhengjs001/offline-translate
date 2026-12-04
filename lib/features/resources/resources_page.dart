@@ -12,6 +12,7 @@ import '../../core/languages.dart';
 import '../../core/network_probe.dart';
 import '../../engine/model_downloader.dart';
 import '../../engine/translator_engine.dart';
+import '../../engine/tts/tts_router.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -226,17 +227,15 @@ class _ResourcesPageState extends State<ResourcesPage> {
   /// MT 选项 → AppState 的包 id（index 里 qwen 包按档位选变体，UI 侧用 mt1/mt2）。
   static String _mtPkgId(int i) => i == 1 ? 'mt1' : 'mt2';
 
-  /// 多语种 TTS 包的 UI id（= index 里的包 id）。
-  ///
+  /// 多语种 TTS 包的 UI id 见 [kMultiTtsPkgId]（与路由表同源，不在这里再写一份）。
   /// 中文包沿用旧别名 `tts`，由 index 里 `default: true` 的那条决定是谁 ——
   /// 所以中文引擎从 Kokoro 换到 MOSS 时，这里和 UI 都不用改，只翻 index。
-  static const _kMultiTtsId = 'tts.supertonic-3';
 
   /// 卡片上显示的模型名（Toast 与体积兜底共用）。
   static String _pkgName(String id) => switch (id) {
         'asr' => 'Qwen3-ASR 0.6B',
         'tts' => 'Kokoro-82M',
-        _kMultiTtsId => 'Supertonic-3',
+        kMultiTtsPkgId => 'Supertonic-3',
         _ => id,
       };
 
@@ -396,7 +395,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         ]),
                         // 多语种播报：中文走上面那张卡，其余语种走这张（自动路由，用户不选引擎）。
                         SecHeader(title: context.t('res.ttsMulti'), fixedTag: context.t('res.fixed'), model: 'Supertonic-3'),
-                        _fixedCard(p: p, id: _kMultiTtsId, meta: [
+                        _fixedCard(p: p, id: kMultiTtsPkgId, meta: [
                           ('res.ttsMulti.m1', 'res.ttsMulti.m1s'),
                           ('res.ttsMulti.m2', 'res.ttsMulti.m2s'),
                           ('res.ttsMulti.m3', 'res.ttsMulti.m3s'),
@@ -552,7 +551,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
         switch (id) {
           'asr' => 1100,
           'tts' => 337,
-          _kMultiTtsId => 383,
+          kMultiTtsPkgId => 383,
           _ => 0,
         };
     final verifying = _verifyingPkgs.contains(id);

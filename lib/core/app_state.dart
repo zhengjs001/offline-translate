@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../engine/model_downloader.dart';
 import '../engine/mlkit_engine.dart';
 import '../engine/translator_engine.dart';
+import '../engine/tts/tts_router.dart';
 import 'app_wipe.dart';
 import 'bt_service.dart';
 import 'device_tier.dart';
@@ -402,6 +403,40 @@ class AppState extends ChangeNotifier {
     final ram = _deviceRamMb;
     if (ram == null) return true;
     return DeviceInfo(ram).canUse(_minRamByUiId[uiId] ?? 0);
+  }
+
+  /// 某语种要出声，需要哪些 UI 包就绪（方案 B §2.1：按语种自动路由，用户不选引擎）。
+  ///
+  /// - `zh` → 中文播报包（沿用别名 `tts`，具体是 Kokoro 还是 MOSS 由 index 的
+  ///   `default` 决定，调用方不需要知道）；
+  /// - 其余可播的 31 种 → 多语种包 [kMultiTtsPkgId]；
+  /// - 不支持的 27 种 → 空集。空集**不等于**「可以播」，所以 [canSpeakLang] 会
+  ///   单独把「不支持」判成 false，避免调用方只看到「依赖已满足」就放行。
+  Set<String> requiredForLang(String lang) => switch (ttsRouteFor(lang)) {
+        TtsRoute.zh => const {'tts'},
+        TtsRoute.multi => const {kMultiTtsPkgId},
+        TtsRoute.unsupported => const {},
+      };
+
+  /// 该语种现在能不能播（包已就绪且语种本身被支持）。
+  ///
+  /// 注意 `_pkgs` 里可能没有这个 key（index 没配这个包）—— 那种情况视为「未就绪」，
+  /// 否则会放行到一个永远不会出声的路径上。
+  bool canSpeakLang(String lang) {
+    final need = requiredForLang(lang);
+    if (need.isEmpty) return false;
+    return need.every((id) => _pkgs[id] == PkgStatus.done);
+  }
+
+  /// 该语种缺哪个包（弹窗要显示体积、确认后调 [startDownload] 用它）。
+  ///
+  /// 已就绪返回 null；语种本身不支持也返回 null —— 调用方应先看
+  /// [ttsRouteFor] 再问缺包，不能把「不支持」当成「缺包」去提示下载。
+  String? missingPkgForLang(String lang) {
+    for (final id in requiredForLang(lang)) {
+      if (_pkgs[id] != PkgStatus.done) return id;
+    }
+    return null;
   }
 
   /// 绑定真实下载引擎：把引擎任务映射到 UI 的包 id（asr / tts）。

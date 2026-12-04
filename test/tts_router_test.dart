@@ -1,0 +1,92 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_translate/core/app_state.dart';
+import 'package:offline_translate/core/languages.dart';
+import 'package:offline_translate/engine/tts/tts_router.dart';
+
+/// 语种 → 引擎路由回归（方案 B §2.1）。
+///
+/// 这批断言的意义：59 种语种必须被**完整**分成 1 + 31 + 27，一个不多一个不少。
+/// 名单错了不会报错，只会表现成「选了某种语言，喇叭点了没反应」或者
+/// 「路由到多语种包，但该包压根不覆盖这个语种，合成出乱码」。
+void main() {
+  group('ttsRouteFor', () {
+    test('中文走中文引擎，含 zh-CN 这类带地区的写法', () {
+      expect(ttsRouteFor('zh'), TtsRoute.zh);
+      expect(ttsRouteFor('zh-CN'), TtsRoute.zh);
+      expect(ttsRouteFor('zh-Hans'), TtsRoute.zh);
+    });
+
+    test('Supertonic 的 31 种全部走多语种包', () {
+      expect(kSupertonicLangs.length, 31);
+      for (final code in kSupertonicLangs) {
+        expect(ttsRouteFor(code), TtsRoute.multi, reason: '$code 应走多语种');
+      }
+    });
+
+    test('波斯语按不支持处理（MOSS int8 只声明 en/zh/ja）', () {
+      // 模型卡宣称 20 种含 fa，但 int8 包 README 的 Known limitations 明写
+      // "English / Chinese / Japanese only"。阶段 0 验证通过前不许当支持。
+      expect(ttsRouteFor('fa'), TtsRoute.unsupported);
+      expect(ttsRouteFor('fa-IR'), TtsRoute.unsupported);
+    });
+
+    test('未知 / 空语种码不静默降级成别的语言', () {
+      expect(ttsRouteFor(null), TtsRoute.unsupported);
+      expect(ttsRouteFor(''), TtsRoute.unsupported);
+      expect(ttsRouteFor('xx'), TtsRoute.unsupported);
+    });
+  });
+
+  group('与 App 语种表对账', () {
+    test('59 种 = 中文 1 + 多语种 31 + 不支持 27', () {
+      final codes = Languages.fallback.map((l) => l.code).toList();
+      expect(codes.length, 59);
+
+      final zh = codes.where((c) => ttsRouteFor(c) == TtsRoute.zh).toList();
+      final multi = codes.where((c) => ttsRouteFor(c) == TtsRoute.multi).toList();
+      final none = codes.where((c) => ttsRouteFor(c) == TtsRoute.unsupported).toList();
+
+      expect(zh, ['zh']);
+      expect(multi.length, 31, reason: '多语种覆盖数必须与 Supertonic 模型卡一致');
+      expect(none.length, 27);
+      expect(zh.length + multi.length + none.length, codes.length,
+          reason: '三种路由必须覆盖全部语种，不能漏');
+    });
+
+    test('多语种名单里没有 App 语种表之外的语言', () {
+      final known = Languages.fallback.map((l) => l.code).toSet();
+      final extra = kSupertonicLangs.difference(known);
+      expect(extra, isEmpty, reason: '路由到 $extra 也选不出来，属于死配置');
+    });
+  });
+
+  group('AppState.requiredForLang', () {
+    late AppState state;
+    setUp(() => state = AppState());
+    tearDown(() => state.dispose());
+
+    test('中文只需中文播报包；其他可播语种只需多语种包', () {
+      expect(state.requiredForLang('zh'), {'tts'});
+      expect(state.requiredForLang('en'), {kMultiTtsPkgId});
+      expect(state.requiredForLang('de'), {kMultiTtsPkgId});
+    });
+
+    test('不支持的语种返回空集，且空集不得被当成「可以播」', () {
+      expect(state.requiredForLang('th'), isEmpty);
+      // 空集最容易在调用方被写成 `if (need.isEmpty) return true` —— 那就反了。
+      expect(state.canSpeakLang('th'), isFalse);
+    });
+
+    test('包没装好时判为不可播，并指出缺哪个包', () {
+      // 初始态所有包都是 idle：中文包与多语种包都不算就绪。
+      expect(state.canSpeakLang('zh'), isFalse);
+      expect(state.missingPkgForLang('zh'), 'tts');
+      expect(state.missingPkgForLang('en'), kMultiTtsPkgId);
+    });
+
+    test('不支持的语种不该报「缺包」，否则会误导用户去下载', () {
+      expect(state.missingPkgForLang('th'), isNull);
+      expect(state.missingPkgForLang('fa'), isNull);
+    });
+  });
+}
