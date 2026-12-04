@@ -100,19 +100,29 @@ class TtsService {
     if (_ctxApplied && !force) return;
     _ctxApplied = true;
     try {
-      await _player.setAudioContext(
-        AudioContextConfig(
-          // system：不强行抢听筒/扬声器，尊重系统路由（插了耳机就走耳机）。
-          route: AudioContextConfigRoute.system,
-          // duckOthers 而不是 gain：gain 是「我要独占」，会让别的 App 暂停，
-          // 在部分 ROM 上还会连带影响录音；duck 只是把别人压低一点就够我们
-          // 把一句短译文念清楚。iOS 上这个选项会强制 category 为
-          // playAndRecord —— 这正是「同时录 + 放」必须的 category。
-          focus: AudioContextConfigFocus.duckOthers,
-          // false：静音键不影响播报——翻译场景用户是主动点的喇叭。
-          respectSilence: false,
-        ).build(),
-      );
+      await _player.setAudioContext(AudioContext(
+        // Android：**不申请音频焦点**（audioFocus: none）。
+        //
+        // `AudioContextConfig` 的 `duckOthers` 会被翻译成 `gainTransientMayDuck`，
+        // 也就是每播一句都向 AudioManager 申请一次瞬时焦点。在同传场景里这次
+        // 请求会让系统重新评估选路，正在录的 `AudioRecord` 直接变死流 ——
+        // 设备日志里「每说一句就 mic recover 一次」就是它造成的，四句之后把
+        // 重建额度耗光，界面停在「已暂停」。
+        //
+        // 压低别人的音乐只是礼貌，不值得拿录音去换：念译文比 duck 优先。
+        android: const AudioContextAndroid(
+          audioMode: AndroidAudioMode.normal,
+          stayAwake: false,
+          contentType: AndroidContentType.speech,
+          usageType: AndroidUsageType.media,
+          audioFocus: AndroidAudioFocus.none,
+        ),
+        // iOS 保持原样：同时录 + 放必须用 playAndRecord，`playback` 会让录音失败。
+        iOS: AudioContextIOS(
+          category: AVAudioSessionCategory.playAndRecord,
+          options: const {AVAudioSessionOptions.duckOthers},
+        ),
+      ));
     } catch (e) {
       // 配置失败不该让整句播报失败，退回默认会话继续播。
       _lastError = e;

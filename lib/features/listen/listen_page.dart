@@ -106,6 +106,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 上一次重建流的时间，配合 [_micRebuilds] 做衰减。
   DateTime? _lastRebuildAt;
 
+  /// 正在播报译文。
+  ///
+  /// 播报会让录音流短暂哑掉（音频路由重选），这段静音是**预期内的**，不能
+  /// 当成麦克风坏了去重建 —— 判死只会白停一次流、丢掉用户的话，还把额度耗掉。
+  bool _ttsBusy = false;
+
   /// 正在重建流 —— 看门狗和「继续」可能同时发现流死了，别重复重建。
   bool _micRebuilding = false;
 
@@ -254,6 +260,29 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 共享的 ASR 实例可能在别的页面被预热/加载失败，状态变了这里要重绘
     // （底部提示行、按钮可用性都依赖它）。
     AsrService.instance.addListener(_onAsrChanged);
+    // 播报开始/结束都要知道：播报期间不判录音死活，播报一结束立刻自检。
+    TtsService.instance.speaking.addListener(_onTtsSpeaking);
+  }
+
+  /// 播报状态翻转。
+  ///
+  /// 播报会把 `AudioRecord` 掐哑（音频路由重选 / 焦点变化），而插件不报错、
+  /// 只是不再推数据 —— 等看门狗 3 秒后发现，用户已经白丢一句话的开头。
+  /// 所以播报一结束就主动探一次，比被动等看门狗快 2~3 秒。
+  void _onTtsSpeaking() {
+    final busy = TtsService.instance.speaking.value != null;
+    if (busy == _ttsBusy) return;
+    _ttsBusy = busy;
+    if (busy) return;
+    if (!_micWanted || _recState != 'recording' || _micRebuilding) return;
+    unawaited(_healAfterTts());
+  }
+
+  Future<void> _healAfterTts() async {
+    if (await _probeAudio(const Duration(milliseconds: 500))) return;
+    if (!mounted || !_micWanted || _recState != 'recording') return;
+    debugPrint('[listen] 播报结束后没有音频，重建录音流');
+    await _recoverMic('after-tts');
   }
 
   void _onAsrChanged() {
@@ -363,6 +392,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     AppNav.unregisterUnsaved(AppRoutes.listen);
     AsrService.instance.removeListener(_onAsrChanged);
+    TtsService.instance.speaking.removeListener(_onTtsSpeaking);
     _timer?.cancel();
     // 先撤意图再停看门狗：页面销毁时 cancel 流会触发 onDone，
     // 那时再去重建麦克风就纯属浪费了。
@@ -834,6 +864,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       final scheduled = nextTick;
       nextTick = now.add(_watchdogTick);
       if (!mounted || !_micWanted || _saving || _micRebuilding) return;
+      if (_ttsBusy) {
+        // 正在念译文：这段静音是播报造成的，不是麦克风坏了。
+        _lastPcmAt = now;
+        return;
+      }
       if (_micHealth.stalled(scheduled, now)) {
         // 这一跳迟到了：刚才在解码，根本没在观测，不能据此判死流。
         _lastPcmAt = now;
@@ -895,6 +930,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         final live = await _probeAudio(const Duration(milliseconds: 800));
         debugPrint('[listen] mic recovered #$_micRebuilds live=$live');
         if (live) {
+          // **救活了就把账销掉**。give-up 要防的是「怎么救都救不回来」，
+          // 不是「救回来了但过一会儿又哑」—— 后者是播报/路由的正常副作用，
+          // 每次都算一次失败的话，一次长会话必然累加到 3 次然后停住。
+          _micRebuilds = 0;
+          _lastRebuildAt = null;
           // 自愈成功是内部动作，用户不该看见「麦克风已重连」这种系统话术 ——
           // 客户演示时它还会正好压在暂停按钮上。只在调试包里弹。
           if (kDebugMode && mounted) _toast(context.t('listen.micReconnected'));
