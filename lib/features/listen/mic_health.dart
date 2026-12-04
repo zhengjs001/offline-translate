@@ -50,6 +50,22 @@ class MicHealth {
   bool stalled(DateTime scheduledFor, DateTime actual) =>
       actual.difference(scheduledFor) > stallGuard;
 
+  /// 恢复正常多久，就可以把之前的失败次数一笔勾销。
+  static const Duration forgetAfter = Duration(seconds: 20);
+
+  /// 是否该把历史重建次数清零。
+  ///
+  /// 没有这条衰减，「一场最多救三次」会变成「终身最多救三次」：长会话里零散的
+  /// 几次蓝牙路由抖动累加满额后，任何一次抖动都直接判死，用户看到的就是
+  /// 「用着用着突然停在已暂停，点继续也不出字」。
+  bool shouldForget(
+    int rebuilds,
+    DateTime? rebuiltAt,
+    DateTime now, {
+    Duration after = forgetAfter,
+  }) =>
+      rebuilds > 0 && rebuiltAt != null && now.difference(rebuiltAt) >= after;
+
   /// 还能不能再自动重建。
   bool canRebuild(int rebuilds) => rebuilds < maxRebuilds;
 }

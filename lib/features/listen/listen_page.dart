@@ -44,7 +44,7 @@ class ListenPage extends StatefulWidget {
   State<ListenPage> createState() => _ListenPageState();
 }
 
-class _ListenPageState extends State<ListenPage> {
+class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// idle / recording / paused / processing
   ///
   /// - `recording`：麦克风在采，VAD 切句，计时在走
@@ -95,9 +95,16 @@ class _ListenPageState extends State<ListenPage> {
   /// 录音流看门狗：录音中每秒核对一次 [_lastPcmAt]。
   Timer? _watchdog;
 
-  /// 本场录音里自动重建过几次流。只在新会话开始时清零：
-  /// 一场录音最多自救 [`MicHealth.maxRebuilds`] 次，再多就明说断开，别无限重连烧电。
+  /// 本场录音里自动重建过几次流。
+  ///
+  /// **不是一个只增不减的终身计数**：连续失败才算数，只要中间恢复出正常的
+  /// 音频并撑过 [_rebuildForget]，就清零。旧实现只在新会话开始时清零，于是
+  /// 一个长会话里零散的几次蓝牙路由抖动会累加成「三次机会用完」，之后任何一次
+  /// 抖动都直接判死 —— 用户看到的就是「用着用着突然停了，点继续也不出字」。
   int _micRebuilds = 0;
+
+  /// 上一次重建流的时间，配合 [_micRebuilds] 做衰减。
+  DateTime? _lastRebuildAt;
 
   /// 正在重建流 —— 看门狗和「继续」可能同时发现流死了，别重复重建。
   bool _micRebuilding = false;
@@ -220,6 +227,8 @@ class _ListenPageState extends State<ListenPage> {
   @override
   void initState() {
     super.initState();
+    // 后台/锁屏期间麦克风可能被系统掐掉，回到前台要能自检并重建。
+    WidgetsBinding.instance.addObserver(this);
     // 之前只注册了「有没有未保存内容」，保存时落到 AppNav 的桩数据 ——
     // 历史里记的是「你好，很高兴认识你」这种示例，用户真正说过的一句都没存。
     AppNav.registerUnsaved(
@@ -249,6 +258,30 @@ class _ListenPageState extends State<ListenPage> {
 
   void _onAsrChanged() {
     if (mounted) setState(() {});
+  }
+
+  /// 回到前台时自检一次录音流。
+  ///
+  /// 锁屏 / 切到别的应用这一段时间是最容易掉麦的场景：带 microphone 类型的
+  /// 前台服务能保住进程不被冻结，但 `AudioRecord` 仍可能因为路由变化或系统
+  /// 策略变成 DEAD_OBJECT。而它的症状是「不报错、只是不再推数据」，等用户
+  /// 切回来时看门狗可能已经把三次预算用完、停在「已暂停」了。
+  /// 所以一回到前台就主动探一次，别等用户发现不出字。
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    if (!_micWanted || _recState != 'recording') return;
+    unawaited(_healOnForeground());
+  }
+
+  Future<void> _healOnForeground() async {
+    if (_micRebuilding) return;
+    // 前台服务也可能被系统回收过（Android 12+ 后台启动限制），顺手补一次。
+    unawaited(MicForeground.update('正在同声传译'));
+    if (await _probeAudio(const Duration(milliseconds: 600))) return;
+    if (!mounted || !_micWanted || _recState != 'recording') return;
+    debugPrint('[listen] 回到前台没有音频，主动重建录音流');
+    await _recoverMic('foreground');
   }
 
   /// 已存过就不再重复写一条。
@@ -327,6 +360,7 @@ class _ListenPageState extends State<ListenPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     AppNav.unregisterUnsaved(AppRoutes.listen);
     AsrService.instance.removeListener(_onAsrChanged);
     _timer?.cancel();
@@ -449,6 +483,7 @@ class _ListenPageState extends State<ListenPage> {
       // 新会话：允许重新自动救流（上一场用掉的重建次数不算到这一场）。
       _micWanted = true;
       _micRebuilds = 0;
+      _lastRebuildAt = null;
 
       // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
       try {
@@ -691,6 +726,10 @@ class _ListenPageState extends State<ListenPage> {
     // 先要意图再开流：_reopenMic 里若走重建，onDone/onError 的恢复逻辑要能认
     // 「现在确实在录」。
     _micWanted = true;
+    // 用户亲手点「继续」= 明确要求重来，重建预算必须给满，不能带着上一轮的
+    // 失败次数进来。
+    _micRebuilds = 0;
+    _lastRebuildAt = null;
     final ok = await _reopenMic();
     if (!mounted) return;
     if (!ok) {
@@ -714,7 +753,16 @@ class _ListenPageState extends State<ListenPage> {
     _lastPcmAt = DateTime.now();
     _pcmSub = stream.listen(
       (bytes) {
-        _lastPcmAt = DateTime.now();
+        final now = DateTime.now();
+        _lastPcmAt = now;
+        // 音频真的回来了：撑过 [MicHealth.forgetAfter] 就把重建次数清零。
+        // 这是「用着用着突然停了」的核心修复 —— 没有衰减，三次抖动就终身用完。
+        if (_micHealth.shouldForget(_micRebuilds, _lastRebuildAt, now)) {
+          debugPrint('[listen] 录音流稳定 '
+              '${MicHealth.forgetAfter.inSeconds}s，重建次数清零');
+          _micRebuilds = 0;
+          _lastRebuildAt = null;
+        }
         _vad.add(pcm16ToFloat32(bytes));
       },
       // 单块解码失败不该终止整场录音，VAD 会自然地把这段当静音；
@@ -817,6 +865,10 @@ class _ListenPageState extends State<ListenPage> {
       _stopWatchdog();
       unawaited(_pcmSub?.cancel());
       _pcmSub = null;
+      // 次数必须清零。否则用户点「继续」拿回麦克风后，第一次静音判断就发现
+      // canRebuild 仍是 false，立刻又判死 —— 表现就是「点了继续也不出字」。
+      _micRebuilds = 0;
+      _lastRebuildAt = null;
       if (mounted) {
         setState(() => _recState = 'paused');
         // 「麦克风已断开」是排障信息，不是产品文案：release 包里一律不弹，
@@ -828,6 +880,7 @@ class _ListenPageState extends State<ListenPage> {
 
     _micRebuilding = true;
     _micRebuilds++;
+    _lastRebuildAt = DateTime.now();
     debugPrint('[listen] mic recover #$_micRebuilds ($reason)');
     try {
       unawaited(_pcmSub?.cancel());
@@ -837,10 +890,17 @@ class _ListenPageState extends State<ListenPage> {
         await _rec.stop();
       } catch (_) {}
       if (await _startFreshStream()) {
-        // 自愈成功是内部动作，用户不该看见「麦克风已重连」这种系统话术 ——
-        // 客户演示时它还会正好压在暂停按钮上。只在调试包里弹。
-        debugPrint('[listen] mic recovered');
-        if (kDebugMode && mounted) _toast(context.t('listen.micReconnected'));
+        // `startStream` 不抛 ≠ 真有音频，探一小段把结论写进日志：
+        // 下次再出现「自动停」，日志能直接区分「重建失败」还是「重建成功但没声音」。
+        final live = await _probeAudio(const Duration(milliseconds: 800));
+        debugPrint('[listen] mic recovered #$_micRebuilds live=$live');
+        if (live) {
+          // 自愈成功是内部动作，用户不该看见「麦克风已重连」这种系统话术 ——
+          // 客户演示时它还会正好压在暂停按钮上。只在调试包里弹。
+          if (kDebugMode && mounted) _toast(context.t('listen.micReconnected'));
+        }
+      } else {
+        debugPrint('[listen] startStream 仍失败，交给下一次看门狗');
       }
     } finally {
       _micRebuilding = false;

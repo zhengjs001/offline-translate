@@ -74,6 +74,32 @@ void main() {
     });
   });
 
+  group('shouldForget（历史失败要不要清零）', () {
+    test('从没重建过：没什么可清', () {
+      expect(health.shouldForget(0, null, t0), isFalse);
+    });
+
+    test('刚重建完 5 秒：还在观察期，次数要留着', () {
+      expect(
+        health.shouldForget(2, t0, t0.add(const Duration(seconds: 5))),
+        isFalse,
+      );
+    });
+
+    test('重建后音频稳定 20 秒以上：清零，别累加成终身三次', () {
+      // 这是「用着用着突然停在已暂停」的根因修复点：一场长会话里零散的
+      // 几次抖动不该互相累加，只要中间恢复出正常音频就该重新记账。
+      expect(
+        health.shouldForget(3, t0, t0.add(const Duration(seconds: 25))),
+        isTrue,
+      );
+    });
+
+    test('没有重建时间戳就不清（没法判断稳定性）', () {
+      expect(health.shouldForget(2, null, t0), isFalse);
+    });
+  });
+
   group('canRebuild', () {
     test('前三次允许自动重建', () {
       expect(health.canRebuild(0), isTrue);
