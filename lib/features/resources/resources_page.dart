@@ -234,7 +234,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
   /// 卡片上显示的模型名（Toast 与体积兜底共用）。
   static String _pkgName(String id) => switch (id) {
         'asr' => 'Qwen3-ASR 0.6B',
-        'tts' => 'MOSS-TTS-Nano',
+        'tts' => 'MeloTTS',
         kMultiTtsPkgId => 'Supertonic-3',
         _ => id,
       };
@@ -389,7 +389,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         _fixedCard(p: p, id: 'asr', meta: [
                           ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
-                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: 'MOSS-TTS-Nano'),
+                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: 'MeloTTS'),
                         _fixedCard(p: p, id: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
@@ -550,7 +550,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     final usedMb = _state.usedMB(id) ??
         switch (id) {
           'asr' => 1100,
-          'tts' => 232,
+          'tts' => 169,
           kMultiTtsPkgId => 383,
           _ => 0,
         };

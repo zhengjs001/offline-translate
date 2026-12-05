@@ -5,7 +5,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'moss_tts_engine.dart';
+import 'melo_tts_engine.dart';
 import 'pcm_utils.dart';
 import 'supertonic_tts_engine.dart';
 import 'tts_router.dart';
@@ -31,7 +31,7 @@ enum TtsOutcome {
 /// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
 ///
 /// 引擎分工固定为「按语种自动路由」，用户不选引擎：
-/// - `zh` → [MossTtsEngine]（MOSS-TTS-Nano int8，232 MB，Android only）
+/// - `zh` → [MeloTtsEngine]（MeloTTS 中英 VITS，177 MB，Android only）
 /// - 其余 31 种 → [SupertonicTtsEngine]（Supertonic-3，380 MB）
 /// - 剩下 27 种 → 不支持
 ///
@@ -42,8 +42,8 @@ class TtsService {
 
   static final TtsService instance = TtsService._();
 
-  /// 中文引擎（MOSS-TTS-Nano int8）。
-  final MossTtsEngine _moss = MossTtsEngine();
+  /// 中文引擎（MeloTTS 中英 VITS）。
+  final MeloTtsEngine _melo = MeloTtsEngine();
 
   /// 多语种引擎（Supertonic-3）。
   final SupertonicTtsEngine _st = SupertonicTtsEngine();
@@ -85,8 +85,8 @@ class TtsService {
   /// iOS 侧同时把 category 设成 playback，避免静音键把播报吃掉。
   bool _ctxApplied = false;
 
-  bool get isReady => _moss.isLoaded || _st.isLoaded;
-  bool get isBusy => _moss.isBusy || _st.isBusy;
+  bool get isReady => _melo.isLoaded || _st.isLoaded;
+  bool get isBusy => _melo.isBusy || _st.isBusy;
   Object? get lastError => _lastError;
 
   /// 会话配置：把播放通道拉回「媒体 + 系统路由」。
@@ -178,7 +178,7 @@ class TtsService {
     try {
       switch (ttsRouteFor(l)) {
         case TtsRoute.zh:
-          return await _speakViaMoss(content, voice: voice);
+          return await _speakViaMelo(content, voice: voice);
         case TtsRoute.multi:
           return await _speakViaSupertonic(content, l, voice: voice, speed: speed);
         case TtsRoute.unsupported:
@@ -192,21 +192,19 @@ class TtsService {
     }
   }
 
-  /// 中文走 MOSS-Nano。
+  /// 中文走 MeloTTS。
   ///
-  /// 没有备用引擎了（Kokoro 已退役），所以这里要把「为什么播不了」区分清楚：
-  /// - 平台不支持（当前只有 Android 有原生实现）→ [TtsOutcome.unsupported]
-  /// - 机型内存不够 / 包没下 / int8 图建会话失败 → [TtsOutcome.noModel]
-  Future<TtsOutcome> _speakViaMoss(String content, {String? voice}) async {
-    if (!MossTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
-    if (!await MossTtsEngine.isAvailable()) return TtsOutcome.noModel;
-    if (!await _moss.ensureLoaded()) return TtsOutcome.noModel;
+  /// 没有备用引擎了（Kokoro、MOSS 都已退役），所以这里要把「为什么播不了」
+  /// 区分清楚：
+  /// - 平台不支持（当前只有 Android 接了 sherpa AAR）→ [TtsOutcome.unsupported]
+  /// - 机型内存不够 / 包没下 / 建会话失败 → [TtsOutcome.noModel]
+  Future<TtsOutcome> _speakViaMelo(String content, {String? voice}) async {
+    if (!MeloTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
+    if (!await MeloTtsEngine.isAvailable()) return TtsOutcome.noModel;
+    if (!await _melo.ensureLoaded()) return TtsOutcome.noModel;
 
     _lastError = null;
-    final pcm = await _moss.synthesize(
-      content,
-      voice: voice ?? MossTtsEngine.defaultVoice,
-    );
+    final pcm = await _melo.synthesize(content);
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
     return _playPcm(pcm.samples, pcm.sampleRate, content);
   }
@@ -237,7 +235,7 @@ class TtsService {
 
   /// 两个引擎共用的「归一化 → 出 WAV → 播放 → 计时复位」。
   ///
-  /// 归一化按各自引擎的实测峰值做（MOSS 0.43 / Supertonic 0.31~0.41），
+  /// 归一化按各自引擎的实测峰值做（Melo 0.13 / Supertonic 0.31~0.41），
   /// 统一抬到 0.9：不归一的话，英文那台听起来比中文轻一截，同一段对话里
   /// 音量忽大忽小比「不够响」更难受。
   Future<TtsOutcome> _playPcm(
@@ -308,9 +306,9 @@ class TtsService {
     try {
       switch (ttsRouteFor(lang ?? 'zh')) {
         case TtsRoute.zh:
-          if (!MossTtsEngine.isPlatformSupported) return;
-          if (!await MossTtsEngine.isAvailable()) return;
-          await _moss.ensureLoaded();
+          if (!MeloTtsEngine.isPlatformSupported) return;
+          if (!await MeloTtsEngine.isAvailable()) return;
+          await _melo.ensureLoaded();
         case TtsRoute.multi:
           if (!await SupertonicTtsEngine.isAvailable()) return;
           await _st.ensureLoaded();
@@ -323,9 +321,9 @@ class TtsService {
   Future<void> stop() async {
     _markSilent();
     // 生成循环也要打断：只停播放器的话，模型会继续跑完这句
-    // （MOSS 375 帧最长 30 s、Supertonic 还要走完 8 步），下一句点播报
+    // （Melo 长句要数秒、Supertonic 还要走完 8 步），下一句点播报
     // 会直接撞 busy。
-    if (_moss.isBusy) await _moss.cancel();
+    if (_melo.isBusy) await _melo.cancel();
     if (_st.isBusy) _st.cancel();
     final p = _playerOrNull;
     if (p == null) return;
@@ -337,7 +335,7 @@ class TtsService {
     await _playerOrNull?.dispose();
     _playerOrNull = null;
     _ctxApplied = false;
-    await _moss.dispose();
+    await _melo.dispose();
     await _st.dispose();
   }
 }

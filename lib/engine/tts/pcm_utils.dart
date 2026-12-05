@@ -3,18 +3,18 @@ import 'dart:typed_data';
 
 /// 端侧 TTS 输出后处理的公共工具。
 ///
-/// 这些方法原来长在 `KokoroTtsEngine` 上。Kokoro 退役后，MOSS（以及后续接
+/// 这些方法原来长在 `KokoroTtsEngine` 上。Kokoro 退役后，中文（MeloTTS）与
 /// Supertonic）都要用同一套响度归一与 WAV 封装 —— 引擎只该负责「文本 → 浮点
 /// 波形」，格式转换不该跟某一家引擎绑死，所以独立出来。
 class PcmUtils {
   PcmUtils._();
 
-  /// MOSS-TTS-Nano 的输出采样率；Supertonic 是 44.1 kHz，调用时按实际值传。
+  /// 兜底采样率；MeloTTS 与 Supertonic 都是 44.1 kHz，调用时按实际值传。
   static const int defaultSampleRate = 48000;
 
   /// 响度归一：去直流 + 峰值拉到 0.9。
   ///
-  /// 实测各引擎原始输出峰值差别很大（MOSS 0.43，Kokoro 0.18~0.31），不归一
+  /// 实测各引擎原始输出峰值差别很大（Melo 0.13，Supertonic 0.31~0.41），不归一
   /// 会出现「换引擎后忽大忽小」。统一拉到 0.9 并硬限幅，既提音量也保证句与句
   /// 之间响度一致。
   static Float32List normalizeForPlayback(Float32List x) {

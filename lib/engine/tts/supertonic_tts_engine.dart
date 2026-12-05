@@ -63,7 +63,7 @@ class SupertonicPcm {
 /// 3. **-1 要原样传下去**，不能替换成 0。ORT 的 Gather 对负索引取末行，官方就靠
 ///    这个当 unk ——换成 0 等于把所有生僻字念成同一个「占位符」。
 ///
-/// 与 MOSS 的分工：`zh` 走 MOSS，其余 31 种走这里。两者**不共存**（合计 615 MB
+/// 与 MeloTTS 的分工：`zh` 走 MeloTTS，其余 31 种走这里。两者**不共存**（合计 550 MB
 /// 权重），[unload] 必须在切换语种前调用。
 class SupertonicTtsEngine {
   static const String packageId = 'tts.supertonic-3';
@@ -95,7 +95,7 @@ class SupertonicTtsEngine {
 
   /// 开启门槛：物理内存 5000 MB。
   ///
-  /// 与 `MossTtsEngine.minRamMb` 取同一个值，原因也一样：`MemTotal` 比标称
+  /// 与 `MeloTtsEngine.minRamMb` 取同一个值，原因也一样：`MemTotal` 比标称
   /// 少 300~500 MB，写 6000 会把标称 6 GB 的机器全部误杀。
   ///
   /// 380 MB 权重是四张图里最大那张的 2.4 倍，ORT 建会话还会额外占权重页的
@@ -113,7 +113,7 @@ class SupertonicTtsEngine {
     if (cached != null) return cached;
     var ok = true;
     if (!forceEnabled) {
-      // 复用 MOSS 那套探测：拿不到内存时按「放行」处理 —— 不该因为读不到
+      // 复用中文引擎那套探测：拿不到内存时按「放行」处理 —— 不该因为读不到
       // /proc/meminfo 就把功能锁死，真正的兜底是建会话失败时返回 noModel。
       final ram = await _totalRamMb();
       if (ram != null) ok = ram >= minRamMb;

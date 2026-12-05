@@ -5,7 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'package:offline_translate/engine/asr/onnx_asr_engine.dart';
 import 'package:offline_translate/engine/asr/wav.dart';
-import 'package:offline_translate/engine/tts/moss_tts_engine.dart';
+import 'package:offline_translate/engine/tts/melo_tts_engine.dart';
 import 'package:offline_translate/engine/tts/pcm_utils.dart';
 
 /// 真机推理探针（开发用，不进发布包）。
@@ -132,16 +132,16 @@ class _ProbeBodyState extends State<_ProbeBody> {
     }
   }
 
-  /// 中文播报（MOSS-TTS-Nano）。非中文语种的引擎还没接入，探针只测中文。
+  /// 中文播报（MeloTTS 中英 VITS）。非中文语种走多语种包，探针只测中文。
   ///
-  /// 每句落一个 WAV 到 `wav/out_<i>.wav`，并打印 prefill / decode / codec 三段
-  /// 耗时 —— 真机上判断「能不能用」靠 RTF，不靠听感。
+  /// 每句落一个 WAV 到 `wav/out_<i>.wav`，并打印耗时 —— 真机上判断
+  /// 「能不能用」靠 RTF，不靠听感。
   Future<void> _tts() async {
-    final engine = MossTtsEngine();
+    final engine = MeloTtsEngine();
     try {
       final sw = Stopwatch()..start();
       if (!await engine.ensureLoaded()) {
-        _log('TTS SKIP MOSS 未安装 / 建会话失败');
+        _log('TTS SKIP Melo 未安装 / 建会话失败');
         return;
       }
       _log('TTS load ${sw.elapsedMilliseconds}ms');
@@ -163,8 +163,7 @@ class _ProbeBodyState extends State<_ProbeBody> {
         ));
         _log('[$i] ${wall}ms -> audio=${audioMs}ms '
             'rtf=${audioMs == 0 ? 'n/a' : (wall / audioMs).toStringAsFixed(2)} '
-            'prefill=${pcm.prefillMs} decode=${pcm.decodeMs} codec=${pcm.codecMs} '
-            'frames=${pcm.frames}  ${file.path}');
+            'native=${pcm.elapsedMs}ms  ${file.path}');
         i++;
       }
     } catch (e, st) {

@@ -75,11 +75,18 @@ dependencies {
     // 本工程 OCR 走中文脚本（含日/韩共用中文识别器），故只引入 chinese。
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
 
-    // MOSS-TTS 原生推理桥直接使用 ORT 的 Java API。flutter_onnxruntime 插件
-    // 自己也是 implementation 引入同一个坐标，但 **implementation 依赖不会
-    // 暴露给消费方编译期**，所以这里必须显式再声明一次；版本与插件保持一致，
-    // Gradle 会去重成一份，不会多打进一个 so。
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.28.0")
+    // MeloTTS 走 sherpa-onnx 官方 Android 运行时。用的是
+    // `sherpa-onnx-static-link-onnxruntime` 那个产物的**拆包**：
+    //   libs/sherpa-onnx.jar                  ← AAR 里的 classes.jar
+    //   src/main/jniLibs/<abi>/libsherpa-onnx-jni.so  ← AAR 里的 jni
+    // 为什么不直接 implementation 一个 .aar：Kotlin DSL 不支持 Groovy 的
+    // `name/ext` 映射写法，而 flatDir 的坐标写法在 AGP 9 上不保证可用；
+    // 拆成 jar + jniLibs 是任何版本都认的形式。
+    //
+    // 为什么必须用 static-link 版本：普通版 AAR 的 arm64 里带一份
+    // libonnxruntime.so，和 flutter_onnxruntime（Supertonic 用）同名，
+    // 打包阶段直接报 "2 files found with path lib/arm64-v8a/libonnxruntime.so"。
+    implementation(files("libs/sherpa-onnx.jar"))
 }
 
 kotlin {

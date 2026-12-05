@@ -2,7 +2,7 @@ name: offline_translate
 description: "离线翻译 - 独立离线翻译 APP（一期：UI 对齐 + 白噪音真实出声）"
 publish_to: 'none'
 
-version: 1.0.0+4040
+version: 1.0.0+4041
 
 environment:
   sdk: ^3.13.4
@@ -37,7 +37,6 @@ dependencies:
   # 关于页「用户协议 / 隐私政策」跳系统浏览器
   url_launcher: ^6.3.2
   webview_flutter: ^4.14.1
-  dart_sentencepiece_tokenizer: ^1.4.1
   unorm_dart: ^0.3.4
 
 dev_dependencies:

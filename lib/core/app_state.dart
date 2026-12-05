@@ -448,7 +448,7 @@ class AppState extends ChangeNotifier {
     _downloader = downloader;
     _idMap = idMap;
     _revIdMap = {for (final e in idMap.entries) e.value: e.key};
-    // 为 idMap 里新增的 UI 包（如 tts.moss-nano-int8 / tts.supertonic-3）补状态槽。
+    // 为 idMap 里新增的 UI 包（如 tts.melo-zh-en / tts.supertonic-3）补状态槽。
     // 不补的话，下面 changes 回调里的 containsKey 会直接 return，表现为
     // 「资源页点了下载，进度永远 0」。
     for (final key in idMap.keys) {
@@ -665,8 +665,8 @@ class AppState extends ChangeNotifier {
     }
     final total = switch (uiId) {
       'asr' => 1100,
-      'tts' => 232,
-      'tts.moss-nano-int8' => 232,
+      'tts' => 169,
+      'tts.melo-zh-en' => 169,
       'tts.supertonic-3' => 383,
       'mt1' => 470,  // 原型 mt2：Qwen3-0.6B
       'mt2' => 1150, // 原型 mt3：Qwen3-1.7B

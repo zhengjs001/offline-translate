@@ -1,6 +1,6 @@
 /// 语种 → 端侧 TTS 引擎路由（方案 B §2.1）。
 ///
-/// 用户不选引擎：`zh` 走中文引擎（MOSS-TTS-Nano），其余能覆盖的 31 种走
+/// 用户不选引擎：`zh` 走中文引擎（MeloTTS），其余能覆盖的 31 种走
 /// Supertonic，剩下的直接判「不支持」，由 UI 置灰而不是硬合成出乱码音频。
 ///
 /// 这份名单取自 Supertonic-3 模型卡 `cardData.language`（恰好 31 项），不是凭印象写
@@ -13,7 +13,7 @@ const String kMultiTtsPkgId = 'tts.supertonic-3';
 
 /// Supertonic 3 覆盖的 31 种语言（BCP-47）。
 ///
-/// **不含 `zh`**（走中文引擎），**也不含 `fa`** —— MOSS 模型卡宣称支持 20 种、
+/// **不含 `zh`**（走中文引擎），**也不含 `fa`** —— 该模型卡宣称支持 20 种、
 /// 含波斯语，但其 int8 包 README 的 Known limitations 明写 "English / Chinese /
 /// Japanese only"，所以 `fa` 在阶段 0 验证通过前一律按不支持处理。
 const Set<String> kSupertonicLangs = {
