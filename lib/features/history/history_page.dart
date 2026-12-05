@@ -17,6 +17,9 @@ class HistoryPage extends StatelessWidget {
         '文字翻译' => 'keyboard',
         '拍照翻译' => 'camera',
         '面对面' => 'chat',
+        // 与首页 dock 的「同声听译」保持同一枚图标：列表里用 mic、首页用
+        // interpret，同一个功能在两张图上长得不一样，用户会以为是两种入口。
+        '同声听译' => 'interpret',
         _ => 'mic',
       };
 
