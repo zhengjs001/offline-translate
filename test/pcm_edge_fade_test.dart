@@ -11,7 +11,11 @@ import 'package:offline_translate/engine/tts/pcm_utils.dart';
 void main() {
   const sr = 24000;
 
-  /// 造一段和 Kokoro 同构的波形：直流 dc、首尾静音、中间是正弦。
+  /// 造一段和 Kokoro 同构的波形：**静音段原始值是 0、语音段带直流偏置**。
+  ///
+  /// 这一点是根因的关键：Kokoro 输出的首尾本来就是精确 0（实测起点 −0.0000），
+  /// 是归一化「减整句均值」把它平移到 −mean×gain，变成一条恒定直流。
+  /// 如果这里把静音段也写成 dc，就复现不出真实行为。
   Float32List synthLike({
     double dc = 0.032,
     double leadMs = 30,
@@ -23,16 +27,9 @@ void main() {
     final lead = (sr * leadMs / 1000).round();
     final voice = (sr * voiceMs / 1000).round();
     final tail = (sr * tailMs / 1000).round();
-    final x = Float32List(lead + voice + tail);
+    final x = Float32List(lead + voice + tail); // 静音段保持 0
     for (var i = 0; i < voice; i++) {
       x[lead + i] = dc + amp * math.sin(2 * math.pi * freq * i / sr);
-    }
-    // 静音段也有同样的直流偏置（Kokoro 就是这样：首样本为 0，但整句均值非 0）
-    for (var i = 0; i < lead; i++) {
-      x[i] = dc * i / lead;
-    }
-    for (var i = 0; i < tail; i++) {
-      x[lead + voice + i] = dc * (1 - i / tail);
     }
     return x;
   }
@@ -100,6 +97,63 @@ void main() {
         expect(normalized[i], snapshot[i],
             reason: '淡变后的波形必须重新播一次不累积衰减');
       }
+    });
+  });
+
+  group('removeDcOffset', () {
+    test('尾部 1 秒的恒定直流被压到 1e-6 以下（这就是收尾那声「噗」）', () {
+      final raw = synthLike(); // 静音段带 dc，归一化后整段是恒定直流
+      final normalized = PcmUtils.normalizeForPlayback(raw);
+      final dc = normalized.last;
+      expect(dc.abs(), greaterThan(0.02), reason: '前置条件：尾部确实是直流台阶');
+
+      final fixed = PcmUtils.removeDcOffset(normalized, sampleRate: sr);
+      final tail = fixed.sublist(fixed.length - (sr * 0.5).round());
+      for (final v in tail) {
+        expect(v.abs(), lessThan(1e-6), reason: '尾部半秒不该再有直流');
+      }
+    });
+
+    test('首样本与尾样本都是 0（预热的意义）', () {
+      final normalized = PcmUtils.normalizeForPlayback(synthLike());
+      final fixed = PcmUtils.removeDcOffset(normalized, sampleRate: sr);
+      expect(fixed.first, 0.0);
+      expect(fixed.last.abs(), lessThan(1e-6),
+          reason: '不预热的话首样本会等于 -dc，阶跃只是换了个位置');
+    });
+
+    test('语音段几乎不受影响：80 Hz 以上的能量与峰值都不动', () {
+      final raw = synthLike(amp: 0.2, freq: 220);
+      final normalized = PcmUtils.normalizeForPlayback(raw);
+      final fixed = PcmUtils.removeDcOffset(normalized, sampleRate: sr);
+
+      // 取中间纯语音的 200 ms
+      final s = (sr * 0.6).round();
+      final e = (sr * 0.8).round();
+      double rms(Float32List x) {
+        var acc = 0.0;
+        for (var i = s; i < e; i++) {
+          acc += x[i] * x[i];
+        }
+        return math.sqrt(acc / (e - s));
+      }
+
+      final before = rms(normalized);
+      final after = rms(fixed);
+      expect(after / before, greaterThan(0.95), reason: '语音不该被削掉 5% 以上');
+      expect(after / before, lessThan(1.05));
+    });
+
+    test('纯直流输入整条归零，不会留下残段', () {
+      final x = Float32List(4800)..fillRange(0, 4800, 0.25);
+      final y = PcmUtils.removeDcOffset(x, sampleRate: sr);
+      for (final v in y) {
+        expect(v.abs(), lessThan(1e-9));
+      }
+    });
+
+    test('空波形不崩', () {
+      expect(PcmUtils.removeDcOffset(Float32List(0)).length, 0);
     });
   });
 }

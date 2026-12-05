@@ -262,7 +262,7 @@ class TtsService {
     return _playPcm(pcm.samples, pcm.sampleRate, content);
   }
 
-  /// 两个引擎共用的「归一化 → 首尾淡变 → 出 WAV → 播放 → 计时复位」。
+  /// 两个引擎共用的「归一化 → 滤直流 → 首尾淡变 → 出 WAV → 播放 → 计时复位」。
   ///
   /// 归一化按各自引擎的实测峰值做（Melo 0.13 / Supertonic 0.31~0.41），
   /// 统一抬到 0.9：不归一的话，英文那台听起来比中文轻一截，同一段对话里
@@ -275,10 +275,11 @@ class TtsService {
   }) async {
     await _applyAudioContext();
     final normalized = PcmUtils.normalizeForPlayback(samples, maxGain: maxGain);
-    // 归一化去直流会把首尾静音平移成非零值（中文实测 −0.035~−0.059），
-    // 播放器从 0 起播、结束归 0，就成了「开始/结束各一声」。淡变在这里做，
-    // 是播放前的最后一步，只在两端 5 ms 生效，碰不到语音。
-    final shaped = PcmUtils.applyEdgeFade(normalized, sampleRate: sampleRate);
+    // 归一化去直流会把首尾静音平移成一条恒定直流（中文实测尾部 1 秒
+    // 每个样本都是 −0.059），功放被它偏置着，播放一结束直流突然撤掉
+    // 就是收尾那声「噗」。先真正滤掉直流，再在两端做淡变。
+    final dcFree = PcmUtils.removeDcOffset(normalized, sampleRate: sampleRate);
+    final shaped = PcmUtils.applyEdgeFade(dcFree, sampleRate: sampleRate);
     final wav = PcmUtils.toWav(shaped, sampleRate: sampleRate);
     await _player.stop();
     _markSilent();

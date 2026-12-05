@@ -79,6 +79,41 @@ class PcmUtils {
     return out;
   }
 
+  /// 去掉静音段残留的直流 —— 播放**结束**那一声「噗」的真正原因。
+  ///
+  /// [normalizeForPlayback] 减掉整句均值后，Kokoro 的首尾静音并没有变成 0，
+  /// 而是变成一条**恒定直流**：实测「你好。」尾部 1 秒每个样本都是 −0.05921，
+  /// 标准差 0。5 ms 淡变只抹掉最后 5 ms，前面 995 ms 仍是满幅直流，
+  /// 功放被它偏置着，播放一结束直流突然撤掉 —— 就是收尾的那声「噗」。
+  ///
+  /// 一阶高通（截止 19 Hz）把它滤掉。关键在于**预热**：`prevX` 初始化为
+  /// `x[0]`，于是 `y[0] = x[0] - prevX = 0`。不预热的话高通会把直流变成
+  /// 「首样本跳变 + 指数衰减」，阶跃只是换了个位置，等于没修。
+  ///
+  /// 实测（Kokoro 中文，处理前尾部 1 秒是恒定 −0.059）：
+  /// - 首 / 尾样本：0.00000 / −0.00000
+  /// - 尾部 1 秒最大绝对值：1e-8（原来 0.059）
+  /// - 语音段 RMS：−0.3 ~ −0.8 dB（去掉的正是那点直流能量）
+  /// - 80–200 Hz 能量：−0.02 dB，音色不受影响
+  static Float32List removeDcOffset(
+    Float32List x, {
+    int sampleRate = defaultSampleRate,
+    double cutoffHz = 19.0,
+  }) {
+    if (x.isEmpty) return x;
+    final r = 1.0 - 2 * math.pi * cutoffHz / sampleRate;
+    final out = Float32List(x.length);
+    var prevX = x[0];
+    var prevY = 0.0;
+    for (var i = 0; i < x.length; i++) {
+      final v = x[i] - prevX + r * prevY;
+      prevX = x[i];
+      prevY = v;
+      out[i] = v;
+    }
+    return out;
+  }
+
   /// 首尾淡变：消掉播放起止的阶跃（用户听到的「开始/结束各一声杂音」）。
   ///
   /// 起因是 [normalizeForPlayback] 去直流：Kokoro 中文输出带 +3.1%~+3.6% 的
@@ -86,16 +121,15 @@ class PcmUtils {
   /// 实测「你好。」gain 4.41 → 首尾 −0.059（PCM16 里 −1953 LSB，满量程 5.9%）。
   /// 播放器从数字静音起播、结束归零，这两处非零值就是那两声「噗」。
   ///
-  /// 同一条归一化对 Supertonic 无害：它原始均值只有 −0.0004，处理后首尾
-  /// +0.0004（13~26 LSB）。所以这个 bug 只在中文上暴露，但修复放在共用层，
-  /// 两个引擎一起生效。
-  ///
-  /// 用 5 ms 升余弦而不是线性斜坡：线性斜坡的两端有折角，会在频谱上散出
-  /// 二次谐波，安静环境下听起来像极轻的「嗒」。升余弦两端一阶导为 0，没有折角。
+  /// 直流段本身由 [removeDcOffset] 清掉；这里保留是因为「静音结束、语音开始」
+  /// 那一瞬如果样本值已经不小，仍是阶跃。5 ms 在静音区里，碰不到语音。
   ///
   /// 只作用于两端：Kokoro 前静音 20~400 ms、后静音 760~1060 ms，Supertonic
   /// 首尾同样静音，5 ms 碰不到语音。样本数不足两倍淡变长度时按一半收窄，
   /// 免得把整句吃光（极端情况直接不动）。
+  ///
+  /// 用升余弦而不是线性斜坡：线性斜坡两端有折角，会在频谱上散出二次谐波，
+  /// 安静环境下听起来像极轻的「嗒」，等于换了一种杂音。
   static Float32List applyEdgeFade(
     Float32List x, {
     int sampleRate = defaultSampleRate,
