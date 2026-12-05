@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
 import 'package:offline_translate/core/app_state.dart';
+import 'package:offline_translate/engine/tts/tts_service.dart';
 import 'package:offline_translate/features/history/history_detail_page.dart';
 import 'package:offline_translate/features/history/history_page.dart';
 
@@ -176,5 +177,55 @@ void main() {
       ));
       expect(zh.dx, lessThan(en.dx), reason: '中文是源语，必须在左边');
     });
+  });
+
+  /// 面对面记录详情：点播报后「合成中」必须转圈。
+  ///
+  /// 真实故障：这一支只监听了 `TtsService.speaking`（**出声之后**），而合成
+  /// （几百毫秒到数秒）期间状态挂在 `preparing` 上 —— 按钮毫无变化，用户判定
+  /// 「没点到 / 语音坏了」。同声听译气泡、文字页、文字记录的双卡都是两态合并
+  /// 监听的，只有面对面这一支漏了，观感差异就是「点它不转圈」。
+  ///
+  /// 这里不真去合成（测试环境没有原生 TTS），直接把 `preparing` 置上再 pump，
+  /// 验证的是**绑定关系**：状态变了按钮必须变。
+  testWidgets('面对面详情：合成期间按钮转圈', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const srcText = '我们回家，然后等一下去吃饭了。做嘛？';
+    const mtText = 'Let us go home, then wait for a meal. What?';
+    const line = HistoryLine(src: srcText, mt: mtText, mtLang: 'en');
+    final state = AppState()..prepareReady();
+    state.addHistory(const HistoryEntry(
+      type: '面对面',
+      summary: '面对面 · 中文⇄English',
+      meta: '2 句 · 16:40',
+      src: srcText,
+      mt: mtText,
+      key: 'face-a',
+      lines: [line],
+      srcLang: 'zh',
+      tgtLang: 'en',
+    ));
+
+    await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
+    await tester.pump();
+    await tester.tap(find.text('历史记录').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('面对面 · 中文⇄English').first);
+    await tester.pumpAndSettle();
+
+    expect(find.byType(HistoryDetailPage), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing,
+        reason: '空闲不该有转圈');
+
+    // 模拟「点了，正在合成」。
+    TtsService.instance.preparing.value = const TtsUtterance(mtText, null);
+    addTearDown(() => TtsService.instance.preparing.value = null);
+    await tester.pump();
+
+    expect(find.byType(CircularProgressIndicator), findsOneWidget,
+        reason: '合成期不转圈 → 用户认为没点到');
   });
 }
