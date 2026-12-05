@@ -231,10 +231,15 @@ class _ResourcesPageState extends State<ResourcesPage> {
   /// 中文包沿用旧别名 `tts`，由 index 里 `default: true` 的那条决定是谁 ——
   /// 所以以后换中文引擎时，这里和 UI 都不用改，只翻 index。
 
+  /// 中文 TTS 卡片上显示的引擎名。中文引擎换过一次（MeloTTS → Kokoro），
+  /// 以前这张卡的标题右边和正文里的「Kokoro·INT8」对不上，用户一眼看出矛盾。
+  /// 收成一个常量，标题与 Toast 共用，换引擎时只改这一处。
+  static const String _kZhTtsModel = 'Kokoro';
+
   /// 卡片上显示的模型名（Toast 与体积兜底共用）。
   static String _pkgName(String id) => switch (id) {
         'asr' => 'Qwen3-ASR 0.6B',
-        'tts' => 'MeloTTS',
+        'tts' => _kZhTtsModel,
         kMultiTtsPkgId => 'Supertonic-3',
         _ => id,
       };
@@ -389,7 +394,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         _fixedCard(p: p, id: 'asr', meta: [
                           ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
-                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: 'MeloTTS'),
+                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kZhTtsModel),
                         _fixedCard(p: p, id: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
