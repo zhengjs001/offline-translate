@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 
 import '../core/download_foreground.dart';
 import 'package_manifest.dart';
+import 'package_unpacker.dart';
 
 /// 下载任务状态（与 UI 的 PkgStatus 语义对齐，但这里是引擎内部状态）。
 enum DlState { idle, downloading, paused, verifying, done, failed }
@@ -243,10 +244,14 @@ class ModelDownloader {
     if (t.isMultiFile) {
       await _refreshManifest(t);
       if (t.files.isEmpty) return PackageIntegrity.unknown;
+      // 压缩包（*.xz）解压后已删除，manifest 里登记的名字因此「不存在」。
+      // 认解压清单才能把「已解压」和「真的缺文件」区分开。
+      final unpacked = await PackageUnpacker.readMarker(dirFor(id));
       var anyMissing = false;
       for (final f in t.files) {
         final file = fileOf(id, f.path);
         if (!await file.exists()) {
+          if (await _unpackedOk(id, f.path, unpacked)) continue;
           anyMissing = true;
           continue;
         }
@@ -306,6 +311,22 @@ class ModelDownloader {
     return sink.value?.toString().toLowerCase() == expect.toLowerCase();
   }
 
+  /// 压缩包是否已解压到位（清单里有记录，且解出来的文件大小对得上）。
+  ///
+  /// 大小核对是这里唯一的完整性判断：xz 容器自带 CRC64，`PackageUnpacker`
+  /// 只在解码成功后才写清单，所以「清单有记录 + 产物够大」已经足够可信。
+  Future<bool> _unpackedOk(
+    String id,
+    String compressedPath,
+    Map<String, UnpackedEntry> unpacked,
+  ) async {
+    final up = unpacked[compressedPath];
+    if (up == null || up.path.isEmpty) return false;
+    final out = fileOf(id, up.path);
+    if (!await out.exists()) return false;
+    return up.size <= 0 || await out.length() == up.size;
+  }
+
   File get _tasksFile => File('${rootDir.path}/_tasks.json');
 
   /// 最终文件路径（校验通过后才存在）。单文件包：`<root>/<id>.bin`。
@@ -350,13 +371,16 @@ class ModelDownloader {
         }
         // 最终文件在则视为完成（防御：状态文件与磁盘不一致）。
         if (t.isMultiFile) {
+          final unpacked = await PackageUnpacker.readMarker(dirFor(t.id));
           var allPresent = true;
           for (final f in t.files) {
             final ff = fileOf(t.id, f.path);
-            if (!await ff.exists() || await ff.length() != f.size) {
-              allPresent = false;
-              break;
-            }
+            if (await ff.exists() && await ff.length() == f.size) continue;
+            // 已解压：压缩包按设计被删掉了，别把包判成未完成倒回 idle ——
+            // 那会让用户重下 78 MB。
+            if (await _unpackedOk(t.id, f.path, unpacked)) continue;
+            allPresent = false;
+            break;
           }
           if (allPresent) {
             t.state = DlState.done;
@@ -632,6 +656,15 @@ class ModelDownloader {
     }
     _emit(t);
     await _persist();
+
+    if (complete) {
+      // 下完立刻解压（后台 isolate），让「准备中」发生在看不见的时候，
+      // 而不是用户点进翻译页才卡 5~15 秒。失败这里不处理：引擎加载模型时
+      // 还会再走一次 PackageUnpacker.ensure。
+      unawaited(
+        PackageUnpacker.ensure(dirFor(t.id)).catchError((Object _) => 0),
+      );
+    }
   }
 
   /// 下载单个文件：带「断流 → 续传重试」外壳。

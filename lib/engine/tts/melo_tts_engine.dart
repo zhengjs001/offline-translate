@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/device_tier.dart';
+import '../package_unpacker.dart';
 
 /// 一次合成的结果。[samples] 是 44.1 kHz 单声道浮点波形。
 class MeloPcm {
@@ -85,13 +86,19 @@ class MeloTtsEngine {
   }
 
   /// 资源包目录：优先应用私有 support（正式下载落点），回退外部私有（开发期 adb push）。
+  ///
+  /// 进目录前先确保压缩包已解压：manifest 里登记的是 `model.onnx.xz`，
+  /// 下载完成后 `PackageUnpacker` 会把它解成 `model.onnx` 并删掉压缩包；
+  /// 若上次解压被打断（下载完立刻杀进程），这里补一次。
   Future<Directory?> resolveModelDir() async {
     final support = await getApplicationSupportDirectory();
     final inner = Directory('${support.path}/models/$packageId');
+    await PackageUnpacker.ensure(inner);
     if (await _looksComplete(inner)) return inner;
     final ext = await getExternalStorageDirectory();
     if (ext != null) {
       final dev = Directory('${ext.path}/models/$packageId');
+      await PackageUnpacker.ensure(dev);
       if (await _looksComplete(dev)) return dev;
     }
     return null;
