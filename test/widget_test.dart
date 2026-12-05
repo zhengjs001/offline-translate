@@ -655,4 +655,27 @@ void main() {
     }
     expect(hasPlayingStyle, isTrue, reason: '播放态圆形按钮须用 --accent 底 + transparent 边框（原型 .on .np）');
   });
+
+  testWidgets('文字翻译：切换「翻译中…」时按钮不变宽，清空不被挤走', (tester) async {
+    await pumpPhone(tester);
+    await tester.tap(find.text('文字翻译').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '你好');
+    await tester.pump();
+
+    // 按钮靠右对齐：主按钮一变宽，「清空」就被推着左移，真机上整行在抖。
+    final clearBefore = tester.getTopLeft(find.text('清空'));
+    await tester.tap(find.text('翻译'));
+    await tester.pump(); // 只走一帧：此时已进 busy，翻译还没返回
+
+    expect(find.text('翻译中…'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('清空')),
+      clearBefore,
+      reason: '主按钮切文案后宽度必须不变（两种文案都参与定宽）',
+    );
+
+    // 冲掉翻译失败后的 toast 定时器
+    await tester.pump(const Duration(seconds: 2));
+  });
 }

@@ -206,6 +206,9 @@ class _TextPageState extends State<TextPage> {
                         const SizedBox(width: 10),
                         _SmallBtn(
                           label: _busy ? context.t('mt.translating') : context.t('text.go'),
+                          // 两种文案都占位定宽，避免「翻译 → 翻译中…」把左边的
+                          // 「清空」挤得来回跳（真机反馈的整行抖动）。
+                          alsoFit: _busy ? context.t('text.go') : context.t('mt.translating'),
                           primary: true,
                           p: p,
                           onTap: _busy ? () {} : _translate,
@@ -304,13 +307,35 @@ class _TextPageState extends State<TextPage> {
 
 class _SmallBtn extends StatelessWidget {
   final String label;
+
+  /// 与 [label] 一起决定按钮宽度（两者取较宽）。
+  ///
+  /// 用途只有一个：主按钮在「翻译 ⇄ 翻译中…」之间切换时，文案一变长，
+  /// 按钮就跟着变宽，而它靠右对齐，于是左边的「清空」被推着来回跳 ——
+  /// 真机上看着像整行在抖。把两种文案都放进去、只让非当前的那个不可见，
+  /// 宽度就等于两者中较宽者，切换时纹丝不动。
+  final String? alsoFit;
+
   final bool primary;
   final Palette p;
   final VoidCallback onTap;
-  const _SmallBtn({required this.label, required this.primary, required this.p, required this.onTap});
+
+  const _SmallBtn({
+    required this.label,
+    required this.primary,
+    required this.p,
+    required this.onTap,
+    this.alsoFit,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final style = TextStyle(
+      fontSize: 12,
+      fontWeight: FontWeight.w600,
+      color: primary ? Colors.white : p.t1,
+    );
+    Widget text(String s) => Text(s, style: style);
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -320,7 +345,20 @@ class _SmallBtn extends StatelessWidget {
           border: primary ? null : Border.all(color: p.line2),
           borderRadius: BorderRadius.circular(10),
         ),
-        child: Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: primary ? Colors.white : p.t1)),
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            if (alsoFit != null && alsoFit != label)
+              Visibility(
+                visible: false,
+                maintainSize: true,
+                maintainAnimation: true,
+                maintainState: true,
+                child: text(alsoFit!),
+              ),
+            text(label),
+          ],
+        ),
       ),
     );
   }
