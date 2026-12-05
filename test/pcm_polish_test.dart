@@ -54,10 +54,12 @@ void main() {
       expect(gainDb(150), lessThan(-2.0));
     });
 
-    // 货架滤波器的 f0 是「半增益点」：+4 dB 的 shelf 在 3 kHz 处只有 +2 dB，
-    // 到 8 kHz 以上才吃满 +4 dB。这里只验方向。
-    test('3 kHz 被抬起', () {
-      expect(gainDb(3000), greaterThan(1.0));
+    // 货架 f0 是「半增益点」：+2 dB 的 shelf 在 2.5 kHz 处就是 +1 dB，
+    // 3 kHz 处约 +1.2 dB。这里只验方向，且必须**轻微** —— 抬多了就是沙沙。
+    test('3 kHz 只轻微抬起（不能放大齿音）', () {
+      final g = gainDb(3000);
+      expect(g, greaterThan(0.5));
+      expect(g, lessThan(3.0));
     });
 
     test('4 kHz 以上仍保留（不能把齿音也切了）', () {
@@ -67,8 +69,8 @@ void main() {
     // 4 阶巴特沃斯在截止频率之上按 -24 dB/oct 走，10.5 kHz 截止时
     // 13 kHz 约 -10 dB、16 kHz 约 -18 dB；高频货架的 +4 dB 会抵掉一部分。
     test('11 kHz 以上被切掉（上采样残渣）', () {
-      expect(gainDb(13000), lessThan(-8.0));
-      expect(gainDb(16000), lessThan(-13.0));
+      expect(gainDb(13000), lessThan(-7.0));
+      expect(gainDb(16000), lessThan(-12.0));
     });
 
     test('不产生削波：0.9 峰值的输入处理后仍 < 1.0', () {

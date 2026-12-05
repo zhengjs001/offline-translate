@@ -19,17 +19,20 @@ class PcmUtils {
   /// - **毛刺/金属感**：`resampling_rate` 是 22050，有效带宽只到 11 kHz；
   ///   11 kHz 以上是声码器逐级上采样的边缘过渡带，能量低但相位杂乱。
   ///
-  /// 所以做三件事：压掉 250 Hz 以下的堆积、抬起 3 kHz 的清晰度、
-  /// 在 10.5 kHz 用两级二阶低通把上采样残渣切掉。都是播放前的整形，
-  /// 不改模型、不改包体积。实测倾斜 16.7~20 → 10.7~14 dB，无削波。
+  /// 处理原则是**只削峰、不抬峰**：把低频堆积压掉，「闷」就解决了（倾斜
+  /// 从 17~20 降到 12~14 dB）；高频只轻抬 2 dB，因为任何高频提升都会把
+  /// 量化噪声和齿音一起放大 —— 上一版抬 4 dB，用户反馈「更刺」，这是自伤。
+  ///
+  /// 另外 2 kHz 以上的货架中心必须留在 2.5 kHz 左右而不是 3 kHz 以上，
+  /// 4~8 kHz 是齿音区，抬那里会直接变成「毛刺」。
   static Float32List polishVitsVoice(
     Float32List x, {
     int sampleRate = 44100,
   }) {
     if (x.isEmpty) return x;
     final y = Float32List.fromList(x);
-    _Biquad.lowShelf(250, sampleRate, -5.0).apply(y);
-    _Biquad.highShelf(3000, sampleRate, 4.0).apply(y);
+    _Biquad.lowShelf(250, sampleRate, -6.0).apply(y);
+    _Biquad.highShelf(2500, sampleRate, 2.0).apply(y);
     // 两级串联 = 4 阶，过渡带比单级陡一倍；截止放在 10.5 kHz，
     // 尽量少伤 8~10 kHz 的齿音（那是清晰度的一部分）。
     _Biquad.lowpass(10500, sampleRate).apply(y);

@@ -139,6 +139,12 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
                     model = model.absolutePath,
                     lexicon = lexicon.absolutePath,
                     tokens = tokens.absolutePath,
+                    // VITS 内部有随机噪声注入，默认 0.667 偏大：实测句间停顿段的
+                    // 底噪比 fp32 高 2.7 dB，听感就是「沙沙」。降到 0.40 后底噪
+                    // 降到 -73.8 dBFS（与 fp32 持平），语调仍有自然起伏。
+                    noiseScale = 0.40f,
+                    // 时长抖动的噪声，默认 0.8 会让节奏发飘、边界更毛。0.6 更稳。
+                    noiseScaleW = 0.60f,
                 ),
                 numThreads = threads,
                 debug = false,
