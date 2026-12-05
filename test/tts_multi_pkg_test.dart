@@ -87,10 +87,10 @@ void main() {
       expect(tts.firstWhere((s) => s.id == 'tts.supertonic-3').isDefault, isFalse,
           reason: '多语种包按语种按需下载，不能抢默认');
 
-      // 两个包各自钉在自己的 tag 上：melo 是 tts-v1.1.1（静态 int8 版），
+      // 两个包各自钉在自己的 tag 上：melo 是 tts-v1.1.2（int8 + 尾 40 层 fp32），
       // supertonic 仍是 tts-v1.0.0（文件没动，不跟着换，避免无谓地重下一遍）。
       const tags = {
-        'tts.melo-zh-en': 'tts-v1.1.1',
+        'tts.melo-zh-en': 'tts-v1.1.2',
         'tts.supertonic-3': 'tts-v1.0.0',
       };
       for (final e in tags.entries) {
@@ -103,7 +103,7 @@ void main() {
 
     test('totalBytes 与镜像清单一致（逐字节）', () {
       // 数字来自 tool/mirror_models.py 的 verify 结果，改包必须同步改这两处。
-      expect(specs.firstWhere((s) => s.id == 'tts.melo-zh-en').totalBytes, 60832898);
+      expect(specs.firstWhere((s) => s.id == 'tts.melo-zh-en').totalBytes, 61405377);
       expect(specs.firstWhere((s) => s.id == 'tts.supertonic-3').totalBytes, 401276744);
     });
 

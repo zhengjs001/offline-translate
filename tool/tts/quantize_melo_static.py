@@ -27,6 +27,9 @@ HERE = os.environ.get("MELO_DIR") or os.getcwd()
 SRC = os.path.join(HERE, "model.onnx")
 DST = os.path.join(HERE, "model.static.onnx")
 
+# 离输出最近的这么多层不量化，见 tail_nodes() 的说明。
+TAIL_FP32_LAYERS = 40
+
 CHINESE_SENTENCES = [
     "你好欢迎使用译了么", "今天天气不错我们去公园散步吧",
     "这是一段用于对比量化前后音质的测试语音", "请仔细听清楚每个字",
@@ -114,6 +117,46 @@ class Reader(CalibrationDataReader):
         return next(self.it, None)
 
 
+def tail_nodes(model_path: str, k: int) -> list:
+    """挑出离输出最近的 k 个卷积节点（这些保持 fp32）。
+
+    **为什么必须留尾巴**：全量 int8 能听懂，但听感沙哑。实测频谱平坦度从
+    0.001 升到 0.018（宽带噪声，即 10~30 倍），ASR 字错率却只差 1.6 个点 ——
+    所以「回译能听清」这个指标测不出音色劣化。原因是 HiFiGAN 解码器逐级
+    上采样直接产出波形，越靠后量化误差越没有机会被后续层平滑，全部直通耳朵。
+    保住最后 40 层（仅 0.21M 参数 / 0.84 MB）后：
+      体积 51.5 → 52.0 MB，平坦度 0.0183 → 0.0009（与 fp32 的 0.001 持平），
+      RTF 0.140 → 0.180。整段 dec 都留 fp32 只多 0.7 MB 却慢到 0.274，不划算。
+    """
+    import collections
+
+    import onnx
+
+    g = onnx.load(model_path, load_external_data=False).graph
+    prod = {}
+    for n in g.node:
+        for o in n.output:
+            prod[o] = n
+    depth = {}
+    q = collections.deque()
+    for o in g.output:
+        d = prod.get(o.name)
+        if d:
+            depth[id(d)] = 1
+            q.append((d, 1))
+    while q:
+        n, d = q.popleft()
+        for inp in n.input:
+            p = prod.get(inp)
+            if p is not None and id(p) not in depth:
+                depth[id(p)] = d + 1
+                q.append((p, d + 1))
+    rows = [n for n in g.node
+            if n.op_type in ("Conv", "ConvTranspose", "MatMul", "Gemm")]
+    rows.sort(key=lambda n: depth.get(id(n), 10 ** 9))
+    return [n.name for n in rows[:k]]
+
+
 def main() -> int:
     cases = build_cases()
     lens = sorted(len(c[0]) for c in cases)
@@ -121,6 +164,9 @@ def main() -> int:
     if len(cases) < 8:
         print("校准样本不足", file=sys.stderr)
         return 2
+
+    keep = tail_nodes(SRC, TAIL_FP32_LAYERS)
+    print(f"保留 fp32 的尾层：{len(keep)} 个（{keep[0] if keep else '-'} …）")
 
     quantize_static(
         model_input=SRC,
@@ -132,6 +178,7 @@ def main() -> int:
         per_channel=True,
         calibrate_method=CalibrationMethod.MinMax,
         op_types_to_quantize=["Conv", "MatMul", "Gemm"],
+        nodes_to_exclude=keep,
         extra_options={"ActivationSymmetric": False, "WeightSymmetric": True},
     )
 
