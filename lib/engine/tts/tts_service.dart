@@ -223,7 +223,12 @@ class TtsService {
     final pcm = await _melo.synthesize(content);
     if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
-    return _playPcm(pcm.samples, pcm.sampleRate, content);
+    // 中文模型的音色整形（见 PcmUtils.polishVitsVoice）：压低频、抬 3 kHz、
+    // 切掉 10.5 kHz 以上的上采样残渣。只在这里做，不能放进 _playPcm ——
+    // Supertonic 是真 44.1 kHz 全带宽，不能被 11 kHz 低通误伤。
+    final polished =
+        PcmUtils.polishVitsVoice(pcm.samples, sampleRate: pcm.sampleRate);
+    return _playPcm(polished, pcm.sampleRate, content, maxGain: 4.0);
   }
 
   /// 其余 31 种走 Supertonic-3。
@@ -260,10 +265,11 @@ class TtsService {
   Future<TtsOutcome> _playPcm(
     Float32List samples,
     int sampleRate,
-    String content,
-  ) async {
+    String content, {
+    double maxGain = 6.0,
+  }) async {
     await _applyAudioContext();
-    final normalized = PcmUtils.normalizeForPlayback(samples);
+    final normalized = PcmUtils.normalizeForPlayback(samples, maxGain: maxGain);
     final wav = PcmUtils.toWav(normalized, sampleRate: sampleRate);
     await _player.stop();
     _markSilent();
