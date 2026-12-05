@@ -13,6 +13,7 @@ import '../../core/promo_shots.dart';
 import '../../core/rec_config.dart';
 import '../../core/speak_action.dart';
 import '../../domain/pipeline_a.dart';
+import '../../engine/asr/asr_filter.dart';
 import '../../engine/asr/asr_service.dart';
 import '../../engine/asr/vad.dart';
 import '../../core/languages.dart';
@@ -316,6 +317,15 @@ class _FacePageState extends State<FacePage> {
           debugPrint('[face] asr failed: $e');
         }
         if (!mounted) return;
+        // 与听译页同一条闸门：非语音段不并入 _sentences，否则整轮翻译会被
+        // 带进一个「嗯」，对方听到的译文开头莫名其妙。
+        if (text.isNotEmpty) {
+          final why = AsrGate.instance.reject(seg, text);
+          if (why != null) {
+            debugPrint('[face] 丢弃非语音段 $why ← "$text"');
+            text = '';
+          }
+        }
         setState(() {
           _live = '';
           if (text.isNotEmpty) _sentences.add(text);

@@ -18,6 +18,7 @@ import '../../core/rec_config.dart';
 import '../../core/promo_shots.dart';
 import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
+import '../../engine/asr/asr_filter.dart';
 import '../../engine/asr/asr_service.dart';
 import '../../engine/asr/onnx_asr_engine.dart';
 import '../../engine/asr/vad.dart';
@@ -665,6 +666,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     final trimmed = TextUtils.stripRepeatedPrefix(prev, src);
     if (trimmed.isEmpty) return;
     src = trimmed;
+    // VAD 只判能量，而生成式 ASR 对「有声但没字」的段也必吐一串字
+    // （「嗯」「系统」这类高频词）。段特征 + 文本两层兜住，别让幻觉进翻译和播报。
+    final why = AsrGate.instance.reject(pcm, src);
+    if (why != null) {
+      debugPrint('[listen] 丢弃非语音段 $why ← "$src"');
+      return;
+    }
     var mt = '';
     try {
       final t = await _pipeline.translateText(
