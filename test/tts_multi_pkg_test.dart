@@ -87,10 +87,11 @@ void main() {
       expect(tts.firstWhere((s) => s.id == 'tts.supertonic-3').isDefault, isFalse,
           reason: '多语种包按语种按需下载，不能抢默认');
 
-      // 两个包各自钉在自己的 tag 上：kokoro 是 tts-v1.2.0（int8 91 MB，xz 后 76 MB），
-      // supertonic 仍是 tts-v1.0.0（文件没动，不跟着换，避免无谓地重下一遍）。
+      // 两个包各自钉在自己的 tag 上：kokoro 是 tts-v1.3.0（1.0.1，只换音色向量
+      // zf_xiaoyi，模型与音素表字节未变），supertonic 仍是 tts-v1.0.0
+      // （文件没动，不跟着换，避免无谓地重下一遍）。
       const tags = {
-        'tts.kokoro-zh': 'tts-v1.2.0',
+        'tts.kokoro-zh': 'tts-v1.3.0',
         'tts.supertonic-3': 'tts-v1.0.0',
       };
       for (final e in tags.entries) {

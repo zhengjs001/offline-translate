@@ -29,8 +29,8 @@
       "id": "tts.kokoro-zh",
       "kind": "tts",
       "variant": "int8",
-      "version": "1.0.0",
-      "versionCode": 100,
+      "version": "1.0.1",
+      "versionCode": 101,
       "totalBytes": 79272904,
       "minDeviceRamMb": 5000,
       "default": true,
@@ -38,14 +38,14 @@
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-tts",
-          "tag": "tts-v1.2.0"
+          "tag": "tts-v1.3.0"
         },
         "overseas": {
           "repo": "PENDING_HF_REPO",
-          "tag": "tts-v1.2.0"
+          "tag": "tts-v1.3.0"
         }
       },
-      "manifest": "packages/tts/tts.kokoro-zh/1.0.0/manifest.json"
+      "manifest": "packages/tts/tts.kokoro-zh/1.0.1/manifest.json"
     },
     {
       "id": "tts.supertonic-3",

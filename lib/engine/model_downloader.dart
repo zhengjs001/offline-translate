@@ -188,6 +188,16 @@ class ModelDownloader {
   /// （部分网络下长达两分钟），用户看到的就是「点了下载毫无反应」。
   static const Duration connectTimeout = Duration(seconds: 20);
 
+  /// 这个体积以下的文件，连浅校验也要比 SHA256（大文件仍只比大小）。
+  ///
+  /// 起因：Kokoro 中文包 1.0.1 只换了 `voice.npy`（512 KB），尺寸与 1.0.0
+  /// **完全相同**。按「大小对得上就算完好」的旧规则，老用户冷启动判 ok、
+  /// 点下载也被按 size 跳过 —— 新音色永远到不了手上。
+  ///
+  /// 1 MB 以内算一遍哈希是毫秒级，挂在首屏对账上无感；917 MB 的 ASR 包仍走
+  /// 「存在 + 大小」，不会让启动多花十几秒。
+  static const int inlineHashLimit = 1 << 20;
+
   /// 断流判定：连续这么久收不到任何字节，就认为这条连接已经死了。
   ///
   /// `HttpClient` 默认 **没有读超时**。服务器 / 代理 / CDN 边缘静默丢弃
@@ -258,7 +268,11 @@ class ModelDownloader {
         if (f.size > 0 && await file.length() != f.size) {
           return PackageIntegrity.damaged;
         }
-        if (deep && f.sha256.isNotEmpty && !await _shaMatches(file, f.sha256)) {
+        // 深校验全量比哈希；浅校验只对小文件比（见 [inlineHashLimit]）。
+        // 换音色这类「尺寸不变、内容变了」的更新只有哈希能发现。
+        if (f.sha256.isNotEmpty &&
+            (deep || f.size <= inlineHashLimit) &&
+            !await _shaMatches(file, f.sha256)) {
           return PackageIntegrity.damaged;
         }
       }
@@ -311,10 +325,23 @@ class ModelDownloader {
     return sink.value?.toString().toLowerCase() == expect.toLowerCase();
   }
 
-  /// 压缩包是否已解压到位（清单里有记录，且解出来的文件大小对得上）。
+  /// 落盘文件是否仍与清单一致：小文件比 SHA256，大文件只认大小。
   ///
-  /// 大小核对是这里唯一的完整性判断：xz 容器自带 CRC64，`PackageUnpacker`
-  /// 只在解码成功后才写清单，所以「清单有记录 + 产物够大」已经足够可信。
+  /// 单独立出来是因为三个地方（冷启动对账、状态恢复、下载跳过）都必须用同一
+  /// 套判据，否则会出现「对账判它坏了、下载又按 size 跳过」这种永远修不好的死循环。
+  Future<bool> _contentMatches(File f, DlFile spec) async {
+    if (spec.sha256.isEmpty) return true;
+    if (spec.size > inlineHashLimit) return true;
+    return _shaMatches(f, spec.sha256);
+  }
+
+  /// 压缩包是否已解压到位（清单里有记录，且解出来的文件对得上）。
+  ///
+  /// 主判据是大小：xz 容器自带 CRC64，`PackageUnpacker` 只在解码成功后才写
+  /// 清单，所以「清单有记录 + 产物够大」已经足够可信。
+  ///
+  /// 例外是 [inlineHashLimit] 以内的小文件 —— 解压产物同样可能「尺寸不变、
+  /// 内容变了」，那种情况只能靠哈希识别。
   Future<bool> _unpackedOk(
     String id,
     String compressedPath,
@@ -324,7 +351,14 @@ class ModelDownloader {
     if (up == null || up.path.isEmpty) return false;
     final out = fileOf(id, up.path);
     if (!await out.exists()) return false;
-    return up.size <= 0 || await out.length() == up.size;
+    if (up.size > 0 && await out.length() != up.size) return false;
+    if (up.size > 0 &&
+        up.size <= inlineHashLimit &&
+        up.sha256.isNotEmpty &&
+        !await _shaMatches(out, up.sha256)) {
+      return false;
+    }
+    return true;
   }
 
   File get _tasksFile => File('${rootDir.path}/_tasks.json');
@@ -375,7 +409,12 @@ class ModelDownloader {
           var allPresent = true;
           for (final f in t.files) {
             final ff = fileOf(t.id, f.path);
-            if (await ff.exists() && await ff.length() == f.size) continue;
+            // 大小对得上还不够：清单里的 sha256 变了（换音色）就说明要重下。
+            if (await ff.exists() &&
+                await ff.length() == f.size &&
+                await _contentMatches(ff, f)) {
+              continue;
+            }
             // 已解压：压缩包按设计被删掉了，别把包判成未完成倒回 idle ——
             // 那会让用户重下 78 MB。
             if (await _unpackedOk(t.id, f.path, unpacked)) continue;
@@ -623,8 +662,11 @@ class ModelDownloader {
       final finalFile = fileOf(t.id, f.path);
       await finalFile.parent.create(recursive: true);
 
-      // 已落盘的完好文件：跳过（不重复下载）。
-      if (await finalFile.exists() && await finalFile.length() == f.size) {
+      // 已落盘的完好文件：跳过（不重复下载）。大小相同但哈希变了（换音色、
+      // 换配置）必须重下，否则「点了下载也没变化」。
+      if (await finalFile.exists() &&
+          await finalFile.length() == f.size &&
+          await _contentMatches(finalFile, f)) {
         completed += f.size;
         t.receivedBytes = completed;
         continue;

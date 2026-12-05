@@ -332,6 +332,64 @@ void main() {
       await srv.stop();
     });
 
+    // ---- 同尺寸换内容（换音色）----------------------------------------
+    //
+    // 背景：Kokoro 中文包 1.0.1 只把 `voice.npy` 从 zf_xiaoxiao 换成 zf_xiaoyi，
+    // 522368 字节一个不差。按「大小对得上就算完好」的旧规则，老用户冷启动判 ok、
+    // 点下载也被按 size 跳过 —— 新音色永远到不了手上，还会出现「检查更新说坏了、
+    // 点下载却没反应」的死循环。
+    test('同尺寸换内容：浅校验也要比 SHA256（小文件）', () async {
+      final voice = _randomBytes(200 * 1024);
+      final model = _randomBytes(300 * 1024);
+      final srv = await _MultiServer.start({'voice.npy': voice, 'model.onnx': model});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'tts', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('tts');
+      await _waitFor(dl, 'tts', (x) => x.state == DlState.done);
+
+      expect(await dl.verify('tts', deep: false), PackageIntegrity.ok);
+
+      // 同样长度、不同内容（随机字节同长度会撞种子，必须倒序）
+      srv.swap('voice.npy', voice.reversed.toList());
+
+      expect(await dl.verify('tts', deep: false), PackageIntegrity.damaged,
+          reason: '尺寸没变、内容变了，浅校验必须发现');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('同尺寸换内容：点下载只补变化的那一个文件', () async {
+      final voice = _randomBytes(200 * 1024);
+      final model = _randomBytes(300 * 1024);
+      final srv = await _MultiServer.start({'voice.npy': voice, 'model.onnx': model});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'tts', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      await dl.start('tts');
+      await _waitFor(dl, 'tts', (x) => x.state == DlState.done);
+
+      final voice2 = voice.reversed.toList(); // 同长度、内容必不同
+      srv.swap('voice.npy', voice2);
+      srv.clearRanges();
+
+      // 与 AppState.reconcilePackages 同一条路：发现不一致 → 退回 idle
+      expect(await dl.verify('tts', deep: false), PackageIntegrity.damaged);
+      dl.invalidate('tts');
+
+      await dl.start('tts');
+      await _waitFor(dl, 'tts', (x) => x.state == DlState.done);
+
+      expect(srv.rangesFor('pkg/model.onnx'), isEmpty,
+          reason: '没变的模型不应重下 —— 用户只该付 512 KB');
+      expect(srv.rangesFor('pkg/voice.npy'), isNotEmpty, reason: '变化的音色必须重下');
+      expect(await dl.fileOf('tts', 'voice.npy').readAsBytes(), voice2);
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
     // ---- 启动对账（verify deep:false + invalidate）----------------------
     //
     // 背景：`done` 是持久化标记，文件却可能已经不在了，或者服务端换包后新清单
@@ -358,8 +416,10 @@ void main() {
       await srv.stop();
     });
 
-    test('浅校验不比 SHA：内容被改但大小不变时放过，深校验才报 damaged', () async {
-      final a = _randomBytes(20 * 1024);
+    // 大文件（> inlineHashLimit）浅校验只 stat + 比大小：1.1 GB 的包全量哈希要
+    // 十几秒，不能挂在首屏。小文件的例外见下面「同尺寸换内容」两条。
+    test('大文件浅校验不比 SHA：内容被改但大小不变时放过，深校验才报 damaged', () async {
+      final a = _randomBytes(2 * 1024 * 1024);
       final srv = await _MultiServer.start({'a.bin': a});
 
       final dl = ModelDownloader(rootDir: tmp);
@@ -374,7 +434,7 @@ void main() {
       await f.writeAsBytes(a.reversed.toList());
 
       expect(await dl.verify('asr', deep: false), PackageIntegrity.ok,
-          reason: '浅校验只 stat + 比大小，不算 SHA（1.1GB 全量哈希要十几秒，不能挂在启动路径上）');
+          reason: '2 MB 已超过 inlineHashLimit，浅校验不放哈希，避免启动卡十几秒');
       expect(await dl.verify('asr'), PackageIntegrity.damaged,
           reason: '用户主动点「检查更新」走深校验，必须查得出来');
 
@@ -524,7 +584,15 @@ class _MultiServer {
 
   Uri get manifestUri => Uri.parse('http://127.0.0.1:${server.port}/pkg/manifest.json');
 
+  /// 服务端换文件（内容与 sha256 一起换），用来模拟「同尺寸换音色」这类更新。
+  void swap(String path, List<int> bytes) {
+    files[path] = bytes;
+    shas[path] = sha256.convert(bytes).toString();
+  }
+
   List<String?> rangesFor(String path) => _ranges[path] ?? const [];
+
+  void clearRanges() => _ranges.clear();
 
   Future<void> stop() => server.close(force: true);
 
