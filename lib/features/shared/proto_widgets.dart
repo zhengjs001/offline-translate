@@ -126,6 +126,10 @@ class _DashedOutlinePainter extends CustomPainter {
 }
 
 /// 原型 .lang-bar：源语种胶囊 + 单向/双向箭头 + 目标语种胶囊。
+///
+/// 箭头只管**形状**：`swappable` 为真用双向 ⇄（面对面是来回说的），
+/// 否则单向 →（文字 / 拍照 / 听译都是定方向）。**两种形状都能点**，一下把
+/// 源和目标对调 —— 用户反馈「单箭头点了没反应，应该也能切换」。
 class LangBar extends StatelessWidget {
   final String src;
   final String tgt;
@@ -154,18 +158,63 @@ class LangBar extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           _LangPill(label: src, color: p, onTap: onTapSrc),
-          SizedBox(width: 16),
-          GestureDetector(
-            onTap: swappable ? onSwap : null,
-            child: ProtoIconWidget(
-              swappable ? 'swap' : 'arrowR',
-              size: 20,
-              color: p.t2,
-            ),
+          // 4 + 44 + 4 = 原来的 16 + 20 + 16：热区放大到 44 宽，视觉间距不变。
+          const SizedBox(width: 4),
+          _SwapArrow(
+            icon: swappable ? 'swap' : 'arrowR',
+            color: p.t2,
+            onTap: onSwap,
           ),
-          const SizedBox(width: 16),
+          const SizedBox(width: 4),
           _LangPill(label: tgt, color: p, onTap: onTapTgt),
         ],
+      ),
+    );
+  }
+}
+
+/// 语种栏中间那枚箭头：44×40 的可点热区，按下缩到 0.82 再回弹。
+///
+/// 图标只有 20px，直接拿它当热区基本点不中；按下反馈是必需的，否则用户不知道
+/// 刚才那一下到底有没有生效（对调只换了两个字，很容易看漏）。
+class _SwapArrow extends StatefulWidget {
+  final String icon;
+  final Color color;
+  final VoidCallback? onTap;
+
+  const _SwapArrow({required this.icon, required this.color, this.onTap});
+
+  @override
+  State<_SwapArrow> createState() => _SwapArrowState();
+}
+
+class _SwapArrowState extends State<_SwapArrow> {
+  bool _down = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return Semantics(
+      button: enabled,
+      label: '对调源语言和目标语言',
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onTapDown: enabled ? (_) => setState(() => _down = true) : null,
+        onTapUp: enabled ? (_) => setState(() => _down = false) : null,
+        onTapCancel: enabled ? () => setState(() => _down = false) : null,
+        child: SizedBox(
+          width: 44,
+          height: 40,
+          child: Center(
+            child: AnimatedScale(
+              scale: _down ? 0.82 : 1,
+              duration: const Duration(milliseconds: 90),
+              curve: Curves.easeOut,
+              child: ProtoIconWidget(widget.icon, size: 20, color: widget.color),
+            ),
+          ),
+        ),
       ),
     );
   }

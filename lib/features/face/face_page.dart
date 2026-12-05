@@ -640,11 +640,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
                             swappable: true,
                             onTapSrc: () => _pickLang(true),
                             onTapTgt: () => _pickLang(false),
-                            onSwap: () {
-                              final s = AppScope.of(context);
-                              final cur = s.langPair(AppRoutes.face);
-                              s.setLang(AppRoutes.face, src: cur.$2, tgt: cur.$1);
-                            },
+                            onSwap: () =>
+                                AppScope.of(context).swapLangs(AppRoutes.face),
                           );
                         },
                       ),

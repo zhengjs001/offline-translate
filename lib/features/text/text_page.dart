@@ -172,6 +172,8 @@ class _TextPageState extends State<TextPage> {
                           swappable: false,
                           onTapSrc: () => _pickLang(true),
                           onTapTgt: () => _pickLang(false),
+                          onSwap: () =>
+                              AppScope.of(context).swapLangs(AppRoutes.text),
                         );
                       },
                     ),

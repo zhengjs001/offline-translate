@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/app.dart';
 import 'package:offline_translate/app/router.dart';
 import 'package:offline_translate/core/app_state.dart';
+import 'package:offline_translate/features/shared/proto_icon.dart';
 import 'package:offline_translate/features/shared/proto_widgets.dart';
 
 /// 源 / 目标语种撞车的处理口径：
@@ -119,6 +120,67 @@ void main() {
 
     expect(state.langPair(AppRoutes.face), ('en', 'zh'));
     expectNoSameLangToast();
+  });
+
+  test('swapLangs：四个路由都能对调，两次对调回到原样', () {
+    final state = AppState();
+    addTearDown(state.dispose);
+    for (final route in [
+      AppRoutes.text,
+      AppRoutes.camera,
+      AppRoutes.listen,
+      AppRoutes.face,
+    ]) {
+      state.setLang(route, src: 'ja', tgt: 'en');
+      state.swapLangs(route);
+      expect(state.langPair(route), ('en', 'ja'), reason: '$route 没对调');
+      state.swapLangs(route);
+      expect(state.langPair(route), ('ja', 'en'), reason: '$route 对调两次应回到原样');
+    }
+  });
+
+  testWidgets('语种栏单箭头也能点：点一下源 / 目标对调', (tester) async {
+    final state = AppState()..prepareReady();
+    state.setLang(AppRoutes.text, src: 'zh', tgt: 'en');
+    await pumpReady(tester, state);
+    await tester.pushNamedAndSettle(AppRoutes.text);
+
+    final arrow = find.byWidgetPredicate(
+      (w) => w is ProtoIconWidget && w.name == 'arrowR',
+    );
+    expect(arrow, findsOneWidget, reason: '单向页仍是单箭头，不该换成双向 ⇄');
+
+    await tester.tap(arrow);
+    await tester.pumpAndSettle();
+
+    expect(state.langPair(AppRoutes.text), ('en', 'zh'), reason: '点箭头应对调');
+    expect(arrow, findsOneWidget, reason: '对调只换语言，箭头形状不变');
+    expect(
+      tester.getCenter(find.text('English')).dx <
+          tester.getCenter(find.text('中文')).dx,
+      isTrue,
+      reason: 'English 应换到左边显示',
+    );
+  });
+
+  testWidgets('箭头的热区比图标大：点偏 18px 仍能对调', (tester) async {
+    final state = AppState()..prepareReady();
+    state.setLang(AppRoutes.text, src: 'zh', tgt: 'en');
+    await pumpReady(tester, state);
+    await tester.pushNamedAndSettle(AppRoutes.text);
+
+    final arrow = find.byWidgetPredicate(
+      (w) => w is ProtoIconWidget && w.name == 'arrowR',
+    );
+    // 图标只有 20px，正中心往右 18px 已在图标外，但还在 44 宽热区内。
+    await tester.tapAt(tester.getCenter(arrow) + const Offset(18, 0));
+    await tester.pumpAndSettle();
+
+    expect(
+      state.langPair(AppRoutes.text),
+      ('en', 'zh'),
+      reason: '热区要是只有 20px，这一下就点空了 —— 手指根本点不中',
+    );
   });
 }
 

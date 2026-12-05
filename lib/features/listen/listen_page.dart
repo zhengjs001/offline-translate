@@ -1098,6 +1098,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                           swappable: false,
                           onTapSrc: () => _pickLang(true),
                           onTapTgt: () => _pickLang(false),
+                          onSwap: () =>
+                              AppScope.of(context).swapLangs(AppRoutes.listen),
                         );
                       },
                     ),

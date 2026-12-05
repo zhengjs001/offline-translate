@@ -911,6 +911,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 源 / 目标对调。语种栏中间那枚箭头（单向 → 和双向 ⇄ 都算）走这里，
+  /// 四个翻译页共用，避免各写一遍。
+  ///
+  /// 走 [setLang] 而不是直接写 `_langPairs`：两边相同的脏数据要按同一口径纠正，
+  /// 也要落盘 + 通知。
+  void swapLangs(String route) {
+    final cur = langPair(route);
+    setLang(route, src: cur.$2, tgt: cur.$1);
+  }
+
   /// 测试辅助 / 演示用：直接置为已连接。
   ///
   /// 真实链路已经改由 [bt] 驱动（W10），这里保留是为了让门控类单测不必去装
