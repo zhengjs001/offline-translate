@@ -5,7 +5,7 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'melo_tts_engine.dart';
+import 'kokoro_tts_engine.dart';
 import 'pcm_utils.dart';
 import 'supertonic_tts_engine.dart';
 import 'tts_router.dart';
@@ -28,7 +28,7 @@ enum TtsOutcome {
   failed,
 
   /// 合成途中被 [TtsService.stop] 打断：结果已作废，不出声。
-  /// MeloTTS 的原生生成不再支持逐帧中断（见 MeloTtsBridge.synth 的注释），
+  /// 原生生成不再支持逐帧中断（见 MeloTtsBridge.synth 的注释），
   /// 所以「停」只能在拿到音频之后按代次丢弃。
   stopped,
 }
@@ -36,7 +36,7 @@ enum TtsOutcome {
 /// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
 ///
 /// 引擎分工固定为「按语种自动路由」，用户不选引擎：
-/// - `zh` → [MeloTtsEngine]（MeloTTS 中英 VITS，177 MB，Android only）
+/// - `zh` → [KokoroTtsEngine]（Kokoro-82M int8，91 MB，Android only）
 /// - 其余 31 种 → [SupertonicTtsEngine]（Supertonic-3，380 MB）
 /// - 剩下 27 种 → 不支持
 ///
@@ -47,8 +47,12 @@ class TtsService {
 
   static final TtsService instance = TtsService._();
 
-  /// 中文引擎（MeloTTS 中英 VITS）。
-  final MeloTtsEngine _melo = MeloTtsEngine();
+  /// 中文引擎（Kokoro-82M int8）。
+  ///
+  /// 2026-12-05 从 MeloTTS 换过来：MeloTTS 的语音内噪声底（6–8 kHz）比 Kokoro
+  /// 高 7 dB，用户反复反馈的「沙沙」就是它，属于模型代差，DSP 调不动。
+  /// 详见 [KokoroTtsEngine] 的类注释。
+  final KokoroTtsEngine _zh = KokoroTtsEngine();
 
   /// 多语种引擎（Supertonic-3）。
   final SupertonicTtsEngine _st = SupertonicTtsEngine();
@@ -90,8 +94,8 @@ class TtsService {
   /// iOS 侧同时把 category 设成 playback，避免静音键把播报吃掉。
   bool _ctxApplied = false;
 
-  bool get isReady => _melo.isLoaded || _st.isLoaded;
-  bool get isBusy => _melo.isBusy || _st.isBusy;
+  bool get isReady => _zh.isLoaded || _st.isLoaded;
+  bool get isBusy => _zh.isBusy || _st.isBusy;
   Object? get lastError => _lastError;
 
   /// 会话配置：把播放通道拉回「媒体 + 系统路由」。
@@ -189,7 +193,7 @@ class TtsService {
     try {
       switch (ttsRouteFor(l)) {
         case TtsRoute.zh:
-          return await _speakViaMelo(content, voice: voice, gen: gen);
+          return await _speakViaKokoro(content, voice: voice, gen: gen);
         case TtsRoute.multi:
           return await _speakViaSupertonic(content, l,
               voice: voice, speed: speed, gen: gen);
@@ -204,31 +208,32 @@ class TtsService {
     }
   }
 
-  /// 中文走 MeloTTS。
+  /// 中文走 Kokoro。
   ///
-  /// 没有备用引擎了（Kokoro、MOSS 都已退役），所以这里要把「为什么播不了」
+  /// 没有备用中文引擎了（MeloTTS、MOSS 都已退役），所以这里要把「为什么播不了」
   /// 区分清楚：
-  /// - 平台不支持（当前只有 Android 接了 sherpa AAR）→ [TtsOutcome.unsupported]
+  /// - 平台不支持（当前只有 Android 接了 ONNX Runtime 原生库）→ [TtsOutcome.unsupported]
   /// - 机型内存不够 / 包没下 / 建会话失败 → [TtsOutcome.noModel]
-  Future<TtsOutcome> _speakViaMelo(
+  ///
+  /// **不做 [PcmUtils.polishVitsVoice]**：那套（压 250 Hz、切 10.5 kHz）是给
+  /// MeloTTS 修的 —— 它 `resampling_rate` 只有 22050，11 kHz 以上全是从 22.05k
+  /// 上采样留下的镜像。Kokoro 是 24 kHz 原生合成，带宽本来就是 `12 kHz`，
+  /// 套上去只会把正常的高频切掉、听感变闷。
+  Future<TtsOutcome> _speakViaKokoro(
     String content, {
     String? voice,
     required int gen,
   }) async {
-    if (!MeloTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
-    if (!await MeloTtsEngine.isAvailable()) return TtsOutcome.noModel;
-    if (!await _melo.ensureLoaded()) return TtsOutcome.noModel;
+    if (!KokoroTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
+    if (!await KokoroTtsEngine.isAvailable()) return TtsOutcome.noModel;
+    if (!await _zh.ensureLoaded()) return TtsOutcome.noModel;
 
     _lastError = null;
-    final pcm = await _melo.synthesize(content);
+    final pcm = await _zh.synthesize(content);
     if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
-    // 中文模型的音色整形（见 PcmUtils.polishVitsVoice）：压低频、抬 3 kHz、
-    // 切掉 10.5 kHz 以上的上采样残渣。只在这里做，不能放进 _playPcm ——
-    // Supertonic 是真 44.1 kHz 全带宽，不能被 11 kHz 低通误伤。
-    final polished =
-        PcmUtils.polishVitsVoice(pcm.samples, sampleRate: pcm.sampleRate);
-    return _playPcm(polished, pcm.sampleRate, content, maxGain: 4.0);
+    // 峰值已在引擎里抬到 0.9，这里再走一次 normalize 是幂等的（gain ≤ 1 时原样返回）。
+    return _playPcm(pcm.samples, pcm.sampleRate, content);
   }
 
   /// 其余 31 种走 Supertonic-3。
@@ -331,9 +336,9 @@ class TtsService {
     try {
       switch (ttsRouteFor(lang ?? 'zh')) {
         case TtsRoute.zh:
-          if (!MeloTtsEngine.isPlatformSupported) return;
-          if (!await MeloTtsEngine.isAvailable()) return;
-          await _melo.ensureLoaded();
+          if (!KokoroTtsEngine.isPlatformSupported) return;
+          if (!await KokoroTtsEngine.isAvailable()) return;
+          await _zh.ensureLoaded();
         case TtsRoute.multi:
           if (!await SupertonicTtsEngine.isAvailable()) return;
           await _st.ensureLoaded();
@@ -348,9 +353,9 @@ class TtsService {
     // 作废在飞的那次合成：拿到结果也不会播（原生不再逐帧中断）。
     _gen++;
     // 生成循环也要打断：只停播放器的话，模型会继续跑完这句
-    // （Melo 长句要数秒、Supertonic 还要走完 8 步），下一句点播报
+    // （Kokoro 长句要几秒、Supertonic 还要走完 8 步），下一句点播报
     // 会直接撞 busy。
-    if (_melo.isBusy) await _melo.cancel();
+    if (_zh.isBusy) _zh.cancel();
     if (_st.isBusy) _st.cancel();
     final p = _playerOrNull;
     if (p == null) return;
@@ -362,7 +367,7 @@ class TtsService {
     await _playerOrNull?.dispose();
     _playerOrNull = null;
     _ctxApplied = false;
-    await _melo.dispose();
+    await _zh.dispose();
     await _st.dispose();
   }
 }

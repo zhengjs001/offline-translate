@@ -2,7 +2,7 @@ name: offline_translate
 description: "离线翻译 - 独立离线翻译 APP（一期：UI 对齐 + 白噪音真实出声）"
 publish_to: 'none'
 
-version: 1.0.0+4046
+version: 1.0.0+4047
 
 environment:
   sdk: ^3.13.4
@@ -51,3 +51,6 @@ flutter:
     - assets/index/
     - assets/images/
     - assets/audio/
+    # 中文 TTS 的音素→id 表（114 条，0.9 KB）。音素表本体 zh_g2p.json 在资源包里，
+    # 这个只有映射关系、几乎不变，打进 APK 省一次解压。
+    - assets/tts/

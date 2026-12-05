@@ -26,26 +26,26 @@
       "manifest": "packages/asr/qwen3-asr-0.6b-int8/1.0.0/manifest.json"
     },
     {
-      "id": "tts.melo-zh-en",
+      "id": "tts.kokoro-zh",
       "kind": "tts",
       "variant": "int8",
-      "version": "1.2.0",
-      "versionCode": 120,
-      "totalBytes": 61405377,
+      "version": "1.0.0",
+      "versionCode": 100,
+      "totalBytes": 79272904,
       "minDeviceRamMb": 5000,
       "default": true,
       "priority": 1,
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-tts",
-          "tag": "tts-v1.1.2"
+          "tag": "tts-v1.2.0"
         },
         "overseas": {
           "repo": "PENDING_HF_REPO",
-          "tag": "tts-v1.1.2"
+          "tag": "tts-v1.2.0"
         }
       },
-      "manifest": "packages/tts/melo-zh-en/1.2.0/manifest.json"
+      "manifest": "packages/tts/tts.kokoro-zh/1.0.0/manifest.json"
     },
     {
       "id": "tts.supertonic-3",
