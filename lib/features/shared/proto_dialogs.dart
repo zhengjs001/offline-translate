@@ -23,6 +23,12 @@ class ProtoDialog extends StatelessWidget {
   /// 遮罩点击：默认走 onCancel；保存确认传出 pop(null) 表示放弃离开。
   final VoidCallback? onMaskTap;
 
+  /// 破坏性操作（删除之类）：图标底与主按钮换成 danger 色。
+  ///
+  /// 不能靠文案区分 —— 「删除」和「保存」在同一个绿色按钮上，用户很容易
+  /// 手快点过去，而这一下是不可恢复的。
+  final bool danger;
+
   const ProtoDialog({
     super.key,
     this.icon = 'doc',
@@ -34,6 +40,7 @@ class ProtoDialog extends StatelessWidget {
     this.onCancel,
     required this.onOk,
     this.onMaskTap,
+    this.danger = false,
   });
 
   @override
@@ -63,8 +70,13 @@ class ProtoDialog extends StatelessWidget {
                   Container(
                     width: 48,
                     height: 48,
-                    decoration: BoxDecoration(color: p.accentSoft, borderRadius: BorderRadius.circular(14)),
-                    child: ProtoIconWidget(icon!, size: 22, color: p.accent),
+                    decoration: BoxDecoration(
+                      color: danger
+                          ? Tokens.danger.withValues(alpha: 0.12)
+                          : p.accentSoft,
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    child: ProtoIconWidget(icon!, size: 22, color: danger ? Tokens.danger : p.accent),
                   ),
                   const SizedBox(height: 14),
                 ],
@@ -80,7 +92,7 @@ class ProtoDialog extends StatelessWidget {
                       Expanded(child: _DlgBtn(label: cancelText ?? context.t('commonCancel'), primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
                       const SizedBox(width: 10),
                     ],
-                    Expanded(child: _DlgBtn(label: okText, primary: true, p: p, onTap: onOk)),
+                    Expanded(child: _DlgBtn(label: okText, primary: true, danger: danger, p: p, onTap: onOk)),
                   ],
                 ),
               ],
@@ -95,9 +107,10 @@ class ProtoDialog extends StatelessWidget {
 class _DlgBtn extends StatelessWidget {
   final String label;
   final bool primary;
+  final bool danger;
   final Palette p;
   final VoidCallback onTap;
-  const _DlgBtn({required this.label, required this.primary, required this.p, required this.onTap});
+  const _DlgBtn({required this.label, required this.primary, this.danger = false, required this.p, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -106,7 +119,7 @@ class _DlgBtn extends StatelessWidget {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 18),
         decoration: BoxDecoration(
-          color: primary ? p.accent : p.t3.withValues(alpha: 0.06),
+          color: primary ? (danger ? Tokens.danger : p.accent) : p.t3.withValues(alpha: 0.06),
           border: primary ? null : Border.all(color: p.line),
           borderRadius: BorderRadius.circular(14),
         ),
@@ -392,6 +405,32 @@ Future<bool?> showSaveConfirm(BuildContext context) {
       ),
     ),
   );
+}
+
+/// 删除一条历史记录的二次确认。
+///
+/// 返回 true 才真删；点遮罩 / 取消都返回 false（不给 null，调用方少判断一次）。
+/// 删除不可撤销，所以主按钮走 danger 色，和「保存」那种绿色按钮区分开。
+Future<bool> showDeleteHistoryDialog(BuildContext context) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
+    barrierColor: Colors.transparent,
+    builder: (ctx) => Material(
+      color: Colors.transparent,
+      child: ProtoDialog(
+        icon: 'trash',
+        danger: true,
+        title: ctx.t('hist.deleteTitle'),
+        subtitle: ctx.t('hist.deleteSub'),
+        okText: ctx.t('hist.delete'),
+        onMaskTap: () => Navigator.of(context).pop(false),
+        onCancel: () => Navigator.of(context).pop(false),
+        onOk: () => Navigator.of(context).pop(true),
+      ),
+    ),
+  );
+  return ok ?? false;
 }
 
 /// 全部下载完成提示层：原型 L1055-1064 只有一个「知道了」，L1827 确认后回首页。

@@ -21,6 +21,12 @@ class ProtoTopNav extends StatelessWidget {
   /// 传了就必须自己完成导航。
   final Future<void> Function()? onBack;
 
+  /// 右侧操作位（与左侧返回按钮同一套 32×32 尺寸）。
+  ///
+  /// 目前只有记录详情页用它放垃圾桶。与 [showConnBadge] 二选一：两者都占右端，
+  /// 同时传会挤在一起。
+  final Widget? trailing;
+
   const ProtoTopNav({
     super.key,
     required this.title,
@@ -28,6 +34,7 @@ class ProtoTopNav extends StatelessWidget {
     this.showConnBadge = false,
     this.connected = true,
     this.onBack,
+    this.trailing,
   });
 
   @override
@@ -68,8 +75,10 @@ class ProtoTopNav extends StatelessWidget {
           ),
           const SizedBox(width: 10),
           Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
+          // 无条件 Spacer：没有右侧内容时它只占住剩余宽度的空白，
+          // 视觉与原来自动靠左一致；有内容时才把内容顶到右端。
+          const Spacer(),
           if (showConnBadge) ...[
-            const Spacer(),
             ProtoIconWidget('bluetooth', size: 16, color: p.t3),
             const SizedBox(width: 6),
             Container(
@@ -83,6 +92,7 @@ class ProtoTopNav extends StatelessWidget {
             const SizedBox(width: 6),
             Text(connected ? context.t('conn.on') : context.t('conn.off'), style: TextStyle(fontSize: 11, color: connected ? p.t2 : p.t3)),
           ],
+          ?trailing,
         ],
       ),
     );

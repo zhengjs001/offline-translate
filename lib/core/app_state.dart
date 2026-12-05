@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 
@@ -1064,10 +1065,45 @@ class AppState extends ChangeNotifier {
     if (_history.any((h) => h.key == entry.key)) return;
     _history.insert(0, entry);
     if (_history.length > maxHistoryEntries) {
+      // 丢条目必须连图一起丢：拍照记录的两张图存在磁盘上，只删条目的话
+      // 「历史只有 200 条」，shots/ 目录却能涨到几百 MB。
+      final dropped = _history.sublist(maxHistoryEntries);
       _history.removeRange(maxHistoryEntries, _history.length);
+      for (final d in dropped) {
+        unawaited(_deleteShotFiles(d));
+      }
     }
     _saveHistory();
     notifyListeners();
+  }
+
+  /// 删除一条历史记录，返回被删的那条（key 不存在时返回 null）。
+  ///
+  /// 幂等：重复点删除只会第一次生效，不会抛。选中态若正是这条，一并清空
+  /// —— 否则详情页删完再读 [selectedHistory] 会拿到已删记录。
+  HistoryEntry? removeHistory(String key) {
+    final i = _history.indexWhere((h) => h.key == key);
+    if (i < 0) return null;
+    final removed = _history.removeAt(i);
+    if (_selectedHistory?.key == key) _selectedHistory = null;
+    _saveHistory();
+    unawaited(_deleteShotFiles(removed));
+    notifyListeners();
+    return removed;
+  }
+
+  /// 删掉拍照记录落盘的两张图（原图 + 译文图）。
+  ///
+  /// 不 await：删除记录是同步感知的操作，用户不该等文件 IO。失败也静默 ——
+  /// 文件可能已被系统清理、或被相册缓存占着，删不掉不该让「删记录」失败。
+  static Future<void> _deleteShotFiles(HistoryEntry e) async {
+    for (final path in [e.imagePath, e.renderedPath]) {
+      if (path == null || path.isEmpty) continue;
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
   }
 
   /// 清除全部数据后的**内存与偏好**重置。
