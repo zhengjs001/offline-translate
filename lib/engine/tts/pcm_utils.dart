@@ -79,6 +79,40 @@ class PcmUtils {
     return out;
   }
 
+  /// 首尾淡变：消掉播放起止的阶跃（用户听到的「开始/结束各一声杂音」）。
+  ///
+  /// 起因是 [normalizeForPlayback] 去直流：Kokoro 中文输出带 +3.1%~+3.6% 的
+  /// 直流偏置，减掉整句均值后，**原本精确为 0 的首尾静音变成 −mean×gain**。
+  /// 实测「你好。」gain 4.41 → 首尾 −0.059（PCM16 里 −1953 LSB，满量程 5.9%）。
+  /// 播放器从数字静音起播、结束归零，这两处非零值就是那两声「噗」。
+  ///
+  /// 同一条归一化对 Supertonic 无害：它原始均值只有 −0.0004，处理后首尾
+  /// +0.0004（13~26 LSB）。所以这个 bug 只在中文上暴露，但修复放在共用层，
+  /// 两个引擎一起生效。
+  ///
+  /// 用 5 ms 升余弦而不是线性斜坡：线性斜坡的两端有折角，会在频谱上散出
+  /// 二次谐波，安静环境下听起来像极轻的「嗒」。升余弦两端一阶导为 0，没有折角。
+  ///
+  /// 只作用于两端：Kokoro 前静音 20~400 ms、后静音 760~1060 ms，Supertonic
+  /// 首尾同样静音，5 ms 碰不到语音。样本数不足两倍淡变长度时按一半收窄，
+  /// 免得把整句吃光（极端情况直接不动）。
+  static Float32List applyEdgeFade(
+    Float32List x, {
+    int sampleRate = defaultSampleRate,
+    double fadeMs = 5.0,
+  }) {
+    if (x.isEmpty) return x;
+    final k = math.min((sampleRate * fadeMs / 1000).round(), x.length ~/ 2);
+    if (k <= 1) return x;
+    final out = Float32List.fromList(x);
+    for (var i = 0; i < k; i++) {
+      final w = 0.5 - 0.5 * math.cos(math.pi * i / k);
+      out[i] *= w;
+      out[x.length - 1 - i] *= w;
+    }
+    return out;
+  }
+
   /// 浮点波形 → PCM16 单声道 WAV（给 audioplayers 直接播）。
   static Uint8List toWav(
     Float32List pcm, {

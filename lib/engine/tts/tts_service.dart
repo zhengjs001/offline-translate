@@ -262,7 +262,7 @@ class TtsService {
     return _playPcm(pcm.samples, pcm.sampleRate, content);
   }
 
-  /// 两个引擎共用的「归一化 → 出 WAV → 播放 → 计时复位」。
+  /// 两个引擎共用的「归一化 → 首尾淡变 → 出 WAV → 播放 → 计时复位」。
   ///
   /// 归一化按各自引擎的实测峰值做（Melo 0.13 / Supertonic 0.31~0.41），
   /// 统一抬到 0.9：不归一的话，英文那台听起来比中文轻一截，同一段对话里
@@ -275,7 +275,11 @@ class TtsService {
   }) async {
     await _applyAudioContext();
     final normalized = PcmUtils.normalizeForPlayback(samples, maxGain: maxGain);
-    final wav = PcmUtils.toWav(normalized, sampleRate: sampleRate);
+    // 归一化去直流会把首尾静音平移成非零值（中文实测 −0.035~−0.059），
+    // 播放器从 0 起播、结束归 0，就成了「开始/结束各一声」。淡变在这里做，
+    // 是播放前的最后一步，只在两端 5 ms 生效，碰不到语音。
+    final shaped = PcmUtils.applyEdgeFade(normalized, sampleRate: sampleRate);
+    final wav = PcmUtils.toWav(shaped, sampleRate: sampleRate);
     await _player.stop();
     _markSilent();
     // **不要**在这里重设音频上下文。`setAudioContext` 是进程级的，
@@ -287,7 +291,7 @@ class TtsService {
     speaking.value = content;
     // 播放结束靠时长自己算，不依赖 onPlayerComplete —— 上一句被 stop 打断时
     // 那个事件会迟到，正好把下一句的状态清掉，屏幕上就闪一下。
-    final ms = normalized.length * 1000 ~/ sampleRate;
+    final ms = shaped.length * 1000 ~/ sampleRate;
     _endTimer?.cancel();
     _endTimer = Timer(Duration(milliseconds: ms + 200), _markSilent);
     return TtsOutcome.playing;
