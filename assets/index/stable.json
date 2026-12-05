@@ -28,24 +28,24 @@
     {
       "id": "tts.melo-zh-en",
       "kind": "tts",
-      "variant": "fp32",
-      "version": "1.0.0",
-      "versionCode": 100,
-      "totalBytes": 177267876,
+      "variant": "int8",
+      "version": "1.1.0",
+      "versionCode": 110,
+      "totalBytes": 60832898,
       "minDeviceRamMb": 5000,
       "default": true,
       "priority": 1,
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-tts",
-          "tag": "tts-v1.1.0"
+          "tag": "tts-v1.1.1"
         },
         "overseas": {
           "repo": "PENDING_HF_REPO",
-          "tag": "tts-v1.1.0"
+          "tag": "tts-v1.1.1"
         }
       },
-      "manifest": "packages/tts/melo-zh-en/1.0.0/manifest.json"
+      "manifest": "packages/tts/melo-zh-en/1.1.0/manifest.json"
     },
     {
       "id": "tts.supertonic-3",

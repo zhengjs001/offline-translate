@@ -550,7 +550,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     final usedMb = _state.usedMB(id) ??
         switch (id) {
           'asr' => 1100,
-          'tts' => 169,
+          'tts' => 58,
           kMultiTtsPkgId => 383,
           _ => 0,
         };
