@@ -17,10 +17,16 @@ void main() {
   late Directory root;
 
   setUp(() async {
+    // `compute` 依赖 isolate 回包，flutter_test 的 zone 收不到 —— 不替换执行器
+    // 的话每次 await 都会挂到 30 秒超时，看起来像「解压坏了」。
+    // 替换后仍然调用生产的 decodeXzToFile，只是不跨 isolate。
+    PackageUnpacker.debugDecodeRunner =
+        (args) async => decodeXzToFile(args);
     root = await Directory.systemTemp.createTemp('pkg_unpack_');
   });
 
   tearDown(() async {
+    PackageUnpacker.debugDecodeRunner = null;
     if (await root.exists()) await root.delete(recursive: true);
   });
 
@@ -64,6 +70,33 @@ void main() {
     expect(await PackageUnpacker.ensure(dir, only: ['want.bin.xz']), 1);
     expect(await File('${dir.path}/want.bin').exists(), isTrue);
     expect(await File('${dir.path}/skip.bin.xz').exists(), isTrue);
+  });
+
+  test('并发 ensure：同一目录只解一次，后来者复用同一个 Future', () async {
+    // 回归点：下载器在任务置 done 后 fire-and-forget 解一遍，用户此时点播报
+    // 又会走 resolveModelDir → ensure。两个 isolate 同时写 model.onnx.part
+    // 会互相覆盖、或 rename 时源文件已被对方删掉 → 解压失败，包永远缺文件。
+    final dir = Directory('${root.path}/p')..createSync(recursive: true);
+    final payload = List<int>.generate(300000, (i) => (i * 13) % 256);
+    await _writeXzPackage(dir, 'model.onnx', payload);
+
+    final results = await Future.wait([
+      PackageUnpacker.ensure(dir),
+      PackageUnpacker.ensure(dir),
+      PackageUnpacker.ensure(dir),
+    ]);
+
+    // 三个调用拿到的是**同一个** Future，所以都返回 1（都等到那次解压完成）。
+    // 关键不是谁返回了什么，而是：没有三个 isolate 各解一遍 —— 否则
+    // `model.onnx.part` 会互相覆盖，下面的内容比对就会挂。
+    expect(results, everyElement(1), reason: '并发方共享同一次解压结果');
+
+    final out = File('${dir.path}/model.onnx');
+    expect(await out.readAsBytes(), payload, reason: '内容必须完整，不能是半个文件');
+    expect(await File('${dir.path}/model.onnx.part').exists(), isFalse);
+
+    // 解完之后再调还是 0（幂等没有被并发逻辑破坏）。
+    expect(await PackageUnpacker.ensure(dir), 0);
   });
 
   test('restore：已解压的包保持 done，不会被打回 idle 重下', () async {
