@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 
@@ -89,6 +91,18 @@ class FaceTurn {
     final m = d.inMinutes.toString().padLeft(2, '0');
     final s = (d.inSeconds % 60).toString().padLeft(2, '0');
     return '$m:$s';
+  }
+
+  /// 录音波形第 [index] 根柱子在动画时刻 [t]（0..1 循环）的高度系数。
+  ///
+  /// 峰值恰好 1.0 —— 也就是原型给的基准高度，不会把浮层（高度写死 32/20）
+  /// 撑高；谷值 0.4。
+  ///
+  /// 相位按 `index * 0.13` 错开：不错开的话所有柱子同步上下，看起来像整块
+  /// 在呼吸，而不是「在收音」。
+  static double barScale(double t, int index) {
+    final phase = (t + index * 0.13) % 1.0;
+    return 0.70 + 0.30 * math.sin(2 * math.pi * phase);
   }
 
   /// 这一侧的固定标识（= [row] 的 right 值），UI 上区分左右。

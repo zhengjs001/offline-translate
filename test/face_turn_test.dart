@@ -135,4 +135,27 @@ void main() {
       expect(FaceTurn.clock(const Duration(minutes: 12)), '12:00');
     });
   });
+
+  group('录音波形', () {
+    test('同一根柱子在不同时刻高度不同（会动）', () {
+      expect(FaceTurn.barScale(0, 0), isNot(closeTo(FaceTurn.barScale(0.25, 0), 1e-6)));
+    });
+
+    test('峰值不超过 1、谷值不低于 0.4 —— 不撑破浮层也不消失', () {
+      for (var i = 0; i < 7; i++) {
+        for (var step = 0; step <= 100; step++) {
+          final s = FaceTurn.barScale(step / 100, i);
+          expect(s, lessThanOrEqualTo(1.0 + 1e-9));
+          expect(s, greaterThanOrEqualTo(0.4 - 1e-9));
+        }
+      }
+    });
+
+    test('同一时刻相邻柱子不同相（不是整体一起呼吸）', () {
+      expect(
+        FaceTurn.barScale(0.3, 0),
+        isNot(closeTo(FaceTurn.barScale(0.3, 1), 1e-6)),
+      );
+    });
+  });
 }

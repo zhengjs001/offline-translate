@@ -41,7 +41,7 @@ class FacePage extends StatefulWidget {
   State<FacePage> createState() => _FacePageState();
 }
 
-class _FacePageState extends State<FacePage> {
+class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin {
   /// 一行 = 一轮对话。`src` 是说话方原话，`mt` 是译成的对方语言，`lang` 是
   /// `mt` 的语言（左侧行是目标语、右侧行是源语，播报时不能混）。
   final List<({bool right, String src, String mt, String lang})> _rows = [];
@@ -93,6 +93,17 @@ class _FacePageState extends State<FacePage> {
 
   DateTime? _recStart;
   Duration _elapsed = Duration.zero;
+
+  /// 波形起伏的驱动源。
+  ///
+  /// **只在录音期间 running**：静止的竖柱在真机上看着像「卡住了」，用户第一
+  /// 反应是录音没在跑；但常驻 repeat 会白耗电、也会让 widget 测试里的
+  /// `pumpAndSettle` 永远等不到停（无界动画）。所以由 [_beginTurn] 起、
+  /// [_stopMic] 停。
+  late final AnimationController _wave = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+  );
 
   /// 一句话都没说的起点：点下麦克风后一直不开口就自动收回。
   DateTime? _silenceSince;
@@ -169,6 +180,7 @@ class _FacePageState extends State<FacePage> {
     _vad?.onSegment = null;
     _scroll.dispose();
     _textScroll.dispose();
+    _wave.dispose();
     // 播报中的 TTS 不会自己停：离开页面还在念，用户以为关不掉了。
     unawaited(TtsService.instance.stop());
     _recorder?.dispose();
@@ -252,6 +264,9 @@ class _FacePageState extends State<FacePage> {
 
   /// 计时 + 两个兜底：一直不开口（10s）、忘了点按钮（5min）。
   void _startClock() {
+    // 波形从这里开始动，而不是 initState：没在录音时让它空转既耗电，也会让
+    // 测试里的 pumpAndSettle 等不到停。
+    if (!_wave.isAnimating) _wave.repeat();
     _tick?.cancel();
     _hardStop?.cancel();
     _tick = Timer.periodic(const Duration(milliseconds: 500), (_) {
@@ -453,6 +468,9 @@ class _FacePageState extends State<FacePage> {
   Future<void> _stopMic() async {
     _tick?.cancel();
     _tick = null;
+    // 停录即停波形并回到基准位置，下一轮从头起，不会接着上次的相位。
+    _wave.stop();
+    _wave.value = 0;
     _hardStop?.cancel();
     _hardStop = null;
     final sub = _pcmSub;
@@ -764,46 +782,58 @@ class _FacePageState extends State<FacePage> {
     );
   }
 
+  /// 录音中一直动的竖柱。每根按相位错开做正弦起伏，峰值等于原型给的基准高度。
+  ///
+  /// 系数取 `0.70 + 0.30·sin`：**峰值正好回到基准**，谷值约四成。这样既不会
+  /// 把浮层撑高（浮层里高度是写死的 32 / 20），又不会整体看着比原型矮一截。
+  Widget _bars({
+    required List<double> base,
+    required Color Function(int i) color,
+    double width = 3,
+    double gap = 1.5,
+  }) {
+    return AnimatedBuilder(
+      animation: _wave,
+      builder: (context, _) {
+        final t = _wave.value;
+        return Row(
+          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            for (var i = 0; i < base.length; i++)
+              Container(
+                width: width,
+                height: base[i] * FaceTurn.barScale(t, i),
+                margin: EdgeInsets.symmetric(horizontal: gap),
+                decoration: BoxDecoration(
+                  color: color(i),
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+
   /// 听着但还没出字：7 根中间高两侧淡的波纹。
   Widget _pulse({required Palette p}) {
     const heights = [6.0, 13.0, 21.0, 30.0, 21.0, 13.0, 6.0];
     const alphas = [0.28, 0.5, 0.75, 1.0, 0.75, 0.5, 0.28];
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        for (var i = 0; i < heights.length; i++)
-          Container(
-            width: 3.5,
-            height: heights[i],
-            margin: const EdgeInsets.symmetric(horizontal: 2.5),
-            decoration: BoxDecoration(
-              color: p.accent.withValues(alpha: alphas[i]),
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-      ],
+    return _bars(
+      base: heights,
+      width: 3.5,
+      gap: 2.5,
+      color: (i) => p.accent.withValues(alpha: alphas[i]),
     );
   }
 
   /// 已在出字：5 根等高节奏的竖柱，和原型 .waves 一致。
   Widget _miniWaves({required Palette p}) {
-    const heights = [10.0, 18.0, 14.0, 20.0, 10.0];
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        for (final h in heights)
-          Container(
-            width: 3,
-            height: h,
-            margin: const EdgeInsets.symmetric(horizontal: 1.5),
-            decoration: BoxDecoration(
-              color: p.accent,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-      ],
+    return _bars(
+      base: const [10.0, 18.0, 14.0, 20.0, 10.0],
+      color: (_) => p.accent,
     );
   }
 
@@ -1017,20 +1047,11 @@ class _FacePageState extends State<FacePage> {
   }
 
   /// 原型 .waves：5 根圆角竖柱，宽 3px、gap 3px、高 10/18/14/20/10、色 currentColor。
-  Widget _waves({required Palette p}) {
-    const List<double> heights = [10, 18, 14, 20, 10];
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.center,
-      crossAxisAlignment: CrossAxisAlignment.center,
-      children: [
-        for (final h in heights)
-          Container(
-            width: 3,
-            height: h,
-            margin: const EdgeInsets.symmetric(horizontal: 1.5),
-            decoration: BoxDecoration(color: p.t2, borderRadius: BorderRadius.circular(2)),
-          ),
-      ],
-    );
-  }
+  ///
+  /// 录音期间一直动：这枚图标是「麦克风真开着」的唯一视觉证据，静止会被
+  /// 当成卡死（用户原话：「这个图标为什么不动？」）。
+  Widget _waves({required Palette p}) => _bars(
+        base: const [10.0, 18.0, 14.0, 20.0, 10.0],
+        color: (_) => p.t2,
+      );
 }
