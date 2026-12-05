@@ -141,9 +141,7 @@ class MeloTtsEngine {
       if (raw == null) return null;
       final bytes = raw['pcm'] as Uint8List?;
       if (bytes == null || bytes.isEmpty) return null;
-      // 原生侧按 float32 LE 传，字节数必然是 4 的整数倍。
-      final samples =
-          bytes.buffer.asFloat32List(bytes.offsetInBytes, bytes.lengthInBytes ~/ 4);
+      final samples = float32FromNativePcm(bytes);
       return MeloPcm(
         samples: samples,
         sampleRate: (raw['sampleRate'] as num?)?.toInt() ?? 44100,
@@ -177,4 +175,19 @@ class MeloTtsEngine {
     await cancel();
     await unload();
   }
+}
+
+/// 把原生侧回的 float32 LE 字节转成波形。
+///
+/// 坑：通道解码出来的 [Uint8List] 常常是某个更大 buffer 的**切片**，
+/// `offsetInBytes` 不保证 4 对齐（真机实测 = 14），直接
+/// `buffer.asFloat32List(offsetInBytes, …)` 会抛
+/// `RangeError: Offset (14) must be a multiple of BYTES_PER_ELEMENT (4)`，
+/// 表现为「点了播报没声音、日志里一条未捕获异常」。
+/// 不对齐时复制一份 —— 一句几秒音频约几百 KB，复制开销可忽略。
+Float32List float32FromNativePcm(Uint8List bytes) {
+  final aligned =
+      bytes.offsetInBytes % 4 == 0 ? bytes : Uint8List.fromList(bytes);
+  return aligned.buffer
+      .asFloat32List(aligned.offsetInBytes, aligned.lengthInBytes ~/ 4);
 }

@@ -26,6 +26,11 @@ enum TtsOutcome {
 
   /// 合成或播放抛异常
   failed,
+
+  /// 合成途中被 [TtsService.stop] 打断：结果已作废，不出声。
+  /// MeloTTS 的原生生成不再支持逐帧中断（见 MeloTtsBridge.synth 的注释），
+  /// 所以「停」只能在拿到音频之后按代次丢弃。
+  stopped,
 }
 
 /// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
@@ -161,6 +166,11 @@ class TtsService {
   /// [lang] 不传就按脚本猜；拉丁系语言建议由调用方传入（听译页有语言对）。
   /// [voice] 只对中文引擎有效，不传就用默认音色。
   /// [speed] 目前没有引擎支持变速，保留签名给后续 Supertonic 用。
+  /// 「停」的代次：每次 [speak] 自增，[stop] 也自增。
+  /// 合成是异步的，stop 之后仍在跑的那次合成回来时靠它作废，避免
+  /// 「按了停又自己响起来」。
+  int _gen = 0;
+
   Future<TtsOutcome> speak(
     String text, {
     String? lang,
@@ -175,12 +185,14 @@ class TtsService {
     // 从这里到出声之前，UI 都要显示「合成中」。放在 isBusy 判断之后：
     // 上一句还在合成时直接返回 busy，不该把按钮点亮。
     preparing.value = content;
+    final gen = ++_gen;
     try {
       switch (ttsRouteFor(l)) {
         case TtsRoute.zh:
-          return await _speakViaMelo(content, voice: voice);
+          return await _speakViaMelo(content, voice: voice, gen: gen);
         case TtsRoute.multi:
-          return await _speakViaSupertonic(content, l, voice: voice, speed: speed);
+          return await _speakViaSupertonic(content, l,
+              voice: voice, speed: speed, gen: gen);
         case TtsRoute.unsupported:
           return TtsOutcome.unsupported;
       }
@@ -198,13 +210,18 @@ class TtsService {
   /// 区分清楚：
   /// - 平台不支持（当前只有 Android 接了 sherpa AAR）→ [TtsOutcome.unsupported]
   /// - 机型内存不够 / 包没下 / 建会话失败 → [TtsOutcome.noModel]
-  Future<TtsOutcome> _speakViaMelo(String content, {String? voice}) async {
+  Future<TtsOutcome> _speakViaMelo(
+    String content, {
+    String? voice,
+    required int gen,
+  }) async {
     if (!MeloTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
     if (!await MeloTtsEngine.isAvailable()) return TtsOutcome.noModel;
     if (!await _melo.ensureLoaded()) return TtsOutcome.noModel;
 
     _lastError = null;
     final pcm = await _melo.synthesize(content);
+    if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
     return _playPcm(pcm.samples, pcm.sampleRate, content);
   }
@@ -218,6 +235,7 @@ class TtsService {
     String lang, {
     String? voice,
     double speed = 1.0,
+    required int gen,
   }) async {
     if (!await SupertonicTtsEngine.isAvailable()) return TtsOutcome.noModel;
     if (!await _st.ensureLoaded()) return TtsOutcome.noModel;
@@ -229,6 +247,7 @@ class TtsService {
       voice: voice ?? SupertonicTtsEngine.defaultVoice,
       speed: speed == 1.0 ? SupertonicTtsEngine.defaultSpeed : speed,
     );
+    if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
     return _playPcm(pcm.samples, pcm.sampleRate, content);
   }
@@ -320,6 +339,8 @@ class TtsService {
 
   Future<void> stop() async {
     _markSilent();
+    // 作废在飞的那次合成：拿到结果也不会播（原生不再逐帧中断）。
+    _gen++;
     // 生成循环也要打断：只停播放器的话，模型会继续跑完这句
     // （Melo 长句要数秒、Supertonic 还要走完 8 步），下一句点播报
     // 会直接撞 busy。

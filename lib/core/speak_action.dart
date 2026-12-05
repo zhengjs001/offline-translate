@@ -63,6 +63,8 @@ Future<TtsOutcome> speakText(BuildContext context, String text, {String? lang}) 
       showProtoToast(context, context.t('toast.ttsUnsupported'));
     case TtsOutcome.failed:
       showProtoToast(context, context.t('toast.ttsFail'));
+    case TtsOutcome.stopped:
+      break; // 用户自己按的停，不需要再弹提示
   }
   return outcome;
 }

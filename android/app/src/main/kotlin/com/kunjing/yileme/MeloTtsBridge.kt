@@ -1,6 +1,7 @@
 package com.kunjing.yileme
 
 import android.os.Handler
+import android.util.Log
 import android.os.Looper
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
@@ -34,6 +35,10 @@ import java.util.concurrent.Executors
  * 两句并发会踩同一份内部状态。
  */
 class MeloTtsBridge(private val messenger: BinaryMessenger) {
+    private companion object {
+        const val TAG = "MeloTts"
+    }
+
     private val channel = MethodChannel(messenger, "yileme/melo")
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -44,6 +49,13 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
     /** 置位后下一个回调返回 0，sherpa 会中断本次生成。 */
     @Volatile
     private var cancelled = false
+
+    /**
+     * 给原生回调读的信号：1 继续、0 停。
+     * 单独开方法而不是让回调直接摸 [cancelled]，是因为回调在 sherpa 的原生线程上跑，
+     * 语义要明确（见 [TtsStopCallback]）。
+     */
+    internal fun stopSignal(): Int = if (cancelled) 0 else 1
 
     fun attach() {
         channel.setMethodCallHandler { call, result -> handle(call, result) }
@@ -153,12 +165,17 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
         val engine = tts ?: return null
         cancelled = false
         val started = System.currentTimeMillis()
-        // 回调返回 0 表示停止；这里只做「用户点了停」这一种中断。
-        val audio = engine.generateWithCallback(
+        Log.d(TAG, "synth start len=${text.length} speed=$speed")
+        // 不用 generateWithCallback：回调对象要过 JNI 的按名反射，release 包下
+        // R8 一改名就 NoSuchMethodError / 卡死（两种都实测踩过）。这里走无回调的
+        // generate，中断改由「上一句播完再判 cancelled」保证 —— Dart 侧本来就按
+        // 句子送进来，粒度足够。
+        val audio = engine.generate(
             text = text,
             sid = 0,
             speed = if (speed <= 0f) 1.0f else speed,
-        ) { _ -> if (cancelled) 0 else 1 }
+        )
+        Log.d(TAG, "synth done in ${System.currentTimeMillis() - started}ms")
 
         val samples = audio.samples
         if (samples == null || samples.isEmpty()) return null
