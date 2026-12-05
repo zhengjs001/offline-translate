@@ -254,8 +254,14 @@ class _DetailCard extends StatelessWidget {
                 TtsService.instance.preparing,
               ]),
               builder: (context, _) {
-                final playing = text.isNotEmpty && TtsService.instance.speaking.value == text;
-                final preparing = text.isNotEmpty && TtsService.instance.preparing.value == text;
+                final playing = TtsService.matches(
+                  TtsService.instance.speaking.value,
+                  text: text,
+                );
+                final preparing = TtsService.matches(
+                  TtsService.instance.preparing.value,
+                  text: text,
+                );
                 return SpeakCircle(
                   // 与文字页那颗**同尺寸**（36 / 图标 18）：之前这里是 32 的灰方块，
                   // 单看没毛病，但和别处并排就是两种东西。
@@ -366,15 +372,31 @@ class _FaceList extends StatelessWidget {
   }
 
   Widget _row(BuildContext context, HistoryLine l) {
-    return ValueListenableBuilder<String?>(
-      valueListenable: TtsService.instance.speaking,
-      builder: (context, speakingText, _) {
-        final playing = l.mt.isNotEmpty && speakingText == l.mt;
+    // 必须同时听 speaking 和 preparing 两个状态。
+    //
+    // 之前只挂了 speaking：点下去到出声之前（合成要几百毫秒到数秒）按钮完全
+    // 没反应，用户以为没点到、再点一次。同声听译/文字/面对面那几个页面都是
+    // 两态合并监听的，只有这里漏了，观感就变成「点它不转圈」。
+    return AnimatedBuilder(
+      animation: Listenable.merge([
+        TtsService.instance.speaking,
+        TtsService.instance.preparing,
+      ]),
+      builder: (context, _) {
+        final playing = TtsService.matches(
+          TtsService.instance.speaking.value,
+          text: l.mt,
+        );
+        final preparing = TtsService.matches(
+          TtsService.instance.preparing.value,
+          text: l.mt,
+        );
         const dotSize = 36.0;
         final dot = SpeakCircle(
           size: dotSize,
           iconSize: 18,
           playing: playing,
+          preparing: preparing,
           p: p,
           // 右侧那行的译文是源语：按侧别取语言，否则中文配英文音素表 = 空。
           onTap: () => speakText(
@@ -413,16 +435,17 @@ class _FaceList extends StatelessWidget {
                 ),
               );
               // 跟气泡模式一致：回看场景整块可点播报（见 ChatBubble.tapAnywhere）。
-              // 正在念这句时不给手势，避免自己打断自己。
-              final canTap = l.mt.isNotEmpty && !playing;
+              // 正在念 / 正在合成这句时都不给手势，避免自己打断自己、
+              // 也避免合成期重复点出一句排队。
+              final canTap = l.mt.isNotEmpty && !(playing || preparing);
               final bubbleTap = canTap
                   ? GestureDetector(
                       // 右侧那行的译文是源语：按侧别取语言，否则中文配英文音素表 = 空。
-          onTap: () => speakText(
-            context,
-            l.mt,
-            lang: l.langOf(srcLang: srcLang, tgtLang: tgtLang),
-          ),
+                      onTap: () => speakText(
+                        context,
+                        l.mt,
+                        lang: l.langOf(srcLang: srcLang, tgtLang: tgtLang),
+                      ),
                       behavior: HitTestBehavior.opaque,
                       child: bubble,
                     )

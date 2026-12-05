@@ -220,12 +220,19 @@ class ChatBubble extends StatelessWidget {
   /// 会一直念，很吵。
   final bool tapAnywhere;
 
+  /// 这条气泡的身份，播报状态按它匹配（不传则退回按译文文本匹配）。
+  ///
+  /// 同传里同一句连着出现两条是常态（用户真的把同一句话说了两遍），
+  /// 按文本匹配会让两条同时变成波形、同时被禁点。听译页给每条气泡一个 id。
+  final Object? speakTag;
+
   const ChatBubble({
     super.key,
     required this.src,
     required this.mt,
     this.onSpeak,
     this.tapAnywhere = false,
+    this.speakTag,
   });
 
   @override
@@ -234,8 +241,16 @@ class ChatBubble extends StatelessWidget {
     return AnimatedBuilder(
       animation: Listenable.merge([TtsService.instance.speaking, TtsService.instance.preparing]),
       builder: (context, _) {
-        final playing = mt.isNotEmpty && TtsService.instance.speaking.value == mt;
-        final preparing = mt.isNotEmpty && TtsService.instance.preparing.value == mt;
+        final playing = TtsService.matches(
+          TtsService.instance.speaking.value,
+          text: mt,
+          tag: speakTag,
+        );
+        final preparing = TtsService.matches(
+          TtsService.instance.preparing.value,
+          text: mt,
+          tag: speakTag,
+        );
         final canTap = !(playing || preparing) && onSpeak != null;
         final bubble = Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),

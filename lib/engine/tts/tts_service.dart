@@ -33,6 +33,25 @@ enum TtsOutcome {
   stopped,
 }
 
+/// 一次播报请求的身份：念的什么字 + 调用方给的身份标签。
+///
+/// 为什么不能只用文本标识「哪一条在播」：同传里同一句话连着说两遍很常见
+/// （截图里两条一模一样的 "We go to home to eat."），按文本匹配会让**两条
+/// 气泡同时变成波形、同时被禁点**，用户看到的就是「两个一起播」。
+/// 文本只适合「屏幕上这句话唯一」的场景（文字页、历史卡片的单行播报）。
+class TtsUtterance {
+  const TtsUtterance(this.text, this.tag);
+
+  /// 实际送去合成的文本。
+  final String text;
+
+  /// 调用方给的身份（听译页用气泡 id）。null 表示没给，只能退回按文本匹配。
+  final Object? tag;
+
+  @override
+  String toString() => 'TtsUtterance($tag, "$text")';
+}
+
 /// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
 ///
 /// 引擎分工固定为「按语种自动路由」，用户不选引擎：
@@ -68,20 +87,38 @@ class TtsService {
 
   Object? _lastError;
 
-  /// 正在播报的文本；null 表示没在播。
+  /// 正在播报的那一句；null 表示没在播。
   ///
   /// UI 靠它做两件事：把对应那条气泡的喇叭换成跳动波形、并**禁掉点击**
   /// （播放中再点是重复播报，用户要的是「点了在播就别让我点了」）。
-  /// 用文本本身做标识：气泡本来就是「这一句」，同屏重复的概率极低，
-  /// 而按 index 传标识要把状态一路透传到组件里，不值当。
-  final ValueNotifier<String?> speaking = ValueNotifier<String?>(null);
+  ///
+  /// 身份用 [TtsUtterance.tag]（听译页传气泡 id），**不是文本** —— 同传里
+  /// 「我们回家吃饭」连着出现两条很平常，按文本匹配会两条一起亮、一起禁点。
+  /// 没传 tag 的调用点（文字页、历史卡片）退回按文本比，那里同屏必唯一。
+  final ValueNotifier<TtsUtterance?> speaking = ValueNotifier<TtsUtterance?>(null);
 
-  /// 正在**合成**（还没出声）的文本；null 表示没有合成任务。
+  /// 正在**合成**（还没出声）的那一句；null 表示没有合成任务。
   ///
   /// 和 [speaking] 分开是因为这两段体验完全不同：合成一句话要几百毫秒到
   /// 数秒，这段时间如果按钮毫无变化，用户会判定「点了没反应 / 语音坏了」。
   /// UI 拿它在原位置转一个小圈，出声后再切成波形。
-  final ValueNotifier<String?> preparing = ValueNotifier<String?>(null);
+  final ValueNotifier<TtsUtterance?> preparing = ValueNotifier<TtsUtterance?>(null);
+
+  /// 这条气泡现在是不是「在播 / 在合成」。
+  ///
+  /// 只要**任意一侧**带了身份，就只认身份、绝不退回文本 —— 退回就会重现
+  /// 「同一句两条一起亮」。只有两边都没给身份（文字页、历史卡片这类同屏必
+  /// 唯一的场景）才按文本比。
+  static bool matches(
+    TtsUtterance? active, {
+    required String text,
+    Object? tag,
+  }) {
+    if (active == null) return false;
+    if (tag != null || active.tag != null) return identical(active.tag, tag);
+    return text.isNotEmpty && active.text == text;
+  }
+
 
   /// 播放结束的兜底定时器（按时长算，不依赖播放器事件）。
   Timer? _endTimer;
@@ -180,6 +217,7 @@ class TtsService {
     String? lang,
     String? voice,
     double speed = 1.0,
+    Object? tag,
   }) async {
     final content = text.trim();
     if (content.isEmpty) return TtsOutcome.unsupported;
@@ -188,15 +226,16 @@ class TtsService {
 
     // 从这里到出声之前，UI 都要显示「合成中」。放在 isBusy 判断之后：
     // 上一句还在合成时直接返回 busy，不该把按钮点亮。
-    preparing.value = content;
+    final utter = TtsUtterance(content, tag);
+    preparing.value = utter;
     final gen = ++_gen;
     try {
       switch (ttsRouteFor(l)) {
         case TtsRoute.zh:
-          return await _speakViaKokoro(content, voice: voice, gen: gen);
+          return await _speakViaKokoro(content, tag: tag, voice: voice, gen: gen);
         case TtsRoute.multi:
           return await _speakViaSupertonic(content, l,
-              voice: voice, speed: speed, gen: gen);
+              tag: tag, voice: voice, speed: speed, gen: gen);
         case TtsRoute.unsupported:
           return TtsOutcome.unsupported;
       }
@@ -204,7 +243,9 @@ class TtsService {
       _lastError = e;
       return TtsOutcome.failed;
     } finally {
-      if (preparing.value == content) preparing.value = null;
+      // 按「是不是我刚挂上去的那一个」比，不能按文本比：同一句话连着播两次时，
+      // 前一次收尾会把后一次刚点亮的转圈态清掉。
+      if (identical(preparing.value, utter)) preparing.value = null;
     }
   }
 
@@ -221,6 +262,7 @@ class TtsService {
   /// 套上去只会把正常的高频切掉、听感变闷。
   Future<TtsOutcome> _speakViaKokoro(
     String content, {
+    Object? tag,
     String? voice,
     required int gen,
   }) async {
@@ -233,7 +275,7 @@ class TtsService {
     if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
     // 峰值已在引擎里抬到 0.9，这里再走一次 normalize 是幂等的（gain ≤ 1 时原样返回）。
-    return _playPcm(pcm.samples, pcm.sampleRate, content);
+    return _playPcm(pcm.samples, pcm.sampleRate, content, tag: tag);
   }
 
   /// 其余 31 种走 Supertonic-3。
@@ -243,6 +285,7 @@ class TtsService {
   Future<TtsOutcome> _speakViaSupertonic(
     String content,
     String lang, {
+    Object? tag,
     String? voice,
     double speed = 1.0,
     required int gen,
@@ -259,7 +302,7 @@ class TtsService {
     );
     if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
-    return _playPcm(pcm.samples, pcm.sampleRate, content);
+    return _playPcm(pcm.samples, pcm.sampleRate, content, tag: tag);
   }
 
   /// 两个引擎共用的「归一化 → 滤直流 → 首尾淡变 → 出 WAV → 播放 → 计时复位」。
@@ -271,6 +314,7 @@ class TtsService {
     Float32List samples,
     int sampleRate,
     String content, {
+    Object? tag,
     double maxGain = 6.0,
   }) async {
     await _applyAudioContext();
@@ -289,7 +333,7 @@ class TtsService {
     // 来才 force 一次。
     await _play(wav);
     // 播报中：UI 把这条气泡的喇叭换成波形并禁掉点击。
-    speaking.value = content;
+    speaking.value = TtsUtterance(content, tag);
     // 播放结束靠时长自己算，不依赖 onPlayerComplete —— 上一句被 stop 打断时
     // 那个事件会迟到，正好把下一句的状态清掉，屏幕上就闪一下。
     final ms = shaped.length * 1000 ~/ sampleRate;

@@ -237,9 +237,14 @@ class _TextPageState extends State<TextPage> {
                                     TtsService.instance.preparing,
                                   ]),
                                   builder: (context, _) {
-                                    final playing = TtsService.instance.speaking.value == _result;
-                                    final preparing =
-                                        TtsService.instance.preparing.value == _result;
+                                    final playing = TtsService.matches(
+                                      TtsService.instance.speaking.value,
+                                      text: _result,
+                                    );
+                                    final preparing = TtsService.matches(
+                                      TtsService.instance.preparing.value,
+                                      text: _result,
+                                    );
                                     return SpeakCircle(
                                       size: 36,
                                       iconSize: 18,

@@ -15,7 +15,16 @@ import 'l10n/app_strings.dart';
 ///
 /// [lang] 是给拉丁系语言用的提示（en/es/fr/it/pt 光看字形分不出来）；
 /// 中日韩印地语会按脚本自动识别，不传也行。
-Future<TtsOutcome> speakText(BuildContext context, String text, {String? lang}) async {
+///
+/// [tag] 是这条内容的身份，透传给 [TtsService.speak] 用于点亮「哪一条在播」。
+/// 同一屏可能出现两段一模一样的译文（同传里用户常把同一句说两遍），
+/// 不传就会两条一起亮、一起禁点。
+Future<TtsOutcome> speakText(
+  BuildContext context,
+  String text, {
+  String? lang,
+  Object? tag,
+}) async {
   final content = text.trim();
   if (content.isEmpty) {
     showProtoToast(context, context.t('toast.ttsUnsupported'));
@@ -49,7 +58,7 @@ Future<TtsOutcome> speakText(BuildContext context, String text, {String? lang}) 
   final cold = !TtsService.instance.isReady;
   if (cold) showProtoToast(context, context.t('toast.ttsLoading'));
 
-  final outcome = await TtsService.instance.speak(content, lang: l);
+  final outcome = await TtsService.instance.speak(content, lang: l, tag: tag);
   if (!context.mounted) return outcome;
   switch (outcome) {
     case TtsOutcome.playing:

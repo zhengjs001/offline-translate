@@ -405,7 +405,7 @@ class _FacePageState extends State<FacePage> {
       _rows[index] = FaceTurn.row(side, src, filled, to);
       _thinking = false;
     });
-    if (FaceTurn.shouldAutoSpeak(side)) unawaited(_autoSpeak(filled, to));
+    if (FaceTurn.shouldAutoSpeak(side)) unawaited(_autoSpeak(filled, to, index));
   }
 
   /// 单次翻译，失败返回空串（由调用方决定是否按句重试）。
@@ -428,11 +428,13 @@ class _FacePageState extends State<FacePage> {
   ///
   /// ⚠️ 听译页相反：那边麦克风常开、边录边播，外放会被录成下一句的输入，
   /// 所以那边仍然必须接耳机。**不要把两页的播报门控「对齐」**。
-  Future<void> _autoSpeak(String text, String lang) async {
+  /// [tag] 是这条气泡的身份（行下标；[_rows] 只追加不删除，所以稳定）。
+  /// 不传的话同屏出现两行一样的译文会一起亮成波形。
+  Future<void> _autoSpeak(String text, String lang, Object tag) async {
     if (text.isEmpty || text == '—') return;
     if (!mounted) return;
     try {
-      await TtsService.instance.speak(text, lang: lang);
+      await TtsService.instance.speak(text, lang: lang, tag: tag);
     } catch (_) {
       // 播报失败不该影响对话，文字已经在屏幕上了。
     }
@@ -814,19 +816,20 @@ class _FacePageState extends State<FacePage> {
       controller: _scroll,
       itemCount: _rows.length,
       separatorBuilder: (_, _) => const SizedBox(height: 18),
-      itemBuilder: (_, i) => _faceRow(row: _rows[i], p: p),
+      itemBuilder: (_, i) => _faceRow(row: _rows[i], p: p, tag: i),
     );
   }
 
   Widget _faceRow({
     required ({bool right, String src, String mt, String lang}) row,
     required Palette p,
+    required Object tag,
   }) {
     // 气泡外侧的喇叭：产品要求「逐条播报」，播的是**译文**（用户要听的是
     // 对方能懂的那一句）。识别中的临时行没有译文，不给喇叭。
     // 播报语言跟着行走：右侧那行的译文是**我的语言**，统一按目标语播会拿错
     // 音素表（中文配英文音素 = 空，界面报「没有可播报的内容」）。
-    void speak() => speakText(context, row.mt, lang: row.lang);
+    void speak() => speakText(context, row.mt, lang: row.lang, tag: tag);
     // TtsService 把「合成中」和「出声」拆成两个独立状态：合成要 1~2s，这段
     // 时间只转圈、没声音。两个都得监听 —— 只听 speaking 的话，从点下去到
     // 出声之间有 1~2 秒毫无反馈，用户会以为播报坏了。面对面刚改成不连耳机
@@ -835,11 +838,12 @@ class _FacePageState extends State<FacePage> {
     return AnimatedBuilder(
       animation: Listenable.merge([tts.speaking, tts.preparing]),
       builder: (context, _) {
-        final speakingText = tts.speaking.value;
-        final preparingText = tts.preparing.value;
         // 与听译页一致：合成中转圈，出声换成波形，两态都禁用点击。
-        final playing = row.mt.isNotEmpty && speakingText == row.mt;
-        final preparing = row.mt.isNotEmpty && preparingText == row.mt;
+        //
+        // 面对面这一屏同样可能出现两行一模一样的译文（「好的」连说两次），
+        // 所以按文本匹配只在这里兜底 —— 没有身份标签时文本就是唯一依据。
+        final playing = TtsService.matches(tts.speaking.value, text: row.mt, tag: tag);
+        final preparing = TtsService.matches(tts.preparing.value, text: row.mt, tag: tag);
         final dot = SpeakCircle(
           size: 36,
           iconSize: 18,

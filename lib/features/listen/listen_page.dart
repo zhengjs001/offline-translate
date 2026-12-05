@@ -58,7 +58,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   bool _saving = false;
   int _seconds = 0;
   Timer? _timer;
-  final List<({String src, String mt})> _bubbles = [];
+  /// 上屏的对话。`id` 是这条气泡的身份 —— 播报状态按它匹配，不按译文文本：
+  /// 同一句连着出现两条时，按文本比会让两条同时变成波形、同时被禁点。
+  final List<({int id, String src, String mt})> _bubbles = [];
+
+  /// 气泡 id 自增源。不用列表下标：气泡会被裁剪，下标会跟着变。
+  int _nextBubbleId = 1;
 
   /// 流式识别的中间结果。解码是 0.28s/token，一句话 5s+，等全部解完空白太久；
   /// 边解边上屏，第一个字约 1.5s 就能看到。处理完会清掉，正式结果进 [_bubbles]。
@@ -166,8 +171,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   ///
   /// 为什么必须接耳机（和面对面页同一条）：外放出来的译文会被同一台手机的
   /// 麦克风收进去，下一句就变成「自己念给自己听」，识别结果一路自我复读。
-  late final ListenSpeak _speaker = ListenSpeak((text, lang) async {
-    final r = await TtsService.instance.speak(text, lang: lang);
+  late final ListenSpeak _speaker = ListenSpeak((text, lang, tag) async {
+    final r = await TtsService.instance.speak(text, lang: lang, tag: tag);
     _warnOnce(r);
     // `speak` 在**开始播放**时就返回了，不等念完。这句不等，下一句一提交就会
     // 直接打断当前这句（同一个 AudioPlayer，play 会先 stop），用户听到的是
@@ -245,7 +250,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 仅生成商店宣传图时（见 promo_shots.dart，release 默认关闭）填充示例对话；
     // 同时跳过 ASR 预热，避免底部出现「语音模型加载中…」这种临时态。
     if (kPromoShots) {
-      _bubbles.addAll(kPromoListenBubbles);
+      for (final b in kPromoListenBubbles) {
+        _bubbles.add((id: _nextBubbleId++, src: b.src, mt: b.mt));
+      }
       AsrService.instance.markReady();
     } else {
       _warmUpAsr();
@@ -671,13 +678,14 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     }
     if (!mounted) return;
     final text = mt.isEmpty ? '—' : mt;
+    final id = _nextBubbleId++;
     setState(() {
-      _bubbles.add((src: src, mt: text));
+      _bubbles.add((id: id, src: src, mt: text));
       _partial = null;
     });
     // 新记录必须露出来：即使用户正在往上翻，这一句也要给到眼前。
     _followEnd(force: true);
-    _autoSpeak(text, pair.$2);
+    _autoSpeak(text, pair.$2, id);
   }
 
   /// 接了耳机就把这句译文念出来；没接只上屏。
@@ -685,23 +693,31 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 播报不阻塞识别队列：`speak` 内部是「合成完再播」，一句 2~4s，如果在这里
   /// await 它，下一句的识别就得排队等 —— 屏幕上的字幕会跟着卡。所以只投进
   /// [ListenSpeak] 的槽位，由它自己串行念。
-  void _autoSpeak(String text, String lang) {
+  ///
+  /// [tag] 是这条气泡的 id，一路传到 `TtsService.speak`：自动播报也要点亮
+  /// 「正在念的那一条」，同文本的邻条不能跟着一起亮。
+  void _autoSpeak(String text, String lang, Object tag) {
     if (!mounted) return;
     if (text.isEmpty || text == '—') return;
     final st = AppScope.of(context);
     if (st.deviceConnected) {
-      _speaker.submit(text, lang);
+      _speaker.submit(text, lang, tag);
       return;
     }
     // 蓝牙没连着不代表没戴耳机：有线 / USB-C 耳机不在蓝牙体系里，要看系统当前
     // 的音频输出路由。少这一步，有线耳机用户就会「接了耳机还是没有播报」。
-    unawaited(_speakIfWired(st.bt, text, lang));
+    unawaited(_speakIfWired(st.bt, text, lang, tag));
   }
 
-  Future<void> _speakIfWired(BtService bt, String text, String lang) async {
+  Future<void> _speakIfWired(
+    BtService bt,
+    String text,
+    String lang,
+    Object tag,
+  ) async {
     if (!await bt.hasExternalAudio()) return;
     if (!mounted) return;
-    _speaker.submit(text, lang);
+    _speaker.submit(text, lang, tag);
   }
 
   /// 暂停：只停麦克风，**不结束会话**。
@@ -1022,7 +1038,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       } catch (_) {}
       if (!mounted) return;
       setState(() {
-        _bubbles.add((src: r.text, mt: mt.isEmpty ? '—' : mt));
+        _bubbles.add((
+          id: _nextBubbleId++,
+          src: r.text,
+          mt: mt.isEmpty ? '—' : mt,
+        ));
         _partial = null;
       });
       _followEnd(force: true);
@@ -1102,14 +1122,21 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                                     onSpeak: null,
                                   );
                                 }
+                                // 先取出这条：手势回调是延迟执行的，直接闭包
+                                // `_bubbles[i]` 在列表被裁剪后会指向别的一条。
+                                final b = _bubbles[i];
                                 return ChatBubble(
-                                  src: _bubbles[i].src,
-                                  mt: _bubbles[i].mt,
+                                  src: b.src,
+                                  mt: b.mt,
+                                  // 按 id 匹配播报状态：同一句出现两条时，
+                                  // 只有真正在念的那条会变成波形。
+                                  speakTag: b.id,
                                   onSpeak: () => speakText(
                                     context,
-                                    _bubbles[i].mt,
+                                    b.mt,
                                     // 译文是目标语言，拉丁系靠这个提示才分得出 en/es/fr/it/pt。
                                     lang: AppScope.of(context).langPair(AppRoutes.listen).$2,
+                                    tag: b.id,
                                   ),
                                 );
                               },

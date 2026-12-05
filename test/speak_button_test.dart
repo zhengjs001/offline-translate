@@ -31,7 +31,7 @@ void main() {
     expect(taps, 1);
 
     // 模拟这一句开始播报
-    TtsService.instance.speaking.value = 'Where are you now?';
+    TtsService.instance.speaking.value = const TtsUtterance('Where are you now?', null);
     await tester.pump();
     expect(find.byType(SpeakingWaves), findsOneWidget);
 
@@ -84,7 +84,7 @@ void main() {
       ),
     ));
 
-    TtsService.instance.speaking.value = 'Where are you now?';
+    TtsService.instance.speaking.value = const TtsUtterance('Where are you now?', null);
     await tester.pump();
     expect(find.byType(SpeakingWaves), findsNothing);
 
@@ -107,7 +107,7 @@ void main() {
     ));
 
     // 还没合成完：325MB 会话上要 1~2s，这段时间不给反馈用户会以为坏了。
-    TtsService.instance.preparing.value = 'Are you coming?';
+    TtsService.instance.preparing.value = const TtsUtterance('Are you coming?', null);
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.byType(SpeakingWaves), findsNothing, reason: '还没出声，不能装成在播');
@@ -118,7 +118,7 @@ void main() {
 
     // 出声了：转圈换波形
     TtsService.instance.preparing.value = null;
-    TtsService.instance.speaking.value = 'Are you coming?';
+    TtsService.instance.speaking.value = const TtsUtterance('Are you coming?', null);
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(find.byType(SpeakingWaves), findsOneWidget);
@@ -127,7 +127,7 @@ void main() {
   });
 
   test('stop() 会把播放状态清掉（没建播放器也不会抛）', () async {
-    TtsService.instance.speaking.value = 'Hello';
+    TtsService.instance.speaking.value = const TtsUtterance('Hello', null);
     await TtsService.instance.stop();
     expect(TtsService.instance.speaking.value, isNull);
   });
@@ -240,7 +240,7 @@ void main() {
 
     testWidgets('播报中整块也不可点', (tester) async {
       final taps = await pumpBubble(tester, tapAnywhere: true);
-      TtsService.instance.speaking.value = 'Where are you now?';
+      TtsService.instance.speaking.value = const TtsUtterance('Where are you now?', null);
       await tester.pump();
       await tester.tap(find.text('Where are you now?'), warnIfMissed: false);
       await tester.pump();
@@ -262,6 +262,67 @@ void main() {
       await tester.tap(find.text('……'));
       await tester.pump();
       expect(find.text('……'), findsOneWidget);
+    });
+  });
+
+  group('同一句出现两条（用户真把「我们回家吃饭」说了两遍）', () {
+    // 真机截图反馈：两条一模一样的译文同时变成波形、同时被禁点，
+    // 看起来像「两个一起播」。根因是播报状态按**文本**匹配。
+    test('matches：有身份时只认身份，绝不退回文本', () {
+      const active = TtsUtterance('同样的话', 7);
+      expect(TtsService.matches(active, text: '同样的话', tag: 7), isTrue);
+      expect(TtsService.matches(active, text: '同样的话', tag: 8), isFalse,
+          reason: '文本相同但不是我这条，不能亮');
+      expect(TtsService.matches(active, text: '同样的话'), isFalse,
+          reason: '在播的那条有身份时，没给身份的调用点也不能靠文本冒充它');
+      expect(TtsService.matches(null, text: '同样的话', tag: 7), isFalse);
+      expect(
+        TtsService.matches(const TtsUtterance('同样的话', null), text: '同样的话'),
+        isTrue,
+        reason: '没传 tag 的调用点（文字页、历史卡片）仍按文本比',
+      );
+    });
+
+    testWidgets('只有正在念的那条亮波形，另一条仍可点', (tester) async {
+      var taps = 0;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              ChatBubble(
+                src: 'We go to home to eat.',
+                mt: '我们回家吃饭。',
+                speakTag: 1,
+                onSpeak: () => taps += 1,
+              ),
+              ChatBubble(
+                src: 'We go to home to eat.',
+                mt: '我们回家吃饭。',
+                speakTag: 2,
+                onSpeak: () => taps += 10,
+              ),
+            ]),
+          ),
+        ),
+      ));
+
+      // 第二条在念
+      TtsService.instance.speaking.value = const TtsUtterance('我们回家吃饭。', 2);
+      await tester.pump();
+
+      expect(find.byType(SpeakingWaves), findsOneWidget,
+          reason: '文本一样，但只有 id=2 那条在播');
+
+      // 第一条仍在空闲：点它应该能播（+1）
+      await tester.tap(find.byType(SpeakCircle).first);
+      await tester.pump();
+      expect(taps, 1, reason: '另一条不该被一起禁点');
+
+      // 正在念的那条点了没反应
+      await tester.tap(find.byType(SpeakCircle).last, warnIfMissed: false);
+      await tester.pump();
+      expect(taps, 1, reason: '在播的那条再点不能重复播报');
     });
   });
 }
