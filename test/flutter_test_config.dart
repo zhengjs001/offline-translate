@@ -18,5 +18,8 @@ Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   HttpOverrides.global = null;
   installSystemChannelStub();
   installBgChannelStub();
+  // path_provider 也走通道。不桩的话 ASR 预热永远停在 loading，
+  // 听译页的加载环会一直转，pumpAndSettle 全部超时（见 support 里的注释）。
+  installPathProviderStub();
   await testMain();
 }

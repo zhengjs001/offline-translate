@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -50,6 +52,49 @@ void installBgChannelStub() {
     kBgChannel,
     (call) async => switch (call.method) {
       'start' => true,
+      _ => null,
+    },
+  );
+}
+
+/// `path_provider` 的默认桩。
+///
+/// 同一个坑：测试进程里没有原生侧，`getApplicationSupportDirectory()`
+/// **永远不回包**。谁踩了？ASR 预热第一步就是解析模型目录
+/// （`AsrService.resolveModelDir`），于是 `loading` 永远为 true：
+///
+/// - 听译页底部永远显示「语音模型加载中…」，看起来像卡死；
+/// - 加载环是无限循环动画，`pumpAndSettle` 一律超时
+///   （adapt / golden / conn_badge / p0_regression / same_lang 全挂）；
+/// - 真实状态其实是「模型没下载」，页面本该显示「缺失」而不是「加载中」。
+///
+/// 返回一个每进程一个的临时目录：与真机语义一致（目录存在、可写），
+/// 让 767MB 的模型目录检查老老实实返回「不存在」，预热几毫秒就收敛。
+const kPathProviderChannel = MethodChannel('plugins.flutter.io/path_provider');
+
+void installPathProviderStub() {
+  final dir = Directory.systemTemp.createTempSync('yileme_test_');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(
+    kPathProviderChannel,
+    (call) async => switch (call.method) {
+      // 新接口是 ...Directory，老接口是 ...Path，两套都认：
+      // 换 path_provider 版本时不会突然全挂在这个桩上。
+      'getTemporaryDirectory' ||
+      'getApplicationSupportDirectory' ||
+      'getApplicationDocumentsDirectory' ||
+      'getApplicationCacheDirectory' ||
+      'getLibraryDirectory' ||
+      'getStorageDirectory' ||
+      'getTemporaryPath' ||
+      'getApplicationSupportPath' ||
+      'getApplicationDocumentsPath' ||
+      'getApplicationCachePath' ||
+      'getLibraryPath' =>
+        dir.path,
+      'getExternalStorageDirectories' || 'getExternalStoragePaths' => <String>[dir.path],
+      'getExternalCacheDirectories' => <String>[dir.path],
+      'getDownloadsDirectory' || 'getDownloadsPath' => dir.path,
       _ => null,
     },
   );

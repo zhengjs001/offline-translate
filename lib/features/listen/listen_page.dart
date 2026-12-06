@@ -1158,6 +1158,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                       queued: _queued,
                       idleLabelKey: _asrHintKey,
                       saving: _saving,
+                      // 语音模型冷启动要几秒，静态话筒看不出在干活。
+                      loading: _asrLoading,
                       onTap: _toggleRecording,
                     ),
                   ],

@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 /// 录音按钮在某个状态下应该长什么样。
@@ -40,6 +42,37 @@ class ListenControl {
   @override
   String toString() =>
       'ListenControl(icon: $icon, labelKey: $labelKey, showTimer: $showTimer, timerRunning: $timerRunning)';
+
+  // ── 模型加载中按钮外圈的扫描环 ──────────────────────────────────────────
+  //
+  // 环画在 64 按钮**外面**：外径 76，等于左右各让出 6px。上面有 36px 空档
+  // （timerSlot 22 + timerGap 14）、下面有 10px（labelGap），都不改布局常量，
+  // 按钮坐标才能和三个录音状态完全重合。
+
+  /// 环的外径。按钮 64 + 两侧各 6。
+  static const double ringDiameter = 76;
+
+  /// 环宽。2.5 在 3x 屏上是 7.5 物理像素，看得清又不糊。
+  static const double ringStroke = 2.5;
+
+  /// 亮弧占整圈的比例。15% 像卡住，50% 像快满了，21% 居中。
+  static const double ringArcFraction = 0.21;
+
+  /// 转一圈的时间。快于 0.8s 显得焦虑，慢于 2s 像死了。
+  static const Duration ringPeriod = Duration(milliseconds: 1350);
+
+  /// 环的描边半径（到笔划中心）。外径减半个环宽。
+  static const double ringRadius = ringDiameter / 2 - ringStroke / 2;
+
+  /// 进度 `t`（0..1，超范围自动取小数部分）时亮弧的旋转角（弧度，从 12 点起）。
+  static double ringAngle(double t) => (t % 1.0) * 2 * math.pi;
+
+  /// 话筒不透明度：一个周期内 1.0 → 0.5 → 1.0，和转一圈同步。
+  ///
+  /// 同步而不是各转各的：随机相位的呼吸看着像两段互不相干的动画，
+  /// 同相位才像一个整体在「转」。
+  static double pulseOpacity(double t) =>
+      0.75 + 0.25 * math.cos(2 * math.pi * (t % 1.0));
 }
 
 /// 状态 → 按钮形态。

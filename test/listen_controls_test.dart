@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/features/listen/listen_controls.dart';
@@ -66,6 +67,43 @@ void main() {
     final pse = listenControl('paused', idleLabelKey: 'listen.start');
     expect(rec.icon, isNot(pse.icon));
     expect(rec.labelKey, isNot(pse.labelKey));
+  });
+
+  /// 加载环的动画曲线。纯函数，能在这里钉死数值关系，不用起整页。
+  group('加载环动画', () {
+    test('环的外径 = 按钮 + 两侧各 6，且描边半径要能让环完整落在 76 里', () {
+      expect(ListenControl.ringDiameter, 76);
+      // 外径 76 = 半径 38；描边 2.5 只有一半在外侧，所以中心线在 36.75。
+      expect(
+        ListenControl.ringRadius + ListenControl.ringStroke / 2,
+        closeTo(ListenControl.ringDiameter / 2, 1e-9),
+        reason: '环会画到 76 之外，和旁边内容打架',
+      );
+    });
+
+    test('旋转角一周走满 2π，且超范围自动取小数部分', () {
+      expect(ListenControl.ringAngle(0), closeTo(0, 1e-9));
+      expect(ListenControl.ringAngle(0.25), closeTo(math.pi / 2, 1e-9));
+      expect(ListenControl.ringAngle(1), closeTo(0, 1e-9), reason: '转满一圈必须回到起点，否则每圈都跳一下');
+      expect(ListenControl.ringAngle(1.5), closeTo(math.pi, 1e-9));
+    });
+
+    test('话筒呼吸只在 0.5~1.0 之间，且首尾接得上', () {
+      var min = 1.0;
+      var max = 0.0;
+      for (var i = 0; i <= 100; i++) {
+        final v = ListenControl.pulseOpacity(i / 100);
+        min = math.min(min, v);
+        max = math.max(max, v);
+      }
+      expect(min, closeTo(0.5, 0.02));
+      expect(max, closeTo(1.0, 0.02));
+      // 首尾同值才不会在循环处闪一下。
+      expect(
+        ListenControl.pulseOpacity(0),
+        closeTo(ListenControl.pulseOpacity(1), 1e-9),
+      );
+    });
   });
 
   /// 中英字典是私有字段，这里直接读源文件数出现次数。

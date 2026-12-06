@@ -104,8 +104,15 @@ class AsrService extends ChangeNotifier {
     final candidates = <Directory>[];
     final support = await getApplicationSupportDirectory();
     candidates.add(Directory('${support.path}/models/$modelId'));
-    final ext = await getExternalStorageDirectory();
-    if (ext != null) candidates.add(Directory('${ext.path}/models/$modelId'));
+    // 外部私有目录只有 Android 有；iOS / 桌面调它直接抛 UnsupportedError。
+    // 不能因为「取不到退路」就把整个加载判成失败 —— 那会让 iOS 上永远显示
+    // 「资源包不完整，请删除后重新下载」，而包其实好端端在主目录里。
+    try {
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) candidates.add(Directory('${ext.path}/models/$modelId'));
+    } catch (_) {
+      // 没有外部目录就当没有这条退路。
+    }
 
     Directory? partial;
     for (final d in candidates) {
@@ -118,17 +125,24 @@ class AsrService extends ChangeNotifier {
     return null;
   }
 
+  /// 判断包里该有的文件在不在。
+  ///
+  /// 用**同步** `existsSync`：这里总共只做 4 次 stat（3 个必需文件 + encoder），
+  /// 又在冷启动路径上只跑一次，几毫秒。换成异步 `await File.exists()` 反而把
+  /// 「包在不在」这件事挂到事件循环上 —— 首帧拿不到结论，底部先显示「加载中」，
+  /// 而且 widget 测试的 FakeAsync 里真实 IO 不会推进，`loading` 会永远为真，
+  /// 加载环一直转、`pumpAndSettle` 全部超时（adapt / golden / conn_badge 等 9 处）。
   Future<bool> _isComplete(Directory dir) async {
     for (final name in requiredFiles) {
-      if (!await File('${dir.path}/$name').exists()) return false;
+      if (!File('${dir.path}/$name').existsSync()) return false;
     }
     return _hasEncoder(dir);
   }
 
   /// 动态长度版优先，没有就认 fixed 版。
   Future<bool> _hasEncoder(Directory dir) async {
-    if (await File('${dir.path}/$dynEncoderFile').exists()) return true;
-    return File('${dir.path}/$fixedEncoderFile').exists();
+    if (File('${dir.path}/$dynEncoderFile').existsSync()) return true;
+    return File('${dir.path}/$fixedEncoderFile').existsSync();
   }
 
   /// 宣传图模式（[kPromoShots]）/ 测试用：假装模型已就绪。
