@@ -1,0 +1,63 @@
+# example —— 空壳客户工程
+
+这个目录不是 Demo App，也**不是**给人看的样例。它是一个**可执行的证据**：
+
+> 一个只有一条 `path:` 依赖 + 38 行 `main.dart` 的空壳 Flutter 工程，
+> 能不能编过、能不能跑起来。
+
+能，就说明 SDK 的「零配置集成」不是嘴上说的。它替客户提前踩了这些坑：
+
+| 客户本该操心的事 | 这里怎么做的 |
+|---|---|
+| 往 `AndroidManifest.xml` 抄权限 | 一行没写，11 条来自 AAR 合并 |
+| 声明两个前台服务 | 没写，AAR 自带 |
+| 配 `onGenerateRoute` | 没配，SDK 自带页面表 `kunjingAiPageOf` |
+| 声明 `text-recognition-chinese` / sherpa jar | 没写，`dependencies {}` 是空的 |
+| 配 R8 keep 规则 | 没配，`consumer-rules.pro` 随 AAR 下发 |
+| 注入 `AppScope` | 没用 `wrap()` 也验证过（回落全局运行时，不崩） |
+
+## 怎么跑
+
+```bash
+cd packages/kunjingai_offline_translate/example
+flutter pub get
+flutter build apk --release --split-per-abi
+```
+
+产物在 `build/app/outputs/flutter-apk/`。
+
+> 本机（Windows + 多模块）如果报 `Could not close incremental caches ... .tab`，
+> 是 `android/gradle.properties` 里的 `kotlin.incremental=false` / `org.gradle.parallel=false`
+> 在起作用；这四条配置是**本机环境兜底**，客户不必抄。
+
+## 出包后该验什么
+
+别只看 `BUILD SUCCESSFUL` 和体积（本机遇到过「缓存把半成品原样还原」，
+产物 177 个条目且没有 `AndroidManifest.xml`）：
+
+```bash
+python - <<'EOF'
+import zipfile
+z = zipfile.ZipFile('build/app/outputs/flutter-apk/app-arm64-v8a-release.apk')
+n = z.namelist()
+print('条目', len(n), '| 有清单', 'AndroidManifest.xml' in n)
+print('包内资源', len([x for x in n if '/packages/kunjingai_offline_translate/' in x]))
+EOF
+
+aapt2 dump permissions build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+aapt2 dump xmltree --file AndroidManifest.xml build/app/outputs/flutter-apk/app-arm64-v8a-release.apk | grep offlinetranslate
+```
+
+`mapping.txt` 存在 = R8 确实开了；dex 里 `kunjingai/system|bg|mic|melo` 与
+`OfflineTtsModelConfig`、`ai/onnxruntime` 未被改名 = keep 规则生效。
+
+## 体积
+
+同一份代码：
+
+| 配置 | arm64 体积 |
+|---|---|
+| 模板默认（未配 `useLegacyPackaging`） | **101.8 MB** |
+| 配 `packaging.jniLibs.useLegacyPackaging = true` | **42.0 MB** |
+
+后者会让 `.so` 按 STORED 打包：**包体变小、安装后占用变大**。谈客户时要讲清利弊。

@@ -90,3 +90,11 @@ output/
 !/tool/dev_source/real/tts/kokoro/manifest.json
 !/tool/dev_source/real/tts/supertonic/
 !/tool/dev_source/real/tts/supertonic/manifest.json
+
+# SDK 的 example/（空壳客户工程）：构建产物、lock 与本机文件都不入库。
+# 根规则的 `.dart_tool/`、`.idea/`、`*.iml`、`.flutter-plugins-dependencies` 已覆盖到子目录，
+# 这里只补根规则管不到的几项（根里的 `/build/` 只匹配顶层）。
+/packages/*/example/build/
+/packages/*/example/pubspec.lock
+/packages/*/example/android/local.properties
+/packages/*/example/android/.gradle/
