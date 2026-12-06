@@ -34,35 +34,42 @@ class DemoApp extends StatelessWidget {
       title: '离线翻译 SDK Demo',
       debugShowCheckedModeBanner: false,
       theme: ThemeData(colorSchemeSeed: const Color(0xFF2F6BE4)),
-      // 注意：这里没有 onGenerateRoute —— 客户不需要配，SDK 自带页面表
-      home: Scaffold(
-        appBar: AppBar(
-          title: const Text('客户 App（空壳集成）'),
-          actions: [
-            // demo 附加件，不是集成必需：调品牌色 / 字号 / 宫格，看自检 JSON
-            IconButton(
-              tooltip: '品牌调节 · 自检',
-              onPressed: () => Navigator.of(context).push(
-                MaterialPageRoute<void>(builder: (_) => const DemoPanelPage()),
+      // 这里是 demo 里唯一一个**容易踩**的地方，客户自己写入口时也会踩：
+      // 用外层 build 的 `context` 调 Navigator.of 是找不到 Navigator 的 ——
+      // 那个 context 在 MaterialApp **之上**，点了按钮只会抛
+      // 「Navigator operation requested with a context that does not include a Navigator」，
+      // release 包看不出来，表现就是「点了没反应」。
+      // 所以下面套一个 Builder，拿 MaterialApp 之下的 context。
+      home: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(
+            title: const Text('客户 App（空壳集成）'),
+            actions: [
+              // demo 附加件，不是集成必需：调品牌色 / 字号 / 宫格，看自检 JSON
+              IconButton(
+                tooltip: '品牌调节 · 自检',
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const DemoPanelPage()),
+                ),
+                icon: const Icon(Icons.tune),
               ),
-              icon: const Icon(Icons.tune),
-            ),
-          ],
-        ),
-        body: ListView(
-          padding: const EdgeInsets.all(16),
-          children: const [
-            Text('下面这个六宫格就是 SDK 提供的入口组件：'),
-            SizedBox(height: 12),
-            KunjingAiEntryGrid(),
-            SizedBox(height: 24),
-            Text(
-              '点任意一格会直接进入 SDK 的页面；\n'
-              'Android 权限、前台服务、通道、资源、路由全部由 SDK 自带。\n\n'
-              '右上角 tune 是 demo 附加件（品牌调节 / 自检），客户 App 不需要它。',
-              style: TextStyle(fontSize: 12, color: Colors.black54),
-            ),
-          ],
+            ],
+          ),
+          body: ListView(
+            padding: const EdgeInsets.all(16),
+            children: const [
+              Text('下面这个六宫格就是 SDK 提供的入口组件：'),
+              SizedBox(height: 12),
+              KunjingAiEntryGrid(),
+              SizedBox(height: 24),
+              Text(
+                '点任意一格会直接进入 SDK 的页面；\n'
+                'Android 权限、前台服务、通道、资源、路由全部由 SDK 自带。\n\n'
+                '右上角 tune 是 demo 附加件（品牌调节 / 自检），客户 App 不需要它。',
+                style: TextStyle(fontSize: 12, color: Colors.black54),
+              ),
+            ],
+          ),
         ),
       ),
     );
