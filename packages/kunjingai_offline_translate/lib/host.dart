@@ -1,15 +1,55 @@
 /// 宿主专用导出面（`译了么` 自己用）。
 ///
 /// 为什么单独开一个入口文件，而不是把宿主要用的内部件全塞进主入口：
-/// 主入口是**给客户的契约**，改它等于破坏客户编译；宿主需要的东西（`AppScope`
-/// 状态、`AppNav` 守卫、`TtsService` 播报、设备门控、蓝牙桥）客户根本用不上，
-/// 而且我们会随自家 App 的迭代频繁改它们。两个入口 = 两条改动通道。
+/// 主入口是**给客户的契约**，改它等于破坏客户编译；宿主需要的东西（六页、
+/// `AppState` 状态、`AppNav` 守卫、下载引擎装配、资源包索引、设备探测、界面
+/// 文案、主题基线）客户大多不直接用，而且我们会随自家 App 的迭代频繁改它们。
+/// 两个入口 = 两条改动通道。
 ///
 /// ```dart
 /// import 'package:kunjingai_offline_translate/host.dart';
 /// ```
 ///
-/// **当前进度**：`AppScope` / `AppNav` / `TtsService` 在 P0-③ 随 `core/` 迁入后
-/// 从这里导出。此刻文件为空是刻意的 —— 先占住路径，把「两个入口」这条约定
-/// 固定下来，避免迁代码时顺手把内部件塞进主入口。
+/// 这里导出的是「宿主装配 App 需要的全部」：路由常量、六页与配套设施页、
+/// 状态与导航、下载引擎、i18n、主题。客户应当只用主入口
+/// `kunjingai_offline_translate.dart`。
 library;
+
+// 路由与瞬时转场（宿主 router 装配用）
+export 'src/app/routes.dart' show AppRoutes, InstantPageRoute;
+// 主题基线（宿主 MaterialApp 用）
+export 'src/app/theme.dart';
+export 'src/app/tokens.dart';
+
+// 状态、导航、播报、下载保活、文案
+export 'src/core/app_state.dart';
+export 'src/core/app_nav.dart';
+export 'src/core/device_port.dart';
+export 'src/core/speak_action.dart';
+export 'src/core/download_foreground.dart';
+export 'src/core/mic_foreground.dart';
+export 'src/core/device_tier.dart';
+export 'src/core/prefs.dart';
+export 'src/core/languages.dart';
+export 'src/core/l10n/app_strings.dart';
+
+// 引擎装配（`main()` 里挂下载器）
+export 'src/engine/model_downloader.dart';
+export 'src/engine/package_index.dart';
+export 'src/engine/legacy_migration.dart';
+export 'src/engine/tts/tts_service.dart';
+
+// 页面
+export 'src/features/home/home_page.dart' show HomePage;
+export 'src/features/noise/noise_page.dart' show NoisePage;
+export 'src/features/me/me_page.dart' show MePage;
+export 'src/features/listen/listen_page.dart' show ListenPage;
+export 'src/features/text/text_page.dart' show TextPage;
+export 'src/features/face/face_page.dart' show FacePage;
+export 'src/features/camera/camera_page.dart' show CameraPage;
+export 'src/features/resources/resources_page.dart' show ResourcesPage;
+export 'src/features/history/history_page.dart' show HistoryPage;
+export 'src/features/history/history_detail_page.dart' show HistoryDetailPage;
+export 'src/features/about/about_page.dart' show AboutPage;
+export 'src/features/about/contact_page.dart' show ContactPage;
+export 'src/features/consent/consent_page.dart' show ConsentPage;

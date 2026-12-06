@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/core/languages.dart';
 
 /// 语种列表的置顶规则：
 ///

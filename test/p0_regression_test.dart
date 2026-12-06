@@ -6,20 +6,20 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_nav.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/gallery_saver.dart';
-import 'package:offline_translate/core/network_probe.dart';
-import 'package:offline_translate/features/noise/noise_audio.dart';
-import 'package:offline_translate/features/noise/noise_page.dart';
-import 'package:offline_translate/features/shared/proto_dialogs.dart';
-import 'package:offline_translate/features/shared/proto_icon.dart';
-import 'package:offline_translate/features/shared/proto_scaffold.dart';
-import 'package:offline_translate/features/resources/resources_page.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_nav.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/gallery_saver.dart';
+import 'package:kunjingai_offline_translate/src/core/network_probe.dart';
+import 'package:kunjingai_offline_translate/src/features/noise/noise_audio.dart';
+import 'package:kunjingai_offline_translate/src/features/noise/noise_page.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_scaffold.dart';
+import 'package:kunjingai_offline_translate/src/features/resources/resources_page.dart';
 
 import 'support/system_channel_stub.dart';
-import 'package:offline_translate/features/shared/shot_overlay.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/shot_overlay.dart';
 
 /// W5 P0 用例 UI 层回归（04 §7.2 一期 P0 组）。
 /// 断言均为 widget 层 / 状态机层，不依赖真机与真实引擎。

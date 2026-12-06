@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:kunjingai_offline_translate/host.dart';
 
 /// 蓝牙外设状态（W10）。
 ///
@@ -84,7 +85,7 @@ class BtSnapshot {
 ///
 /// 原生侧（[BtBridge]）把广播折成一条 `state` 事件推过来，这里只做两件事：
 /// 缓存最新快照 + 通知监听者。首页卡片、设备门控都读它。
-class BtService extends ChangeNotifier {
+class BtService extends ChangeNotifier implements DevicePort {
   BtService({MethodChannel? channel})
       : _ch = channel ?? const MethodChannel('yileme/bt');
 
@@ -96,17 +97,23 @@ class BtService extends ChangeNotifier {
   bool _started = false;
   bool _disposed = false;
 
+  @override
   bool get connected => _snapshot.connected;
   bool get enabled => _snapshot.enabled;
+  @override
   bool get supported => _snapshot.supported;
+  @override
   bool get permission => _snapshot.permission;
 
   /// 已连接设备名；未连接时为 null（首页据此决定显示哪套卡片）。
+  @override
   String? get deviceName => _snapshot.connected ? _snapshot.name : null;
 
+  @override
   String? get deviceMac => _snapshot.connected ? _snapshot.mac : null;
 
   /// 电量百分比，-1 = 这台设备不报电量。UI 必须据此隐藏电量条，不能显示 0%。
+  @override
   int get battery => _snapshot.connected ? _snapshot.battery : -1;
 
   /// 注册事件监听并主动查一次状态。桌面 / 测试环境没有原生实现，
@@ -118,6 +125,7 @@ class BtService extends ChangeNotifier {
     await refresh();
   }
 
+  @override
   Future<void> refresh() async {
     try {
       final map = await _ch.invokeMethod<Map<Object?, Object?>>('status');
@@ -141,6 +149,7 @@ class BtService extends ChangeNotifier {
   ///
   /// 每次现查（原生侧只读一遍当前路由，几十微秒），不做缓存：插拔耳机要立刻
   /// 生效，缓存反而会滞后。
+  @override
   Future<bool> hasExternalAudio() async {
     if (_disposed) return false;
     try {
@@ -154,6 +163,7 @@ class BtService extends ChangeNotifier {
 
   /// 跳系统蓝牙设置。App 内不再维护自己的蓝牙页 —— 配对、重连、改名字本来
   /// 都是系统的事，抄一份只会跟着各 ROM 打架。
+  @override
   Future<bool> openSettings() async {
     try {
       return await _ch.invokeMethod<bool>('openSettings') ?? false;
@@ -183,9 +193,8 @@ class BtService extends ChangeNotifier {
   /// 设备」。所以跳系统设置页之前先要权限，否则用户连完回来我们仍然读不到。
   ///
   /// 没有蓝牙 / 桌面环境直接返回 false，不弹一个注定无效的框。
-  Future<bool> ensurePermission({
-    Duration timeout = const Duration(seconds: 8),
-  }) async {
+  @override
+  Future<bool> ensurePermission({Duration? timeout}) async {
     if (_disposed) return false;
     if (_snapshot.permission) return true;
     if (!_snapshot.supported) return false;
@@ -200,7 +209,7 @@ class BtService extends ChangeNotifier {
       // 用户可能过几秒才点「允许」，也可能直接把框划掉：超时按当时的真实状态算，
       // 不在这里猜。
       return await done.future.timeout(
-        timeout,
+        timeout ?? const Duration(seconds: 8),
         onTimeout: () => _snapshot.permission,
       );
     } finally {

@@ -3,8 +3,8 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/model_downloader.dart';
-import 'package:offline_translate/engine/package_unpacker.dart';
+import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
+import 'package:kunjingai_offline_translate/src/engine/package_unpacker.dart';
 
 /// 造一个「假装已下载完」的包目录：`model.onnx.xz` + 清单里登记的同名字节数。
 Future<int> _writeXzPackage(Directory dir, String name, List<int> payload) async {

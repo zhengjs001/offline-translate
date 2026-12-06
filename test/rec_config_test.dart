@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:record/record.dart';
 
-import 'package:offline_translate/core/rec_config.dart';
+import 'package:kunjingai_offline_translate/src/core/rec_config.dart';
 
 /// 这三条是「戴耳机听不到译文补充」的回归线：录音配置一旦被改回默认值，
 /// record 会重新去抢蓝牙 SCO，A2DP 被挂起，播报就从手机扬声器出去。

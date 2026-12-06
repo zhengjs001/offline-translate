@@ -4,7 +4,7 @@ import 'dart:math';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/model_downloader.dart';
+import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
 
 /// 本地 HTTP 服务：支持 Range 206，可配置是否忽略 Range（模拟不支持的服务端）。
 class _TestServer {

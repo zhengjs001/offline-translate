@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/tts/tts_service.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/tts_service.dart';
 
 /// `TtsService.detectLang` 是纯函数，不碰引擎实例。
 ///

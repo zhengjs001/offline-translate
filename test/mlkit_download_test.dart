@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/mlkit_engine.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/mlkit_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
 
 /// ML Kit 语种模型下载的回归。
 ///

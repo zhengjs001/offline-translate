@@ -4,8 +4,8 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/engine/model_downloader.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
 
 /// 断流（half-open connection）的回归测试。
 ///

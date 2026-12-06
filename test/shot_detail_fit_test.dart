@@ -5,8 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/features/history/history_detail_page.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/features/history/history_detail_page.dart';
 
 /// 拍照记录详情里「拍照前 / 拍照后」两张图必须完整显示（不被裁切）。
 ///

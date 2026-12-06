@@ -4,10 +4,10 @@ import 'dart:ui' as ui show Image, ImageByteFormat, instantiateImageCodec;
 import 'dart:ui' show Rect, Size;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/pipeline_a.dart';
-import 'package:offline_translate/domain/shot_layout.dart';
-import 'package:offline_translate/domain/shot_render.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/domain/pipeline_a.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_layout.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_render.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
 
 void main() {
   group('OCR 方向信息', () {
@@ -178,7 +178,7 @@ void main() {
   testWidgets('原地替换渲染：示例图上的文字块被译文替掉', (tester) async {
     // FakeAsync 里直接做文件 I/O 会挂住，必须走 runAsync。
     final rendered = await tester.runAsync(() async {
-      final bytes = await File('assets/images/cam-sign.jpg').readAsBytes();
+      final bytes = await File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes();
       // 示例图中英文 "No Smoking" 行的包围盒（720x720）。
       // 测试环境字体不含 CJK，用英文译文验证抹除/写回，中文字形由真机覆盖。
       return renderTranslatedShot(
@@ -209,7 +209,7 @@ void main() {
 
   testWidgets('宽扁块被判成竖排时，渲染结果与横排完全一致', (tester) async {
     Future<ui.Image?> render(int angle) async {
-      final bytes = await File('assets/images/cam-sign.jpg').readAsBytes();
+      final bytes = await File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes();
       return renderTranslatedShot(
         bytes: bytes,
         blocks: [
@@ -241,7 +241,7 @@ void main() {
 
   testWidgets('译文与原文相同（电话号码/日期）就完全不重绘', (tester) async {
     final bytes = await tester.runAsync(() async =>
-        File('assets/images/cam-sign.jpg').readAsBytes()) as Uint8List;
+        File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes()) as Uint8List;
     final out = await tester.runAsync(
       () => renderTranslatedShot(bytes: bytes, blocks: const [
         ShotBlock(
@@ -259,7 +259,7 @@ void main() {
 
   testWidgets('纯数字块（电话/门牌）即使 MT 改写了也不重绘', (tester) async {
     final bytes = await tester.runAsync(() async =>
-        File('assets/images/cam-sign.jpg').readAsBytes()) as Uint8List;
+        File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes()) as Uint8List;
     final out = await tester.runAsync(
       () => renderTranslatedShot(bytes: bytes, blocks: const [
         ShotBlock(
@@ -277,7 +277,7 @@ void main() {
 
   testWidgets('矮框塞长译文：绘制范围不出「框 + 借来的空白」', (tester) async {
     final raw = await tester.runAsync(() async =>
-        File('assets/images/cam-sign.jpg').readAsBytes()) as Uint8List;
+        File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes()) as Uint8List;
     const boxTop = 260, boxH = 30, boxLeft = 120, boxW = 480;
 
     final rendered = await tester.runAsync(

@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/tts/supertonic_text.dart';
-import 'package:offline_translate/engine/tts/tts_router.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/supertonic_text.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/tts_router.dart';
 
 /// Supertonic 文本侧回归。
 ///

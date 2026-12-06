@@ -6,7 +6,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/features/camera/camera_flip.dart';
+import 'package:kunjingai_offline_translate/src/features/camera/camera_flip.dart';
 
 /// 「看原图 / 看译文」切换不闪的回归（TC-CM-22）。
 ///

@@ -1,8 +1,8 @@
 import 'dart:ui';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/shot_layout.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_layout.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
 
 /// W11 拍照叠加的几何换算回归。
 ///

@@ -1,7 +1,7 @@
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:offline_translate/core/bt_service.dart';
 
 const _channel = MethodChannel('yileme/bt');
@@ -166,7 +166,9 @@ void main() {
 
       final state = AppState();
       expect(state.deviceConnected, isFalse);
-      await state.bt.start();
+      final bt = BtService();
+      state.attachDevice(bt);
+      await bt.start();
       expect(state.deviceConnected, isTrue);
       expect(state.deviceName, 'i96');
       expect(state.deviceBattery, 62);
@@ -188,7 +190,9 @@ void main() {
       });
 
       final state = AppState();
-      await state.bt.start();
+      final bt = BtService();
+      state.attachDevice(bt);
+      await bt.start();
       expect(state.deviceConnected, isTrue);
 
       await _pushState(<String, Object?>{

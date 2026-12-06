@@ -1,8 +1,8 @@
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/asr/asr_service.dart';
-import 'package:offline_translate/engine/asr/onnx_asr_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/asr_service.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/onnx_asr_engine.dart';
 
 /// 首句冷启动预热。
 ///

@@ -53,11 +53,5 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  assets:
-    - assets/sample/
-    - assets/index/
-    - assets/images/
-    - assets/audio/
-    # 中文 TTS 的音素→id 表（114 条，0.9 KB）。音素表本体 zh_g2p.json 在资源包里，
-    # 这个只有映射关系、几乎不变，打进 APK 省一次解压。
-    - assets/tts/
+  # 资源已全部随 SDK 包下发（packages/kunjingai_offline_translate/assets/…），
+  # 宿主侧不再声明任何 asset —— 声明了反而会覆盖同名路径，让包内资源读不到。

@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/tts/pcm_utils.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/pcm_utils.dart';
 
 /// 复现 App 的真实链路：Kokoro 原始输出首尾是 0、但带 +3.1% 直流，
 /// 归一化减均值后首尾被平移成 −0.059，播放器起播/归零就成了两声「噗」。

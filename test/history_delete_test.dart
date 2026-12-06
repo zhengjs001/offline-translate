@@ -3,9 +3,9 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/features/shared/proto_icon.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 
 /// 记录详情页的删除：二次确认、删完回列表、拍照记录连图一起删。
 void main() {

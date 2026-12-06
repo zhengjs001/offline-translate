@@ -1,10 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/features/shared/proto_icon.dart';
-import 'package:offline_translate/features/shared/proto_widgets.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_widgets.dart';
 
 /// 源 / 目标语种撞车的处理口径：
 ///

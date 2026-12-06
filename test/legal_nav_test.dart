@@ -2,12 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_links.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/prefs.dart';
-import 'package:offline_translate/features/about/legal_page.dart';
-import 'package:offline_translate/features/home/home_page.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_links.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/prefs.dart';
+import 'package:kunjingai_offline_translate/src/features/about/legal_page.dart';
+import 'package:kunjingai_offline_translate/src/features/home/home_page.dart';
 
 /// 协议页导航策略（合规回归）：
 /// 点「用户协议 / 隐私政策」必须在 App 内打开，绝不能被踢到系统浏览器。

@@ -4,22 +4,14 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'package:kunjingai_offline_translate/host.dart';
+
 import 'app/app.dart';
-import 'core/app_state.dart';
-import 'core/device_tier.dart';
-import 'core/prefs.dart';
-import 'engine/legacy_migration.dart';
-import 'engine/model_downloader.dart';
-import 'engine/package_index.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
   final state = AppState();
-
-  // 二期 W10：接真实蓝牙状态。不 await —— 蓝牙没授权 / 没有蓝牙都不该拖慢
-  // 首帧，状态到了 AppState 会自己通知 UI 重画。
-  unawaited(state.bt.start());
 
   // 二期 W8：恢复上次退出时的界面偏好与翻译历史（失败不阻塞启动）。
   try {

@@ -3,8 +3,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:offline_translate/core/bt_service.dart';
 
 /// 翻译页右上角的连接徽标必须跟着真实蓝牙状态走。
 ///
@@ -36,6 +37,8 @@ Map<String, Object?> _state({required bool connected}) => <String, Object?>{
       'battery': connected ? 80 : -1,
     };
 
+late BtService bt;
+
 void main() {
   final messenger =
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -60,10 +63,13 @@ void main() {
     // 注意不能用 prepareReady()：它会把 _deviceConnected 置 true（测试辅助的
     // 「资源就绪」），于是 deviceConnected 永远为真，蓝牙断开也看不出变化。
     final state = AppState();
+    // 宿主的外设端口：SDK 不带蓝牙实现，测试里自己注入一份并显式 start。
+    bt = BtService();
+    state.attachDevice(bt);
     await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
     await tester.pump();
-    // 纯 widget 测试不装原生通道，start 要显式调（main.dart 才自动装配）。
-    await state.bt.start();
+    // 纯 widget 测试不装原生通道，start 要显式调（宿主 App 装配时才自动跑）。
+    await bt.start();
     await tester.pump();
 
     final navigator = (tester.element(find.byType(Navigator)) as StatefulElement).state;
@@ -77,12 +83,12 @@ void main() {
     (route: AppRoutes.face, name: '面对面翻译'),
   ]) {
     testWidgets('${c.name}：蓝牙断开后右上角立刻变「未连接」', (tester) async {
-      final state = await open(tester, c.route);
+      await open(tester, c.route);
       expect(find.text('已连接'), findsOneWidget, reason: '进来时耳机是连着的');
 
       await _pushState(_state(connected: false));
       await tester.pump();
-      expect(state.bt.connected, isFalse, reason: '事件必须先到达 service');
+      expect(bt.connected, isFalse, reason: '事件必须先到达 service');
 
       expect(find.text('未连接'), findsOneWidget,
           reason: '断开事件到了就必须变，不能等重新进页面');

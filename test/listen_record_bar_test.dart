@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/features/listen/listen_record_bar.dart';
+import 'package:kunjingai_offline_translate/src/features/listen/listen_record_bar.dart';
 
 /// 底部控制条：**按钮位置必须与状态无关**。
 ///

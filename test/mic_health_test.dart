@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/features/listen/mic_health.dart';
+import 'package:kunjingai_offline_translate/src/features/listen/mic_health.dart';
 
 /// 录音流健康判断（回归）：
 /// 蓝牙耳机把 AudioRecord 弄死之后，插件既不报错也不结束流，只能靠

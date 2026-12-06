@@ -18,8 +18,8 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:offline_translate/engine/tts/kokoro_tts_engine.dart';
-import 'package:offline_translate/engine/tts/pcm_utils.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/kokoro_tts_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/pcm_utils.dart';
 import 'package:path_provider/path_provider.dart';
 
 const List<String> _texts = <String>[

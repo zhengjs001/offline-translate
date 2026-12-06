@@ -4,8 +4,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/pipeline_a.dart';
-import 'package:offline_translate/domain/shot_render.dart';
+import 'package:kunjingai_offline_translate/src/domain/pipeline_a.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_render.dart';
 
 /// 拿一张真实照片（中英双语的儿童绘本内页）跑一遍「原地替换」，把结果 dump 到
 /// `.tmp_shots/` 供肉眼验收。

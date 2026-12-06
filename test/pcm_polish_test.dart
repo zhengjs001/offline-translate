@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/tts/pcm_utils.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/pcm_utils.dart';
 
 const int kSr = 44100;
 

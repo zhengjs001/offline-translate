@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/features/camera/scan_progress.dart';
+import 'package:kunjingai_offline_translate/src/features/camera/scan_progress.dart';
 
 /// 拍照 → 译图之间那段「自上而下扫描」的回归（TC-CM-24）。
 ///

@@ -2,8 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/package_index.dart';
-import 'package:offline_translate/engine/package_manifest.dart';
+import 'package:kunjingai_offline_translate/src/engine/package_index.dart';
+import 'package:kunjingai_offline_translate/src/engine/package_manifest.dart';
 
 /// 一个可控的本地 HTTP 服务：按路径返回预设响应。
 class _Server {

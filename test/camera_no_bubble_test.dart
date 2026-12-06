@@ -4,8 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/features/shared/shot_overlay.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/shot_overlay.dart';
 
 /// 「实拍照片上不许出现黑色气泡」（TC-CM-26）。
 ///
@@ -46,7 +46,7 @@ void main() {
   test('TC-CM-26b 拍照页源码里不得再引用逐块气泡层', () {
     // 行为测试挡不住「又把 ShotPillLayer 挂回去」这种回退（测试环境的识别
     // 永远拿不到 blocks，挂没挂都一样是 findsNothing），所以直接看源码。
-    final src = File('lib/features/camera/camera_page.dart').readAsStringSync();
+    final src = File('packages/kunjingai_offline_translate/lib/src/features/camera/camera_page.dart').readAsStringSync();
     expect(
       src.contains('ShotPillLayer'),
       isFalse,

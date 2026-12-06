@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/engine/asr/asr_filter.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/asr_filter.dart';
 
 /// 造一段「像人说话」的音频：120ms 一个音节（90ms 有声 + 30ms 停顿），
 /// 音节内还有幅度起伏。

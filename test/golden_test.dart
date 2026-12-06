@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
 
 /// 12 屏 golden 基线（390×844，对齐原型手机视口）。
 /// 生成：flutter test test/golden_test.dart --update-goldens

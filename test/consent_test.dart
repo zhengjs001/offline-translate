@@ -2,9 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/core/app_links.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/prefs.dart';
+import 'package:kunjingai_offline_translate/src/core/app_links.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/prefs.dart';
 
 /// 首启协议弹窗（合规回归）：未同意不得进入主界面，同意后要落盘。
 void main() {

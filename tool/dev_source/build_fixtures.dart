@@ -37,7 +37,7 @@ Future<void> main(List<String> args) async {
   outDir.createSync(recursive: true);
 
   // 以 App 内置 index 为准，保证 manifest 路径与实际请求一致，避免两处漂移。
-  final indexFile = File('assets/index/stable.json');
+  final indexFile = File('packages/kunjingai_offline_translate/assets/index/stable.json');
   if (!indexFile.existsSync()) {
     stderr.writeln('找不到 assets/index/stable.json，请在 flutter_app 根目录执行');
     exit(1);

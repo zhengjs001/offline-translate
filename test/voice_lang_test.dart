@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/languages.dart';
-import 'package:offline_translate/core/prefs.dart';
-import 'package:offline_translate/core/speak_action.dart';
-import 'package:offline_translate/engine/tts/tts_router.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/core/prefs.dart';
+import 'package:kunjingai_offline_translate/src/core/speak_action.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/tts_router.dart';
 
 /// 24+4 语音场景语种收窄：
 /// 选择器只有 28 种（24 全语音 + 4 仅文字），旧存档里的表外语种读到就纠正，

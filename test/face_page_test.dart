@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/engine/asr/asr_service.dart';
-import 'package:offline_translate/features/shared/proto_icon.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/asr_service.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 
 /// 面对面页的交互契约。
 ///

@@ -1,7 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/tts/melo_tts_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/melo_tts_engine.dart';
 
 /// 原生 PCM 解码的回归测试。
 ///

@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/languages.dart';
-import 'package:offline_translate/engine/tts/tts_router.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/tts_router.dart';
 
 /// 语种 → 引擎路由回归（方案 B §2.1）。
 ///

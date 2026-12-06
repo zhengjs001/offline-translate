@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/lang_retry_queue.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/core/lang_retry_queue.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
 
 /// 自动重试队列的回归。
 ///

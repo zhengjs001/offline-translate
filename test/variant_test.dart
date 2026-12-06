@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/package_index.dart';
+import 'package:kunjingai_offline_translate/src/engine/package_index.dart';
 
 /// W8 档位变体选择回归。
 ///

@@ -3,12 +3,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/app/theme.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/l10n/app_strings.dart';
-import 'package:offline_translate/core/network_probe.dart';
-import 'package:offline_translate/engine/mlkit_engine.dart';
-import 'package:offline_translate/features/resources/resources_page.dart';
+import 'package:kunjingai_offline_translate/src/app/theme.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/l10n/app_strings.dart';
+import 'package:kunjingai_offline_translate/src/core/network_probe.dart';
+import 'package:kunjingai_offline_translate/src/engine/mlkit_engine.dart';
+import 'package:kunjingai_offline_translate/src/features/resources/resources_page.dart';
 
 import 'support/system_channel_stub.dart';
 

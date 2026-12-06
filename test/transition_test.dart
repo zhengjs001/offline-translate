@@ -1,9 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:offline_translate/app/router.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
-import 'package:offline_translate/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 
 /// 原型 go(id) 通过切换 .screen.active 瞬时换屏，没有任何转场动画。
 /// 回归：防止误改回 MaterialPageRoute（Android 默认新页从右往左滑入），

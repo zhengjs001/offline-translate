@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 
 /// W5 历史仓库单测（04 §7.1「历史仓库」）：去重、顺序、多类型隔离。
 void main() {

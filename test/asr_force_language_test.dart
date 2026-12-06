@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/languages.dart';
-import 'package:offline_translate/engine/asr/onnx_asr_engine.dart';
+import 'package:kunjingai_offline_translate/src/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/onnx_asr_engine.dart';
 
 /// 强制语种（用户真机反馈：设成英语，却说成了泰语）。
 ///

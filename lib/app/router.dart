@@ -1,55 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:kunjingai_offline_translate/host.dart';
 
-import '../features/about/about_page.dart';
-import '../features/consent/consent_page.dart';
-import '../features/about/contact_page.dart';
-import '../features/camera/camera_page.dart';
-import '../features/face/face_page.dart';
-import '../features/history/history_detail_page.dart';
-import '../features/history/history_page.dart';
-import '../features/home/home_page.dart';
-import '../features/listen/listen_page.dart';
-import '../features/me/me_page.dart';
-import '../features/noise/noise_page.dart';
-import '../features/resources/resources_page.dart';
-import '../features/text/text_page.dart';
-
-/// 12 路由（03 §3.4.2 / §13.7）：12 屏。
-/// W10 起不再有 App 内的「模拟系统蓝牙页」：连接设备一律跳系统蓝牙设置，
-/// 这一屏留着只会和真系统页打架。
-/// 二级页不显示底部 Tab（W3 在 shell 层控制）。
-class AppRoutes {
-  static const home = '/s-home';
-  static const noise = '/s-noise';
-  static const me = '/s-me';
-  static const listen = '/s-listen';
-  static const text = '/s-text';
-  static const face = '/s-face';
-  static const camera = '/s-camera';
-  static const resources = '/s-resources';
-  static const history = '/s-history';
-  static const historyDetail = '/s-history-detail';
-  static const about = '/s-about';
-  static const contact = '/s-contact';
-
-  /// 首次启动的协议同意页（未同意前不允许进入主界面）。
-  static const consent = '/s-consent';
-}
-
-/// 原型 go(id) 只是切换 .screen.active 的 display，换屏是瞬时的、无任何转场动画。
-/// 这里用零时长 PageRouteBuilder 1:1 复刻该行为：底部 Tab、顶栏返回、首页六宫格
-/// 等所有导航共用同一条路由，避免 MaterialPageRoute 在 Android 上默认的
-/// 「新页从右往左滑入」让平级 Tab 切换 / 返回看起来像进入下一级页面。
-class InstantPageRoute<T> extends PageRouteBuilder<T> {
-  InstantPageRoute({required Widget page, super.settings})
-      : super(
-          pageBuilder: (_, _, _) => page,
-          transitionsBuilder: (_, _, _, child) => child,
-          transitionDuration: Duration.zero,
-          reverseTransitionDuration: Duration.zero,
-        );
-}
-
+/// 「译了么」自己的路由装配。
+///
+/// 路径常量与 [InstantPageRoute] 都在 SDK 里（见
+/// `packages/kunjingai_offline_translate/lib/src/app/routes.dart`）—— 六页内部
+/// 到处 `pushNamed(AppRoutes.xxx)`，常量必须跟页面住一起。这里只负责把
+/// 「路由名 → 页面实例」这张表装配起来，宿主因此可以自由决定自己的首页、
+/// 登录墙、Tab 结构。
 class AppRouter {
   static Route<dynamic>? onGenerateRoute(RouteSettings settings) {
     final Widget page = switch (settings.name) {

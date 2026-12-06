@@ -2,13 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/app/theme.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/l10n/app_strings.dart';
-import 'package:offline_translate/core/languages.dart';
-import 'package:offline_translate/core/network_probe.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
-import 'package:offline_translate/features/resources/resources_page.dart';
+import 'package:kunjingai_offline_translate/src/app/theme.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/l10n/app_strings.dart';
+import 'package:kunjingai_offline_translate/src/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/core/network_probe.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/features/resources/resources_page.dart';
 
 /// 假引擎：只关心下载编排，翻译一律失败（本测试不跑翻译链路）。
 class _FakeEngine implements TranslatorEngine {

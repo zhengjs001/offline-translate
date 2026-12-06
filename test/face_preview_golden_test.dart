@@ -12,10 +12,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/app/tokens.dart';
-import 'package:offline_translate/features/shared/proto_icon.dart';
-import 'package:offline_translate/features/shared/proto_scaffold.dart';
-import 'package:offline_translate/features/shared/proto_widgets.dart';
+import 'package:kunjingai_offline_translate/src/app/tokens.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_scaffold.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_widgets.dart';
 
 /// 把系统中文字体注册成 Roboto（Flutter 默认族），否则测试环境里
 /// 所有汉字都会渲染成方块，出的图没有任何参考价值。

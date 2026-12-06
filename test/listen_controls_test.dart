@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/features/listen/listen_controls.dart';
+import 'package:kunjingai_offline_translate/src/features/listen/listen_controls.dart';
 
 /// 听译底部按钮的状态映射。
 ///
@@ -111,7 +111,7 @@ void main() {
   /// 抓的是「只加了中文忘了英文」—— 用户明确要求过切到英文界面时文案也要跟着变，
   /// 而这类遗漏在中文环境下完全看不出来。
   group('中英文案', () {
-    final src = File('lib/core/l10n/app_strings.dart').readAsStringSync();
+    final src = File('packages/kunjingai_offline_translate/lib/src/core/l10n/app_strings.dart').readAsStringSync();
 
     for (final key in ['listen.start', 'listen.pause', 'listen.resume']) {
       test('$key 中英各一条', () {

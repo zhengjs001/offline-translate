@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/prefs.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/prefs.dart';
 
 /// 构造一条历史：key 唯一，其余字段不关心。
 HistoryEntry _entry(int i) => HistoryEntry(

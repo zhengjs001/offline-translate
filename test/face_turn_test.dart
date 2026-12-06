@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/features/face/face_turn.dart';
+import 'package:kunjingai_offline_translate/src/features/face/face_turn.dart';
 
 /// 面对面最容易错的是「谁在说 → 说哪种语言 → 译成哪种 → 落哪一侧」，
 /// 这一层是纯函数，先把它钉死，别等真机上一句译反了才发现。

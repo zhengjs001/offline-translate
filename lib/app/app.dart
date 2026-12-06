@@ -3,11 +3,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 
+import 'package:kunjingai_offline_translate/host.dart';
+
+import '../core/bt_service.dart';
 import 'router.dart';
-import 'theme.dart';
-import '../core/app_state.dart';
-import '../core/download_foreground.dart';
-import '../core/l10n/app_strings.dart';
 
 /// 应用根组件（一期：主题 / 语言切换可交互，12 屏为桩骨架）。
 class OfflineTranslateApp extends StatefulWidget {
@@ -28,6 +27,14 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
     with WidgetsBindingObserver {
   late final AppState _appState = widget.state ?? AppState();
 
+  /// 宿主的蓝牙状态源。SDK 不带蓝牙实现（见 `DevicePort`），由我们注入。
+  /// 生命周期挂在 App 上：每建一个 App 就有一份，随 App dispose 一起收。
+  late final BtService _bt = BtService();
+
+  /// 是否由本组件装的外设端口。只有自己装的才在自己 dispose 时卸掉 ——
+  /// 测试注入的端口由测试自己管。
+  bool _attachedOwnBt = false;
+
   /// 原生侧（点通知「已下载完成」）跳转用。
   ///
   /// 刻意用**实例字段**而不是全局静态 key：widget 测试里会连续 pump 多个
@@ -42,6 +49,16 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // 注入外设端口并启动：不 await —— 蓝牙没授权 / 没有蓝牙都不该拖慢首帧，
+    // 状态到了 AppState 会自己通知 UI 重画。
+    //
+    // 只在宿主还没注入过端口时才装自己的：widget 测试会传一个已经挂了桩端口的
+    // AppState，无条件覆盖会把桩顶掉，断线断言全失效。
+    if (_appState.device == null) {
+      _attachedOwnBt = true;
+      _appState.attachDevice(_bt);
+      unawaited(_bt.start());
+    }
     // 点通知「已下载完成」→ 回资源页。
     //
     // 通知是原生侧发起的入口，没有 BuildContext 可用，所以走一条全局回调 +
@@ -68,7 +85,7 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
       return;
     }
     _lastBtRefresh = now;
-    unawaited(_appState.bt.refresh());
+    unawaited(_bt.refresh());
   }
 
   void _openRouteFromNotice(String route) {
@@ -80,6 +97,7 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
     WidgetsBinding.instance.removeObserver(this);
     DownloadForeground.onOpenRoute = null;
     _appState.dispose();
+    if (_attachedOwnBt) _bt.dispose();
     super.dispose();
   }
 

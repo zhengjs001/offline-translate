@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/asr/whisper_mel.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/whisper_mel.dart';
 
 /// mel 前端与 Python 参考实现的数值对齐。
 ///

@@ -4,16 +4,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/tokens.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/l10n/app_strings.dart';
-import 'package:offline_translate/core/languages.dart';
-import 'package:offline_translate/core/text_utils.dart';
-import 'package:offline_translate/features/noise/noise_audio.dart';
-import 'package:offline_translate/features/noise/noise_page.dart';
-import 'package:offline_translate/features/shared/proto_dialogs.dart';
-import 'package:offline_translate/features/shared/proto_icon.dart';
-import 'package:offline_translate/features/shared/proto_widgets.dart';
+import 'package:kunjingai_offline_translate/src/app/tokens.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/l10n/app_strings.dart';
+import 'package:kunjingai_offline_translate/src/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/core/text_utils.dart';
+import 'package:kunjingai_offline_translate/src/features/noise/noise_audio.dart';
+import 'package:kunjingai_offline_translate/src/features/noise/noise_page.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_widgets.dart';
 
 /// 原型手机视口 390×844（screen-frame 370×824），测试按此尺寸。
 Future<void> pumpPhone(WidgetTester tester, {AppState? state}) async {
@@ -393,42 +393,19 @@ void main() {
     expect(find.text('译文将显示在这里'), findsOneWidget);
   });
 
-  testWidgets('W4 门控：未连接外设点同声听译弹拦截，去连接跳系统蓝牙设置', (tester) async {
+  testWidgets('W4 门控已移除：未连外设也能直接进同声听译（SDK 不拦）', (tester) async {
+    // 这条断言原来是反的：早期要求「先连蓝牙外设」才放行 listen / face。
+    // 抽 SDK 时删掉了这道门控 —— 客户 App 可能根本没有外设端口，
+    // 门控会把两页变成永久不可达（功能直接消失，比串音严重得多）。
+    // 外接音频的取舍下沉到页面：没耳机时按「不知道」处理，照念。
     await pumpPhone(tester);
 
     await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
-    expect(find.text('设备未连接'), findsOneWidget);
-    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsOneWidget);
-
-    // W10：App 内那份「模拟系统蓝牙页」已删除，改为拉起真正的系统设置页。
-    // 宿主里没有原生实现，用桩通道确认它确实被调了一次。
-    const ch = MethodChannel('yileme/bt');
-    var opened = 0;
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(ch, (call) async {
-      if (call.method == 'openSettings') {
-        opened++;
-        return true;
-      }
-      if (call.method == 'status') {
-        return <String, Object?>{
-          'supported': true,
-          'enabled': false,
-          'permission': true,
-          'connected': false,
-        };
-      }
-      return null;
-    });
-    addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
-
-    await tester.tap(find.text('去连接'));
-    await tester.pumpAndSettle();
-    expect(opened, 1, reason: '应拉起系统蓝牙设置');
-    expect(find.text('设备未连接'), findsNothing, reason: '弹窗已关闭');
-    expect(find.text('设备名称'), findsNothing, reason: '不再有 App 内的蓝牙页');
+    expect(find.text('设备未连接'), findsNothing, reason: '不再有设备门控弹窗');
+    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsNothing);
+    // 进入了听译页（页面上有它自己的标志性控件）。
+    expect(find.text('同声听译'), findsWidgets);
   });
 
   testWidgets('W8 门控：文字翻译按引擎自检放行，不再被「资源未下载」拦截', (tester) async {

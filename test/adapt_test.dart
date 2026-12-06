@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/app/router.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
 
 /// W5 多尺寸自适应复查（TC-AD-01/02/03）。
 /// 在 4 种视口下遍历 13 路由，断言无 RenderFlex 溢出 / 布局异常；

@@ -3,10 +3,10 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
 
-import 'package:offline_translate/engine/asr/onnx_asr_engine.dart';
-import 'package:offline_translate/engine/asr/wav.dart';
-import 'package:offline_translate/engine/tts/melo_tts_engine.dart';
-import 'package:offline_translate/engine/tts/pcm_utils.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/onnx_asr_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/wav.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/melo_tts_engine.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/pcm_utils.dart';
 
 /// 真机推理探针（开发用，不进发布包）。
 ///

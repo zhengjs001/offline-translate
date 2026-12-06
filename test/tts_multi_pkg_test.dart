@@ -2,7 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/engine/package_index.dart';
+import 'package:kunjingai_offline_translate/src/engine/package_index.dart';
 
 /// TTS 多包回归（方案 B：kokoro 中文 + supertonic 多语种）。
 ///
@@ -68,7 +68,7 @@ void main() {
     late List<PackageSpec> specs;
 
     setUpAll(() {
-      final raw = File('assets/index/stable.json').readAsStringSync();
+      final raw = File('packages/kunjingai_offline_translate/assets/index/stable.json').readAsStringSync();
       final root = jsonDecode(raw) as Map<String, dynamic>;
       specs = (root['packages'] as List)
           .cast<Map<String, dynamic>>()

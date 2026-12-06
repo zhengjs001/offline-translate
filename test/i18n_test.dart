@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 
 /// W3 i18n 回归：切换 English 后，不能只有「我的」页变英文。
 Future<void> pumpApp(WidgetTester tester, AppState state) async {

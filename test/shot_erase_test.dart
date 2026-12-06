@@ -3,8 +3,8 @@ import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/pipeline_a.dart';
-import 'package:offline_translate/domain/shot_render.dart';
+import 'package:kunjingai_offline_translate/src/domain/pipeline_a.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_render.dart';
 
 /// 原地替换的两组硬要求（真机绘本页翻车后补的）：
 ///

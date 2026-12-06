@@ -3,8 +3,8 @@ import 'dart:typed_data';
 import 'dart:ui' as ui show Image, ImageByteFormat, instantiateImageCodec;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/pipeline_a.dart';
-import 'package:offline_translate/domain/shot_render.dart';
+import 'package:kunjingai_offline_translate/src/domain/pipeline_a.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_render.dart';
 
 /// 渲染链路的三处性能改动不能改变像素结果。
 ///
@@ -34,7 +34,7 @@ void main() {
 
   Future<ui.Image?> render(WidgetTester tester) async {
     final img = await tester.runAsync(() async {
-      final bytes = await File('assets/images/cam-sign.jpg').readAsBytes();
+      final bytes = await File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes();
       return renderTranslatedShot(bytes: bytes, blocks: blocks, tgtLang: 'en');
     });
     return img;

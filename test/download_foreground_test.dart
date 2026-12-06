@@ -4,8 +4,8 @@ import 'dart:math';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/download_foreground.dart';
-import 'package:offline_translate/engine/model_downloader.dart';
+import 'package:kunjingai_offline_translate/src/core/download_foreground.dart';
+import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
 
 import 'support/system_channel_stub.dart';
 

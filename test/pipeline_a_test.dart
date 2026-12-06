@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/pipeline_a.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/domain/pipeline_a.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
 
 /// 可控 fake 引擎：按预设映射返回译文，或指定失败。
 class _FakeEngine implements TranslatorEngine {

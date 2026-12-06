@@ -4,8 +4,8 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/domain/pipeline_a.dart';
-import 'package:offline_translate/domain/shot_render.dart';
+import 'package:kunjingai_offline_translate/src/domain/pipeline_a.dart';
+import 'package:kunjingai_offline_translate/src/domain/shot_render.dart';
 
 /// 拍照翻译「原地替换」的肉眼验收脚本，输出到 `.tmp_shots/`：
 ///
@@ -28,7 +28,7 @@ void main() {
       await loader.load();
       debugRenderFontFamily = 'PreviewCJK';
 
-      final bytes = await File('assets/images/cam-sign.jpg').readAsBytes();
+      final bytes = await File('packages/kunjingai_offline_translate/assets/images/cam-sign.jpg').readAsBytes();
       final codec = await ui.instantiateImageCodec(bytes);
       final img = (await codec.getNextFrame()).image;
       final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);

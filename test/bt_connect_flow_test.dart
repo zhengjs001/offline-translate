@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:offline_translate/core/bt_service.dart';
 
 /// 覆盖两个真机反馈（REDMI K80 + Fineblue C10 Ae）：
@@ -149,7 +149,9 @@ void main() {
       });
 
       final state = AppState();
-      await state.bt.start();
+      final bt = BtService();
+      state.attachDevice(bt);
+      await bt.start();
       calls.clear();
 
       final ok = await state.openBluetoothSettings(
@@ -172,7 +174,9 @@ void main() {
       });
 
       final state = AppState();
-      await state.bt.start();
+      final bt = BtService();
+      state.attachDevice(bt);
+      await bt.start();
       calls.clear();
 
       await state.openBluetoothSettings();
@@ -191,7 +195,9 @@ void main() {
       });
 
       final state = AppState();
-      await state.bt.start();
+      final bt = BtService();
+      state.attachDevice(bt);
+      await bt.start();
       expect(state.deviceConnected, isTrue);
       expect(state.deviceName, 'Fineblue C10 Ae');
 

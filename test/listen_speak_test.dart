@@ -2,7 +2,7 @@ import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/features/listen/listen_speak.dart';
+import 'package:kunjingai_offline_translate/src/features/listen/listen_speak.dart';
 
 /// 受控的假 TTS：每次发声都挂起，直到测试主动放行。
 class _FakeSpeaker {

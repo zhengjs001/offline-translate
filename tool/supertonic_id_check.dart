@@ -11,7 +11,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
-import 'package:offline_translate/engine/tts/supertonic_text.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/supertonic_text.dart';
 
 void main(List<String> args) {
   if (args.length < 2) {

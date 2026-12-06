@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/core/text_utils.dart';
-import 'package:offline_translate/features/listen/listen_queue.dart';
+import 'package:kunjingai_offline_translate/src/core/text_utils.dart';
+import 'package:kunjingai_offline_translate/src/features/listen/listen_queue.dart';
 
 void main() {
   group('重叠去重 stripRepeatedPrefix', () {

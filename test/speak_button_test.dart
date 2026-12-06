@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/app/tokens.dart';
-import 'package:offline_translate/engine/tts/tts_service.dart';
-import 'package:offline_translate/features/shared/proto_widgets.dart';
+import 'package:kunjingai_offline_translate/src/app/tokens.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/tts_service.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_widgets.dart';
 
 void main() {
   tearDown(() {

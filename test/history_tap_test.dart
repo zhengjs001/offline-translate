@@ -2,10 +2,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/engine/tts/tts_service.dart';
-import 'package:offline_translate/features/history/history_detail_page.dart';
-import 'package:offline_translate/features/history/history_page.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/tts_service.dart';
+import 'package:kunjingai_offline_translate/src/features/history/history_detail_page.dart';
+import 'package:kunjingai_offline_translate/src/features/history/history_page.dart';
 
 /// 历史列表整行可点（TC-HI-05）。
 ///

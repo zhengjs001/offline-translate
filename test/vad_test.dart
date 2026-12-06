@@ -3,7 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:offline_translate/engine/asr/vad.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/vad.dart';
 
 const _sr = 16000;
 

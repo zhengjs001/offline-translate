@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/lang_download_hub.dart';
-import 'package:offline_translate/core/network_probe.dart';
-import 'package:offline_translate/engine/translator_engine.dart';
+import 'package:kunjingai_offline_translate/src/core/lang_download_hub.dart';
+import 'package:kunjingai_offline_translate/src/core/network_probe.dart';
+import 'package:kunjingai_offline_translate/src/engine/translator_engine.dart';
 
 /// 可控的假引擎：按语种给出预设结果，并记录调用顺序与并发度。
 class _FakeEngine implements TranslatorEngine {

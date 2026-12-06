@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:offline_translate/core/app_state.dart';
-import 'package:offline_translate/core/device_tier.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/device_tier.dart';
 
 void main() {
   group('机型档位', () {
