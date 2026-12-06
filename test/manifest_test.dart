@@ -151,7 +151,7 @@ void main() {
         priority: 1,
         manifestPath: 'packages/asr/qwen3-asr-0.6b-int8/1.0.0/manifest.json',
         sources: {
-          'cn': RepoSource(repo: 'PENDING_MODELSCOPE_REPO', tag: 'v1.0.0'),
+          'cn': RepoSource(repo: 'PENDING_MODELSCOPE_REPO', ref: 'v1.0.0'),
         },
       );
       const resolver = RepositoryResolver(baseUrlOverride: 'http://192.168.1.5:8080/');
@@ -174,9 +174,52 @@ void main() {
         isDefault: true,
         priority: 1,
         manifestPath: 'p/m.json',
-        sources: {'cn': RepoSource(repo: 'PENDING_MODELSCOPE_REPO', tag: 'v1')},
+        sources: {'cn': RepoSource(repo: 'PENDING_MODELSCOPE_REPO', ref: 'v1')},
       );
       expect(const RepositoryResolver().manifestUri(spec), isNull);
+    });
+
+    test('海外区域没有独立源时回落到 cn 源，而不是判「源未配置」', () {
+      // 历史行为：`sources[region]` 只取 overseas 那条，写的是 PENDING_HF_REPO，
+      // 于是海外机型每个包都判「源未配置」—— 明明同一个源在海外也下得动。
+      const spec = PackageSpec(
+        id: 'x',
+        kind: 'asr',
+        variant: 'int8',
+        version: '1.0.0',
+        versionCode: 100,
+        totalBytes: 1024,
+        minDeviceRamMb: 4096,
+        isDefault: true,
+        priority: 1,
+        manifestPath: 'packages/asr/x/1.0.0/manifest.json',
+        sources: {
+          'cn': RepoSource(repo: 'o/r', ref: 'c88e983ef53b7d387fc184611b473a946421fe1a'),
+          'overseas': RepoSource(repo: 'PENDING_HF_REPO', ref: 'v1.0.0'),
+        },
+      );
+      final uri = const RepositoryResolver(region: 'overseas').manifestUri(spec);
+      expect(uri, isNotNull);
+      expect(uri!.host, 'modelscope.cn', reason: '一期只有魔搭一个源，不再有 huggingface 分支');
+      expect(
+        uri.toString(),
+        'https://modelscope.cn/models/o/r/resolve/c88e983ef53b7d387fc184611b473a946421fe1a/'
+        'packages/asr/x/1.0.0/manifest.json',
+        reason: 'ref 必须是 commit sha 原样拼进去，不能被解析成别的路径',
+      );
+    });
+
+    test('旧 index 的 tag 字段仍能解析（字段改名 ref 的兼容）', () {
+      final spec = PackageSpec.fromJson({
+        'id': 'x',
+        'kind': 'asr',
+        'manifest': 'p/m.json',
+        'sources': {
+          'cn': {'repo': 'o/r', 'tag': 'master'},
+        },
+      });
+      expect(spec.sources['cn']!.ref, 'master');
+      expect(spec.sources['cn']!.isCommit, isFalse, reason: 'master 不是可复现引用');
     });
   });
 }

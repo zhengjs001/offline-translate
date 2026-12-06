@@ -25,7 +25,7 @@ PackageSpec _spec({
     isDefault: isDefault,
     priority: priority,
     manifestPath: 'packages/$id-$variant/1.0.0/manifest.json',
-    sources: const {'cn': RepoSource(repo: 'r', tag: 't')},
+    sources: const {'cn': RepoSource(repo: 'r', ref: 't')},
     ramMbMax: ramMbMax,
   );
 }

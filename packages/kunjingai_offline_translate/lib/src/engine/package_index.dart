@@ -47,7 +47,8 @@ class PackageSpec {
       final m = (v as Map).cast<String, dynamic>();
       src[k] = RepoSource(
         repo: (m['repo'] as String?) ?? '',
-        tag: (m['tag'] as String?) ?? '',
+        // 兼容旧 index：字段曾叫 tag。
+        ref: (m['ref'] as String?) ?? (m['tag'] as String?) ?? '',
       );
     });
     final prefer = (j['preferWhen'] as Map?)?.cast<String, dynamic>();
@@ -70,19 +71,36 @@ class PackageSpec {
 
 class RepoSource {
   final String repo;
-  final String tag;
-  const RepoSource({required this.repo, required this.tag});
 
-  /// 仓库名是否仍是占位符（外部依赖 R8 未到位）。
+  /// 下载用的引用：**应当是 40 位 commit sha**。
+  ///
+  /// 历史上这里写的是 `tag: "master"`，那是可变引用 —— 同一份内置 index 在不同
+  /// 时间会下到不同字节，线上出现「同版本 App 装出不同模型」却无从复现。
+  /// git 的 commit sha 本身就是内容地址，钉住它才叫「内容不可变」。
+  ///
+  /// 兼容旧 index：`ref` 缺失时读 `tag` 字段（见 [PackageSpec.fromJson]）。
+  /// 分支名 / tag 名仍能解析，但 [isCommit] 为 false，契约测试会拦下来。
+  final String ref;
+  const RepoSource({required this.repo, required this.ref});
+
+  /// 仓库名是否仍是占位符（海外仓库尚未建立）。
   bool get isPlaceholder => repo.isEmpty || repo.startsWith('PENDING_');
+
+  /// 是否是可复现的提交号（40 位十六进制）。
+  bool get isCommit => RegExp(r'^[0-9a-f]{40}$').hasMatch(ref);
 }
 
-/// 双平台源解析（03 §7.5.3 / §13.5）。
+/// 下载源解析（03 §7.5.3 / §13.5）。
 ///
-/// 国内走魔搭（ModelScope），海外走 HF。仓库为占位符时返回 null，
-/// 表示"下载源未配置"，UI 应提示而非发起无效请求。
+/// 一期只有魔搭（ModelScope）一个源：海外仓库还没建，index 里 `sources.overseas`
+/// 已经删掉 —— 留着 `PENDING_HF_REPO` 占位符的后果是海外机型把每个包都判成
+/// 「源未配置」，而 cn 源在海外其实下得动。现在 [region] 只用于将来接第二源，
+/// 解析规则见 [pick]：两个区域都回落到已配置的那个源。
+///
+/// 真要接 HF 时改这一处即可：给 [RepositoryResolver] 加一个按 region 选 host 的
+/// 分支，并在 index 里补回 `overseas`（写 commit sha，不要写 tag）。
 class RepositoryResolver {
-  /// 区域：cn / overseas。
+  /// 区域：cn / overseas。当前两个值解析结果相同，见类注释。
   final String region;
 
   /// 调试用基地址覆盖（`--dart-define=PKG_BASE_URL=http://ip:port`）。
@@ -90,6 +108,8 @@ class RepositoryResolver {
   final String baseUrlOverride;
 
   const RepositoryResolver({this.region = 'cn', this.baseUrlOverride = ''});
+
+  static const _modelscopeHost = 'https://modelscope.cn/models';
 
   static String get _override =>
       const String.fromEnvironment('PKG_BASE_URL', defaultValue: '');
@@ -102,12 +122,21 @@ class RepositoryResolver {
     if (ov.isNotEmpty) {
       return Uri.parse('${_trimSlash(ov)}/${spec.manifestPath}');
     }
-    final s = spec.sources[region] ?? spec.sources['cn'] ?? spec.sources['overseas'];
-    if (s == null || s.isPlaceholder) return null;
-    final base = region == 'overseas'
-        ? 'https://huggingface.co/${s.repo}/resolve/${s.tag}/'
-        : 'https://modelscope.cn/models/${s.repo}/resolve/${s.tag}/';
-    return Uri.parse('$base${spec.manifestPath}');
+    final s = pick(spec);
+    if (s == null) return null;
+    return Uri.parse('$_modelscopeHost/${s.repo}/resolve/${s.ref}/${spec.manifestPath}');
+  }
+
+  /// 按 region → cn → 其它 的顺序，取第一个非占位符的源。
+  RepoSource? pick(PackageSpec spec) {
+    for (final key in <String>[region, 'cn', 'overseas']) {
+      final s = spec.sources[key];
+      if (s != null && !s.isPlaceholder) return s;
+    }
+    for (final s in spec.sources.values) {
+      if (!s.isPlaceholder) return s;
+    }
+    return null;
   }
 
   static String _trimSlash(String s) => s.endsWith('/') ? s.substring(0, s.length - 1) : s;

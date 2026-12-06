@@ -27,7 +27,7 @@ PackageSpec _spec({
     isDefault: isDefault,
     priority: 1,
     manifestPath: 'packages/$kind/$id/1.0.0/manifest.json',
-    sources: const {'cn': RepoSource(repo: 'r', tag: 't')},
+    sources: const {'cn': RepoSource(repo: 'r', ref: 't')},
   );
 }
 
@@ -76,7 +76,7 @@ void main() {
           .toList();
     });
 
-    test('语音合成只剩一个合包，指向自有魔搭固定 tag', () {
+    test('语音合成只剩一个合包，指向自有魔搭仓库的固定提交', () {
       final tts = specs.where((s) => s.kind == 'tts').toList();
       expect(tts.length, 1, reason: '中文与 31 语种已合包成 tts.all，不该再摆两张卡');
 
@@ -86,9 +86,24 @@ void main() {
       expect(spec.id, 'tts.all');
       expect(spec.isDefault, isTrue, reason: '语音合成是必装包，必须接管 tts 别名');
       expect(spec.sources['cn']!.repo, 'zhengjs008/yileme-tts');
-      // 合包是换包不是换 tag：内容变了就必须钉新 tag，否则拿到的还是旧清单。
-      expect(spec.sources['cn']!.tag, 'tts-v2.0.0', reason: '必须用不可变 tag，不能引 master');
       expect(spec.sources['cn']!.isPlaceholder, isFalse);
+    });
+
+    test('每个源都必须是 40 位 commit sha，不许出现分支名或 tag', () {
+      // 这条是防回归：曾经 4 个包里 3 个写 `tag: "master"`，同一份内置 index
+      // 在不同时间会下到不同字节 —— 线上「同版本装出不同模型」且无从复现。
+      // 钉 commit sha 才叫内容不可变；写 master / tts-v2.0.0 一律拦下。
+      for (final spec in specs) {
+        expect(spec.sources, isNotEmpty, reason: '${spec.id} 没有任何下载源');
+        for (final e in spec.sources.entries) {
+          final src = e.value;
+          expect(src.isPlaceholder, isFalse,
+              reason: '${spec.id}/${e.key} 还是占位符 ${src.repo}，海外机型会判「源未配置」');
+          expect(src.isCommit, isTrue,
+              reason: '${spec.id}/${e.key} 的 ref="${src.ref}" 不是 commit sha：'
+                  '分支会前移、tag 可被移动，必须写 40 位提交号');
+        }
+      }
     });
 
     test('totalBytes 与镜像清单一致（逐字节）', () {

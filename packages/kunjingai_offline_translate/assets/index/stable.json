@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "channel": "stable",
-  "note": "App 内置 index 样例（一期桩）。字段结构按 03 §7.5.4；一期不发起网络请求，二期按 sources.cn / sources.overseas 拉取固定 tag 下的 manifest。",
+  "note": "App 内置 index。sources 的 ref 一律写 40 位 commit sha —— 不要写 master 或 tag：分支会前移、tag 可被移动，同一份 index 在不同时间会下到不同字节。commit sha 在 git 里就是内容地址，天然不可变。每个 ref 取的是「该包 manifest 最后一次被修改的那个提交」，不是仓库 HEAD：HEAD 只保证目录结构在，manifest 内容可能已被更新版覆盖；取它自己的提交才能对上审计过的字节。新增/更新包时按 tool/mirror_models.py 上传后，用同一套 API（repo/files 返回的 Revision 字段）取 commit sha 回填。",
   "packages": [
     {
       "id": "asr.qwen3-asr-0.6b",
@@ -16,11 +16,7 @@
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-pkgs",
-          "tag": "master"
-        },
-        "overseas": {
-          "repo": "PENDING_HF_REPO",
-          "tag": "v1.0.0"
+          "ref": "c88e983ef53b7d387fc184611b473a946421fe1a"
         }
       },
       "manifest": "packages/asr/qwen3-asr-0.6b-int8/1.0.0/manifest.json"
@@ -38,11 +34,7 @@
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-tts",
-          "tag": "tts-v2.0.0"
-        },
-        "overseas": {
-          "repo": "PENDING_HF_REPO",
-          "tag": "tts-v2.0.0"
+          "ref": "61127cf7eff5281adf8cc417774163c078a7e07e"
         }
       },
       "manifest": "packages/tts/tts.all/2.0.0/manifest.json"
@@ -60,11 +52,7 @@
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-pkgs",
-          "tag": "master"
-        },
-        "overseas": {
-          "repo": "PENDING_HF_REPO",
-          "tag": "v1.0.0"
+          "ref": "2d613fddd7a0093b57f21bccc849f4067751ba1a"
         }
       },
       "manifest": "packages/mt/qwen3-0.6b-int8/1.0.0/manifest.json"
@@ -85,11 +73,7 @@
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-pkgs",
-          "tag": "master"
-        },
-        "overseas": {
-          "repo": "PENDING_HF_REPO",
-          "tag": "v1.0.0"
+          "ref": "5346786869c7f6f4b0a500d82cde52b4abb68c61"
         }
       },
       "manifest": "packages/mt/qwen3-0.6b-int8g/1.0.0/manifest.json"

@@ -282,7 +282,9 @@ def cmd_manifest(args) -> int:
     for pid, pkg, files, total in rows:
         readme.append(f"| `{pid}` | {pkg['version']} | {len(files)} | {total:,} | "
                       f"{total / 1048576:.1f} | {pkg['license']} | {pkg['upstream']} |")
-    readme += ["", f"运行时 tag：`{TAG}`（**不要用 master**，见方案 §3.12.6）", "",
+    readme += ["", "运行时引用：**commit sha**，不要 master（会前移）、不要 tag（可被移动）。",
+               f"上传后跑 `python tool/check_index_pins.py` 把新提交号回填进内置 index，"
+               f"并复核 {TAG} 之外的路径也已钉住。", "",
                "## 文件清单", ""]
     for pid, pkg, files, total in rows:
         readme += [f"### {pid}", "", "| 路径 | 字节 | SHA256 |", "|---|---:|---|"]
