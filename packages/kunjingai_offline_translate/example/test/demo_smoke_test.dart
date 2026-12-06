@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 import 'package:sdk_demo/main.dart';
+import 'package:sdk_demo/skins.dart';
 
 /// demo 自身的冒烟测试。
 ///
@@ -36,4 +38,33 @@ void main() {
       expect(find.text(label), findsOneWidget, reason: '$label 不在宫格里');
     }
   });
+
+  testWidgets('palette 能切到 VUB / 追豆，并且真的写进了 SDK 配置', (tester) async {
+    useSkin(demoSkins.first);
+    addTearDown(() => useSkin(demoSkins.first)); // 全局 notifier 不还原会串到别的用例
+
+    await tester.pumpWidget(const DemoApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.palette_outlined));
+    await tester.pumpAndSettle();
+
+    // 三套都在，且当前选中的是默认
+    expect(find.text('SDK 默认'), findsOneWidget);
+    expect(find.text('VUB AI'), findsOneWidget);
+    expect(find.text('追豆 padu'), findsOneWidget);
+
+    await tester.tap(find.text('VUB AI'));
+    await tester.pumpAndSettle();
+
+    expect(currentSkin.value.name, 'VUB AI');
+    expect(find.text('当前外观：VUB AI'), findsOneWidget);
+    // SDK 侧确实换了：主色与纯黑底都要落到全局配置里，
+    // 只改宿主壳不改 SDK，是「换了皮但页面还是绿的」那种假切换。
+    final cfg = KunjingAiTheme.config.value;
+    expect(cfg.brand.accent, const Color(0xFF0A84FF));
+    expect(cfg.palette?.bg, const Color(0xFF000000));
+    expect(cfg.chrome.topNav, KunjingAiTopNav.minimal);
+  });
 }
+

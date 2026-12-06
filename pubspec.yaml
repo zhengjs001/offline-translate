@@ -53,5 +53,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
-  # 资源已全部随 SDK 包下发（packages/kunjingai_offline_translate/assets/…），
-  # 宿主侧不再声明任何 asset —— 声明了反而会覆盖同名路径，让包内资源读不到。
+  # SDK 自己的资源随包下发（`packages/kunjingai_offline_translate/assets/…`），
+  # 宿主不要去声明同名目录 —— 声明了反而会遮住包内资源。
+  #
+  # `assets/audio/` 是**本 App 自己**的白噪音 10 个场景音：这部分原先在 SDK 包里
+  # （客户拿到会问「你们翻译 SDK 为什么带白噪音」），现已整体搬到宿主侧。
+  assets:
+    - assets/audio/

@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
-import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:offline_translate/app/host_routes.dart';
 import 'package:kunjingai_offline_translate/src/core/app_links.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/core/prefs.dart';
-import 'package:kunjingai_offline_translate/src/features/about/legal_page.dart';
+import 'package:offline_translate/features/about/legal_page.dart';
 import 'package:kunjingai_offline_translate/src/features/home/home_page.dart';
 
 /// 协议页导航策略（合规回归）：
@@ -62,7 +62,7 @@ void main() {
     await tester.pumpWidget(OfflineTranslateApp(state: state));
     await tester.pump();
 
-    Navigator.of(tester.element(find.byType(HomePage))).pushNamed(AppRoutes.about);
+    Navigator.of(tester.element(find.byType(HomePage))).pushNamed(HostRoutes.about);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('用户协议'));

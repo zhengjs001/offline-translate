@@ -30,8 +30,19 @@ enum TranslateFailure {
 class TranslateResult {
   final String? text;
   final TranslateFailure? failure;
-  const TranslateResult.ok(this.text) : failure = null;
-  const TranslateResult.fail(this.failure) : text = null;
+
+  /// 缺模型时**缺的是哪个语种**（原始 code，如 `fr`），其余失败为 null。
+  ///
+  /// 必须带上：`modelMissing` 原来只有一句「缺少该语种模型」，用户看不出是
+  /// 哪个语言、更不知道该去资源包点哪一行。四个翻译页要据此弹
+  /// 「缺少法语语言包 → 去下载」，就必须知道具体语种。
+  final String? missingLang;
+
+  const TranslateResult.ok(this.text)
+      : failure = null,
+        missingLang = null;
+
+  const TranslateResult.fail(this.failure, {this.missingLang}) : text = null;
 
   bool get isOk => text != null;
 }

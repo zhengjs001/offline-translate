@@ -1,7 +1,5 @@
 import 'package:flutter/material.dart';
 
-import '../../app/routes.dart';
-import '../../core/app_nav.dart';
 import '../../app/tokens.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
@@ -60,7 +58,7 @@ class ProtoDialog extends StatelessWidget {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
             decoration: BoxDecoration(
-              color: p.panel2,
+              color: p.elevated,
               border: Border.all(color: p.line),
               borderRadius: BorderRadius.circular(22),
             ),
@@ -126,7 +124,7 @@ class _DlgBtn extends StatelessWidget {
           border: primary ? null : Border.all(color: p.line),
           borderRadius: BorderRadius.circular(14),
         ),
-        child: Center(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: primary ? Colors.white : p.t1))),
+        child: Center(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: primary ? p.onAccent : p.t1))),
       ),
     );
   }
@@ -198,7 +196,7 @@ class ProtoSheet extends StatelessWidget {
                   child: Container(
                     width: double.infinity,
                     padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(14)),
+                    decoration: BoxDecoration(color: p.elevated, borderRadius: BorderRadius.circular(14)),
                     child: Center(child: Text(cancelText ?? context.t('commonCancel'), style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600, color: p.t1))),
                   ),
                 ),
@@ -269,7 +267,7 @@ class _LangPickerState extends State<LangPicker> {
           child: Container(
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-            decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
+            decoration: BoxDecoration(color: p.elevated, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
@@ -474,8 +472,11 @@ Future<void> showAllDoneDialog(BuildContext context) {
         showCancel: false,
         okText: ctx.t('done.ok'),
         onOk: () {
+          // 关弹窗，再退出资源页回到宿主那一层。
+          // 原来第二个 pop 是 `AppNav.replace(ctx, AppRoutes.home)` —— 客户壳里
+          // 没有 `/s-home`，点「知道了」直接抛「Could not find a generator」。
           navigator.pop();
-          AppNav.replace(ctx, AppRoutes.home);
+          if (navigator.canPop()) navigator.pop();
         },
       ),
     ),

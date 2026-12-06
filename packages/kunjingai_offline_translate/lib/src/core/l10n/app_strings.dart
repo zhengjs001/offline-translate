@@ -1,10 +1,19 @@
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 
 /// 中英字典 + context.t() 取值层（03 §13.7）。
 /// 文案与 高保真原型.html 的 I18N 对齐：中文逐字一致，英文复用原型译文。
 /// W3 补齐 12 屏 / 共享组件 / 门控与提示的全部文案。
 class AppStrings {
-  static const supportedLocales = [Locale('zh'), Locale('en')];
+  /// SDK 支持的界面语言。
+  ///
+  /// **顺序不能反**：Flutter 在宿主 locale 不在表里时，回落到这里的**第一个**。
+  /// 写 `[zh, en]` 会让西语 / 阿语用户看到中文界面；`[en, zh]` 才是「看不懂时
+  /// 给英文」这个预期。宿主 App 把它直接填进 `MaterialApp.supportedLocales`。
+  static const supportedLocales = [Locale('en'), Locale('zh')];
+
+  /// 表外语言的落点。二期加第三、第四种语言时改这里即可。
+  static const Locale fallbackLocale = Locale('en');
 
   static const _zh = <String, String>{
     'online': '在线',
@@ -75,6 +84,13 @@ class AppStrings {
     'mt.langUnsupported': '该语种暂不支持离线翻译',
     'mt.timeout': '翻译超时，设备性能不足',
     'mt.modelMissing': '缺少该语种模型，请到资源包下载后重试',
+    // 缺语种模型的统一弹窗（四个翻译页共用）：必须点名是哪个语言，
+    // 并给一个「点了就真的开始下」的按钮。
+    'langPack.missingTitle': '缺少{lang}语言包',
+    'langPack.missingSub': '{lang}的离线翻译模型还没下载，约 30 MB，下载后立即可用。',
+    'langPack.started': '正在下载{lang}语言包',
+    'langPack.busy': '{lang}语言包正在下载中，可在资源包查看进度',
+    'langPack.ready': '{lang}语言包已下载，请再试一次',
     'mt.googleUnreachable': '无法连接 Google 服务，请检查网络环境后重试',
     'mt.noTraffic': '当前网络收不到 Google 模型数据；正在自动重试，也可再点一次强制尝试',
     'mt.stalled': '下载中途断流，正在自动重试',
@@ -420,6 +436,11 @@ class AppStrings {
     'mt.langUnsupported': 'This language is not supported offline',
     'mt.timeout': 'Translation timed out, device too slow',
     'mt.modelMissing': 'Language model missing, download it in Packages first',
+    'langPack.missingTitle': 'Missing {lang} language pack',
+    'langPack.missingSub': 'The offline model for {lang} is not downloaded yet. About 30 MB; usable right after download.',
+    'langPack.started': 'Downloading {lang} language pack',
+    'langPack.busy': '{lang} language pack is downloading — check progress in Packages',
+    'langPack.ready': '{lang} language pack is already downloaded, please try again',
     'mt.googleUnreachable': 'Cannot reach Google. Check your network and retry',
     'mt.noTraffic': 'No data reached the Google model CDN. Retrying automatically; tap again to force a retry',
     'mt.stalled': 'Download stalled. Retrying automatically',
@@ -699,19 +720,28 @@ class AppStrings {
 
   /// vars 替换原型占位符，如 t('toast.connected', {'x': name})。
   String t(String key, [Map<String, String>? vars]) {
-    var s = (isEn ? _en[key] : _zh[key]) ?? _zh[key] ?? key;
+    // 表外语言一律取英文字典：客户 App 是西语 / 阿语时，SDK 里掉中文比掉英文
+    // 更糟（两种都不对，但英文至少能猜）。二期补字典时在这里加 case。
+    final dict = switch (locale.languageCode) {
+      'zh' => _zh,
+      _ => _en,
+    };
+    var s = dict[key] ?? _zh[key] ?? key;
     if (vars != null) {
       vars.forEach((k, v) => s = s.replaceAll('{$k}', v));
     }
     return s;
   }
 
-  /// 独立 pump 的页面（测试 / 预览）可能没有 AppStringsDelegate 作用域，
-  /// 此时回退中文，避免空断言崩溃。
-  static final AppStrings _fallbackZh = AppStrings(const Locale('zh'));
-
-  static AppStrings of(BuildContext context) =>
-      Localizations.of<AppStrings>(context, AppStrings) ?? _fallbackZh;
+  /// 独立 pump 的页面（测试 / 预览）可能没有 AppStringsDelegate 作用域。
+  ///
+  /// 此时**跟随宿主 locale**，而不是硬编码中文 —— 客户 App 是英文的时候，
+  /// 我们塞中文进去就是「明明整个 App 是英文，一进翻译就变中文」。
+  ///
+  /// 连 `Localizations` 都没有（测试里裸 pump 一个页面）才回落中文：那种场景
+  /// 下根本没有任何语言信息可取，而 SDK 的历史默认就是中文。
+  static AppStrings of(BuildContext context) => Localizations.of<AppStrings>(context, AppStrings) ??
+      AppStrings(Localizations.maybeLocaleOf(context) ?? const Locale('zh'));
 }
 
 class AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
@@ -722,7 +752,11 @@ class AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
       AppStrings.supportedLocales.any((l) => l.languageCode == locale.languageCode);
 
   @override
-  Future<AppStrings> load(Locale locale) async => AppStrings(locale);
+  Future<AppStrings> load(Locale locale) =>
+      // 同步就绪：字典是编译期常量，没有任何异步 IO。返回 `Future` 的话
+      // `Localizations` 会先渲染一个空壳再重建 —— 第一次进页面会闪一帧空白
+      // （宿主没装 Global 代理时尤其明显）。
+      SynchronousFuture<AppStrings>(AppStrings(locale));
 
   @override
   bool shouldReload(covariant AppStringsDelegate old) => false;

@@ -1,10 +1,7 @@
 import 'package:flutter/material.dart';
+import 'package:kunjingai_offline_translate/host.dart';
+import '../../app/host_routes.dart';
 
-import '../../app/routes.dart';
-import '../../app/tokens.dart';
-import '../../core/l10n/app_strings.dart';
-import '../shared/proto_icon.dart';
-import '../shared/proto_scaffold.dart';
 
 /// 高保真原型 s-contact：联系我们。
 ///
@@ -21,7 +18,7 @@ class ContactPage extends StatelessWidget {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            ProtoTopNav(title: context.t('contact.title'), routeName: AppRoutes.me),
+            ProtoTopNav(title: context.t('contact.title'), from: HostRoutes.contact),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 20),

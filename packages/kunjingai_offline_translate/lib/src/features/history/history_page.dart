@@ -77,7 +77,7 @@ class HistoryPage extends StatelessWidget {
           body: SafeArea(top: false,
             child: Column(
               children: [
-                ProtoTopNav(title: context.t('hist.title'), routeName: AppRoutes.home),
+                ProtoTopNav(title: context.t('hist.title'), from: AppRoutes.history),
                 Expanded(
                   child: rows.isEmpty
                       // 原型 .empty-tip{padding:48px 20px} + .body 左右 18：贴顶不居中

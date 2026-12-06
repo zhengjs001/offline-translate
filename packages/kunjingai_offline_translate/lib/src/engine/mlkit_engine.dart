@@ -363,8 +363,16 @@ class MlkitTranslatorEngine implements TranslatorEngine {
     // 超时、`google.com` 超时，但语种模型照样能下（走 dl.google.com 那条
     // CDN）。按域名可达性预判会把「能下」误判成「下不了」，反而拦住用户。
     // 真实能不能下，交给 downloadModel 的轮询结果说话。
-    if (!await isModelDownloaded(sourceLang) || !await isModelDownloaded(targetLang)) {
-      return const TranslateResult.fail(TranslateFailure.modelMissing);
+    //
+    // 分别问、并报出**缺的那个**：两语种都缺时优先报目标语言 —— 用户点
+    // 「去下载」是为了看懂译文，先把目标侧补上才有意义。
+    final srcReady = await isModelDownloaded(sourceLang);
+    final tgtReady = await isModelDownloaded(targetLang);
+    if (!srcReady || !tgtReady) {
+      return TranslateResult.fail(
+        TranslateFailure.modelMissing,
+        missingLang: tgtReady ? sourceLang : targetLang,
+      );
     }
 
     try {

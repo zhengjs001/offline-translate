@@ -1,11 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:kunjingai_offline_translate/host.dart';
 
-import '../../app/routes.dart';
-import '../../app/tokens.dart';
-import '../../core/l10n/app_strings.dart';
-import '../shared/proto_icon.dart';
-import '../shared/proto_scaffold.dart';
 import 'legal_page.dart';
+import '../../app/host_routes.dart';
 
 /// 高保真原型 s-about：Logo + 应用名 + 版本 + 协议行 + 标语，1:1 还原。
 class AboutPage extends StatelessWidget {
@@ -19,7 +16,7 @@ class AboutPage extends StatelessWidget {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            ProtoTopNav(title: context.t('about.title'), routeName: AppRoutes.me),
+            ProtoTopNav(title: context.t('about.title'), from: HostRoutes.about),
             Expanded(
               child: SingleChildScrollView(
                 padding: const EdgeInsets.symmetric(horizontal: 20),

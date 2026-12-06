@@ -4,11 +4,8 @@ import 'dart:io' show Platform;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
+import 'package:kunjingai_offline_translate/host.dart';
 
-import '../../app/tokens.dart';
-import '../../core/app_links.dart';
-import '../../core/l10n/app_strings.dart';
-import '../shared/proto_scaffold.dart';
 
 /// App 内打开的协议页（用户协议 / 隐私政策）。
 ///
@@ -52,6 +49,8 @@ class LegalPage extends StatefulWidget {
 }
 
 class _LegalPageState extends State<LegalPage> {
+  /// WebView 底色是否已经按当前主题刷过（见 build 里的说明）。
+  bool _bgApplied = false;
   /// 只有移动端才有 WebView 实现。
   bool get _hasWebView => Platform.isAndroid || Platform.isIOS;
 
@@ -137,6 +136,13 @@ class _LegalPageState extends State<LegalPage> {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
+    // WebView 底噪色跟页面走：原来写死白色，深色模式点「隐私政策」先闪一下白屏
+    // 再变暗，眼睛很难受。控制器在 initState 就建好了（那时读不到 Theme），
+    // 所以在这里补一次，只补一次。
+    if (!_bgApplied) {
+      _bgApplied = true;
+      _controller?.setBackgroundColor(p.bg);
+    }
     return Scaffold(
       body: SafeArea(
         top: false,

@@ -20,6 +20,7 @@ import '../../core/languages.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
+import '../shared/missing_lang.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -85,6 +86,15 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   final TranslatorEngine _mt = MlkitTranslatorEngine();
   late final PipelineA _pipeline = PipelineA(_mt);
 
+  /// 本页已经提示过「缺语言包」的语种（自动模式每句都失败，不节流会弹成一串）。
+  final Set<String> _missingPrompted = <String>{};
+
+  void _promptMissingLang(String code) {
+    if (!mounted) return;
+    if (!_missingPrompted.add(code)) return;
+    unawaited(showMissingLangDialog(context, code));
+  }
+
   /// 计时刷新（每秒一次，驱动浮层右上角的 mm:ss）。
   Timer? _tick;
 
@@ -123,6 +133,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       AppRoutes.face,
       () => _rows.isNotEmpty,
       onSave: _saveToHistory,
+      // 宿主从 SDK 外面退出时也要收麦、停播报。
+      onLeave: _teardown,
     );
     // 232MB 的 TTS 会话建起来要 1~3s，进页面就预热，别等要播报才转。
     TtsService.instance.warmUp();
@@ -437,9 +449,13 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   Future<String> _translate(String src, {required String from, required String to}) async {
     try {
       final t = await _pipeline.translateText(src, sourceLang: from, targetLang: to);
+      // 缺语种模型：不再是「—」一条空译文了事，点名缺哪个语言并可直接去下。
+      if (t.failure == TranslateFailure.modelMissing) {
+        _promptMissingLang(t.missingLang ?? to);
+      }
       return t.translation?.trim() ?? '';
     } catch (_) {
-      // 无 GMS / 语种模型缺失：交给上层兜底。
+      // 无 GMS / 引擎异常：交给上层兜底。
       return '';
     }
   }
@@ -558,16 +574,24 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     ));
   }
 
+  /// 收尾：停麦、清当前说话方、停播报。**不做导航**。
+  ///
+  /// 与 [_leavePage] 分开，是因为宿主从 SDK 外面退出时也要跑这一段，
+  /// 但不该动宿主的导航栈（见 `KunjingAiRouter.close()`）。
+  Future<void> _teardown() async {
+    await _stopMic();
+    if (_activeSide != null) _activeSide = null;
+    await TtsService.instance.stop();
+  }
+
   /// 离开页面（左上角返回 / 系统返回键）。
   ///
   /// 先收麦、停播报，再走保存确认：确认框盖在页面上时还在收音，用户对着框
   /// 说话会被录进去。用户点「取消」留在页面时停在待机，点一下就能重新开始。
   Future<void> _leavePage() async {
-    await _stopMic();
-    if (_activeSide != null) _activeSide = null;
-    await TtsService.instance.stop();
+    await _teardown();
     if (!mounted) return;
-    await AppNav.go(context, AppRoutes.home, replacement: true);
+    await AppNav.back(context, from: AppRoutes.face);
   }
 
   Future<void> _pickLang(bool isSrc) async {
@@ -626,7 +650,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
             children: [
               ProtoTopNav(
                 title: context.t('face.title'),
-                routeName: AppRoutes.home,
+                from: AppRoutes.face,
                 showConnBadge: true,
                 connected: AppScope.of(context).deviceConnected,
                 onBack: _leavePage,

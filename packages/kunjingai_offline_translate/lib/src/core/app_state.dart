@@ -907,6 +907,9 @@ class AppState extends ChangeNotifier {
   /// 用路由字符串而不是 AppRoutes 常量 —— router 反向依赖各页面，导入会成环。
   static const Set<String> _voiceRoutes = {'/s-listen', '/s-face'};
 
+  /// 四个翻译屏：界面语言变化时要联动它们的源语言。
+  static const Set<String> _translateRoutes = {'/s-listen', '/s-face', '/s-camera', '/s-text'};
+
   /// 取一个不等于 [avoid] 的兜底语种。
   String _fallbackOther(String avoid) =>
       avoid.toLowerCase() == _fbEn ? _fbZh : _fbEn;
@@ -1005,6 +1008,31 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 界面语言变了 → 四个翻译屏的**源语言**改成新界面语言（撞车时翻成另一种）。
+  ///
+  /// 只在宿主 locale **真的变化**时调用（见 `KunjingAiTranslateKit.wrap` 里的
+  /// `_LocaleSync`），启动时不跑 —— 那会把手动选的语种对覆盖掉。
+  ///
+  /// 语义：界面是英文，打开翻译页默认就是「英语 → 中文」，用户不用每屏再选一次。
+  void syncDefaultLangPair(String uiLangCode) {
+    final want = _primaryCode(uiLangCode);
+    // 表外语种不动：界面语言是 es 而翻译表里没有 es 时，硬设会让四屏都「选不中」。
+    if (!Languages.fallback.any((l) => l.code == want)) return;
+    var changed = false;
+    for (final route in _translateRoutes) {
+      // 语音两屏只认 28 种：目标语言不在池里就整屏跳过，别写脏数据。
+      if (_voiceRoutes.contains(route) && !Languages.voiceCodes.contains(want)) continue;
+      final cur = _langPairs[route] ?? (_fbZh, _fbEn);
+      final tgt = _primaryCode(cur.$2) == want ? _fallbackOther(want) : cur.$2;
+      if (_primaryCode(cur.$1) == want && cur.$2 == tgt) continue;
+      _langPairs[route] = (want, tgt);
+      changed = true;
+    }
+    if (!changed) return;
+    _saveLangPairs();
+    notifyListeners();
+  }
+
   void markEnteredResViaGate() => _enteredResViaGate = true;
   void clearEnteredResViaGate() => _enteredResViaGate = false;
 
@@ -1048,10 +1076,28 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
+  /// 把「该下但没在下」的必装包全部推起来。
+  ///
+  /// **暂停的必须一并续上**（曾经只认 idle，漏了 paused）：用户在资源页点了
+  /// 「暂停」→ 回首页点同传 → 门控弹「离线资源未下载」→ 点「去下载」→
+  /// 走到这里。若只处理 idle，暂停中的包被跳过、已完成的包也跳过，结果**一个
+  /// 包都没动**，用户落在资源页看着 25% 的进度条和「继续」按钮，以为按钮坏了。
+  /// 「去下载」的语义是「我要它继续下」，不是「只下还没开始下的」。
+  ///
+  /// downloading 不重复启动（[startDownload] 也拦着）；done 无需再动。
   void batchDownload() {
     // 只批量下载必装包；MT 是引擎选择，等用户选定再下。
     for (final id in requiredPkgIds) {
-      if (_pkgs[id] == PkgStatus.idle) startDownload(id);
+      switch (_pkgs[id]) {
+        case PkgStatus.idle:
+          startDownload(id);
+        case PkgStatus.paused:
+          resume(id);
+        case PkgStatus.downloading:
+        case PkgStatus.done:
+        case null:
+          break;
+      }
     }
   }
 
@@ -1087,6 +1133,51 @@ class AppState extends ChangeNotifier {
     _pkgs[id] = PkgStatus.idle;
     _progress[id] = 0;
     unawaited(_downloader?.remove(_taskId(id)) ?? Future<void>.value());
+    notifyListeners();
+  }
+
+  /// 清空全部翻译历史，含拍照记录落盘的原图与译文图，保留资源包与偏好。
+  ///
+  /// 客户 App 的「清空记录」走这里。**不合并成「一键清空数据」**：删 450 MB
+  /// 模型没问题，但用户得重下半小时 —— 两个诉求不该共用一个按钮。
+  Future<void> clearHistory() async {
+    if (_history.isEmpty) return;
+    final dropped = List<HistoryEntry>.from(_history);
+    _history.clear();
+    _selectedHistory = null;
+    _saveHistory();
+    notifyListeners();
+    for (final entry in dropped) {
+      await _deleteShotFiles(entry);
+    }
+  }
+
+  /// 清空全部离线资源包（ASR / TTS / 翻译模型），保留历史与偏好。
+  ///
+  /// 与 [removePackage] 的区别：这个会**等文件真的删完**才返回，客户调完就能
+  /// 把「资源占用」显示成 0；那个是给资源页单条删除用的，不阻塞 UI。
+  Future<void> clearResources() async {
+    final dl = _downloader;
+    final ids = _pkgs.keys.toList();
+    // 先全部取消并置回 idle：否则边删边被写回来等于没清。
+    for (final id in ids) {
+      try {
+        dl?.cancel(_taskId(id));
+      } catch (_) {}
+      _pkgs[id] = PkgStatus.idle;
+      _progress[id] = 0;
+    }
+    _enteredResViaGate = false;
+    _downloadEverStarted = false;
+    notifyListeners();
+    if (dl == null) return;
+    for (final id in ids) {
+      try {
+        await dl.remove(_taskId(id));
+      } catch (_) {
+        // 单个包删不掉（ONNX 会话 mmap 持有）不让整个清理失败。
+      }
+    }
     notifyListeners();
   }
 

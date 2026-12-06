@@ -96,7 +96,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
           children: [
             ProtoTopNav(
               title: context.t('hist.detail'),
-              routeName: AppRoutes.history,
+              from: AppRoutes.historyDetail,
               // 只有真实记录才给删除：entry 为空时页面显示的是原型 demo 文案，
               // 那一份没有可删的东西。
               trailing: e == null ? null : _DeleteButton(onTap: () => _deleteEntry(context, e)),

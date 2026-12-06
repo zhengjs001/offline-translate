@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
+import 'package:offline_translate/app/host_routes.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 
 /// 12 屏 golden 基线（390×844，对齐原型手机视口）。
@@ -10,8 +11,8 @@ import 'package:kunjingai_offline_translate/src/app/routes.dart';
 void main() {
   final routes = <String, String>{
     'home': AppRoutes.home,
-    'noise': AppRoutes.noise,
-    'me': AppRoutes.me,
+    'noise': HostRoutes.noise,
+    'me': HostRoutes.me,
     'listen': AppRoutes.listen,
     'text': AppRoutes.text,
     'face': AppRoutes.face,
@@ -19,9 +20,9 @@ void main() {
     'resources': AppRoutes.resources,
     'history': AppRoutes.history,
     'history_detail': AppRoutes.historyDetail,
-    'about': AppRoutes.about,
-    'contact': AppRoutes.contact,
-    'consent': AppRoutes.consent,
+    'about': HostRoutes.about,
+    'contact': HostRoutes.contact,
+    'consent': HostRoutes.consent,
   };
 
   for (final entry in routes.entries) {

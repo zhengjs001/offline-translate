@@ -42,10 +42,10 @@ export 'src/engine/package_index.dart';
 export 'src/engine/legacy_migration.dart';
 export 'src/engine/tts/tts_service.dart';
 
-// 页面
+// 页面 —— 只剩「要卖的能力」。
+// 白噪音 / 我的 / 关于 / 联系 / 协议五页已经从 SDK 搬到宿主
+// （`flutter_app/lib/features/…`），这里不再导出它们，SDK 里也没有这些文件。
 export 'src/features/home/home_page.dart' show HomePage;
-export 'src/features/noise/noise_page.dart' show NoisePage;
-export 'src/features/me/me_page.dart' show MePage;
 export 'src/features/listen/listen_page.dart' show ListenPage;
 export 'src/features/text/text_page.dart' show TextPage;
 export 'src/features/face/face_page.dart' show FacePage;
@@ -53,6 +53,16 @@ export 'src/features/camera/camera_page.dart' show CameraPage;
 export 'src/features/resources/resources_page.dart' show ResourcesPage;
 export 'src/features/history/history_page.dart' show HistoryPage;
 export 'src/features/history/history_detail_page.dart' show HistoryDetailPage;
-export 'src/features/about/about_page.dart' show AboutPage;
-export 'src/features/about/contact_page.dart' show ContactPage;
-export 'src/features/consent/consent_page.dart' show ConsentPage;
+
+// ---- 宿主自建页面要用的骨架件 ----
+//
+// 那五页虽然搬走了，但视觉骨架（图标表、顶栏、分节标题、弹窗）是 SDK 的设计基线，
+// 各画一套就会「同一个 App 里两种风格」。所以从这里拿。
+// **只走 host 这条内部通道，客户主入口一个符号都没多。**
+export 'src/core/app_wipe.dart';
+export 'src/core/app_links.dart';
+export 'src/features/shared/proto_icon.dart';
+export 'src/features/shared/proto_scaffold.dart' show ProtoTopNav;
+export 'src/features/shared/proto_widgets.dart' show SecHeader;
+export 'src/features/shared/proto_dialogs.dart'
+    show ProtoSheet, ProtoDialog, showGateDialog;

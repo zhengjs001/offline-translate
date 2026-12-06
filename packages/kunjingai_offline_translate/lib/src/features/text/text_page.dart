@@ -15,6 +15,7 @@ import '../../domain/pipeline_a.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
+import '../shared/missing_lang.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
@@ -22,7 +23,13 @@ import '../shared/proto_widgets.dart';
 /// 高保真原型 s-text：语种栏 + 输入框 + 清空/翻译 + 译文区 + 复制，1:1 还原。
 /// 二期 W7：翻译走真实管线 A（ML Kit 引擎 + 清洗分片），失败按原因提示。
 class TextPage extends StatefulWidget {
-  const TextPage({super.key});
+  const TextPage({super.key, this.engine});
+
+  /// 测试注入用；为空时走真机 ML Kit。
+  ///
+  /// 留这个口子是为了能端到端验「点翻译 → 缺语种弹窗 → 去下载真的下这个语种」，
+  /// 否则平台通道在单测里没有响应，永远走不到 modelMissing 分支。
+  final TranslatorEngine? engine;
 
   @override
   State<TextPage> createState() => _TextPageState();
@@ -34,7 +41,7 @@ class _TextPageState extends State<TextPage> {
   bool _saved = false;
   bool _busy = false;
   /// W7：真实引擎与管线（懒创建，页面销毁释放，避免常驻内存）。
-  final TranslatorEngine _engine = MlkitTranslatorEngine();
+  late final TranslatorEngine _engine = widget.engine ?? MlkitTranslatorEngine();
   late final PipelineA _pipeline = PipelineA(_engine);
 
   @override
@@ -46,6 +53,7 @@ class _TextPageState extends State<TextPage> {
       () => !_saved && (_result.isNotEmpty || _controller.text.trim().isNotEmpty),
       onSaved: () => setState(() => _saved = true),
       onSave: () async => _saveToHistory(),
+      onLeave: _teardown,
     );
   }
 
@@ -111,6 +119,11 @@ class _TextPageState extends State<TextPage> {
         });
         return;
       }
+      // 缺语种模型：不给 toast，弹窗点名缺哪个语言并直接可下（四页统一口径）。
+      if (r.failure == TranslateFailure.modelMissing) {
+        await showMissingLangDialog(context, r.missingLang ?? pair.$2);
+        return;
+      }
       final msg = switch (r.failure) {
         TranslateFailure.engineUnavailable => context.t('mt.engineUnavailable'),
         TranslateFailure.langUnsupported => context.t('mt.langUnsupported'),
@@ -150,14 +163,20 @@ class _TextPageState extends State<TextPage> {
     return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
   }
 
+  /// 收尾：停掉正在朗读的译文。**不做导航**。
+  ///
+  /// 与 [_leavePage] 分开，是因为宿主从 SDK 外面退出时也要停播报，
+  /// 但不该动宿主的导航栈（见 `KunjingAiRouter.close()`）。
+  Future<void> _teardown() => TtsService.instance.stop();
+
   /// 离开前收尾：先停掉正在朗读的译文，再交给 AppNav 弹保存确认。
   ///
   /// 不收尾的话，保存确认框浮上来时还在念；用户点「不保存」走后，声音仍会
   /// 从已经离开的页面里继续飘出来。系统返回键 / 手势也走这里（PopScope）。
   Future<void> _leavePage() async {
-    await TtsService.instance.stop();
+    await _teardown();
     if (!mounted) return;
-    await AppNav.go(context, AppRoutes.home, replacement: true);
+    await AppNav.back(context, from: AppRoutes.text);
   }
 
   @override
@@ -175,7 +194,7 @@ class _TextPageState extends State<TextPage> {
         body: SafeArea(top: false,
           child: Column(
             children: [
-              ProtoTopNav(title: context.t('text.title'), routeName: AppRoutes.home),
+              ProtoTopNav(title: context.t('text.title'), from: AppRoutes.text),
               Expanded(
                 child: SingleChildScrollView(
                   padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
@@ -355,7 +374,7 @@ class _SmallBtn extends StatelessWidget {
     final style = TextStyle(
       fontSize: 12,
       fontWeight: FontWeight.w600,
-      color: primary ? Colors.white : p.t1,
+      color: primary ? p.onAccent : p.t1,
     );
     Widget text(String s) => Text(s, style: style);
     return GestureDetector(

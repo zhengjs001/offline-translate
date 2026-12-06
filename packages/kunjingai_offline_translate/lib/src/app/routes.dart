@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 
-/// SDK 的路由表：13 个屏幕的路径常量。
+/// SDK 的路由表：8 个屏幕的路径常量。
 ///
 /// 为什么常量放 SDK、`onGenerateRoute` 放宿主：
 ///   1. SDK 里的每一页都要 `pushNamed(AppRoutes.xxx)`，常量必须在包内；
@@ -11,10 +11,14 @@ import 'package:flutter/material.dart';
 ///
 /// 路径串刻意保持 `/s-xxx` 不变：通知点击、深链、历史存档里都落了这个前缀，
 /// 改名字换不来任何好处，只会静默断掉老数据。
+///
+/// **这里只有 8 个屏幕**（首页 + 六个翻译能力页 + 历史详情）。
+/// 白噪音 `/s-noise`、我的 `/s-me`、关于 `/s-about`、联系 `/s-contact`、
+/// 协议 `/s-consent` **都不在 SDK 里**：那是译了么自家 App 的壳，属于宿主，
+/// 常量在 `flutter_app/lib/app/host_routes.dart`。客户拿到的 SDK 里没有它们，
+/// 也就不该有这些字符串。
 class AppRoutes {
   static const home = '/s-home';
-  static const noise = '/s-noise';
-  static const me = '/s-me';
   static const listen = '/s-listen';
   static const text = '/s-text';
   static const face = '/s-face';
@@ -22,11 +26,6 @@ class AppRoutes {
   static const resources = '/s-resources';
   static const history = '/s-history';
   static const historyDetail = '/s-history-detail';
-  static const about = '/s-about';
-  static const contact = '/s-contact';
-
-  /// 首次启动的协议同意页（未同意前不允许进入主界面）。
-  static const consent = '/s-consent';
 }
 
 /// 原型 go(id) 只是切换 .screen.active 的 display，换屏是瞬时的、无任何转场动画。

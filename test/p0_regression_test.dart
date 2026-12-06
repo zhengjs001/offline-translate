@@ -11,15 +11,16 @@ import 'package:kunjingai_offline_translate/src/core/app_nav.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/core/gallery_saver.dart';
 import 'package:kunjingai_offline_translate/src/core/network_probe.dart';
-import 'package:kunjingai_offline_translate/src/features/noise/noise_audio.dart';
-import 'package:kunjingai_offline_translate/src/features/noise/noise_page.dart';
+import 'package:offline_translate/features/noise/noise_audio.dart';
+import 'package:offline_translate/features/noise/noise_page.dart';
+import 'package:offline_translate/features/shell/app_tab_bar.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
-import 'package:kunjingai_offline_translate/src/features/shared/proto_scaffold.dart';
 import 'package:kunjingai_offline_translate/src/features/resources/resources_page.dart';
 
 import 'support/system_channel_stub.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/shot_overlay.dart';
+import 'support/zh_app.dart';
 
 /// W5 P0 用例 UI 层回归（04 §7.2 一期 P0 组）。
 /// 断言均为 widget 层 / 状态机层，不依赖真机与真实引擎。
@@ -40,7 +41,7 @@ void main() {
     await pumpReady(tester);
 
     // 首页底部仅三个 Tab
-    expect(find.byType(ProtoTabBar), findsOneWidget);
+    expect(find.byType(AppTabBar), findsOneWidget);
     expect(find.text('首页'), findsOneWidget);
     expect(find.text('白噪音'), findsWidgets);
     expect(find.text('我的'), findsWidgets);
@@ -52,7 +53,7 @@ void main() {
 
     await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
-    expect(find.byType(ProtoTabBar), findsNothing, reason: '二级页不应显示底部 Tab');
+    expect(find.byType(AppTabBar), findsNothing, reason: '二级页不应显示底部 Tab');
   });
 
   testWidgets('TC-TX-04：翻译不立即写历史（W7 真实管线，无 GMS 走降级）', (tester) async {
@@ -127,8 +128,10 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.textContaining('缺少该语种模型'), findsWidgets,
-        reason: '模型缺失要直接说清楚，不能等 12s 超时后甩锅设备性能');
+    expect(find.text('缺少英语语言包'), findsOneWidget,
+        reason: '模型缺失要说清缺哪个语种，不能等 12s 超时后甩锅设备性能');
+    expect(find.text('去下载'), findsOneWidget,
+        reason: '弹窗里就要能直接下，不用用户自己去资源包 59 行里找');
     expect(find.textContaining('设备性能不足'), findsNothing);
     expect(find.text('译文将显示在这里'), findsOneWidget);
 
@@ -169,8 +172,9 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.textContaining('缺少该语种模型'), findsWidgets,
-        reason: '模型缺失就该引导去资源包，不该预判用户下不动');
+    expect(find.text('缺少英语语言包'), findsOneWidget,
+        reason: '模型缺失就该点名语种并给下载入口，不该预判用户下不动');
+    expect(find.text('去下载'), findsOneWidget);
     expect(find.textContaining('无法连接 Google'), findsNothing,
         reason: '域名可达性不代表下载能力，不能据此拦人');
 
@@ -580,7 +584,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     final audio = RecordingNoiseAudio();
-    await tester.pumpWidget(MaterialApp(home: NoisePage(audio: audio)));
+    await tester.pumpWidget(zhApp(home: NoisePage(audio: audio)));
     await tester.pump();
 
     // 点「雨声」卡片文字区（非圆形播放按钮）
@@ -594,7 +598,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
     final audio = RecordingNoiseAudio();
-    await tester.pumpWidget(MaterialApp(home: NoisePage(audio: audio)));
+    await tester.pumpWidget(zhApp(home: NoisePage(audio: audio)));
     await tester.pump();
 
     // 底部状态栏「播放」按钮

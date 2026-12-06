@@ -1,17 +1,11 @@
 import 'package:flutter/widgets.dart';
 
 import '../app/routes.dart';
-import 'about/about_page.dart';
-import 'about/contact_page.dart';
 import 'camera/camera_page.dart';
-import 'consent/consent_page.dart';
 import 'face/face_page.dart';
 import 'history/history_detail_page.dart';
 import 'history/history_page.dart';
-import 'home/home_page.dart';
 import 'listen/listen_page.dart';
-import 'me/me_page.dart';
-import 'noise/noise_page.dart';
 import 'resources/resources_page.dart';
 import 'text/text_page.dart';
 
@@ -23,12 +17,18 @@ import 'text/text_page.dart';
 /// 有了这张表，SDK 内部跳转一律直接构造页面，客户一行路由代码都不用写；
 /// 宿主自己的命名路由（登录墙、首页、带参数的详情）照样不受影响。
 ///
-/// 这张表只覆盖 SDK 自己的 13 个屏幕。表里没有的 route 返回 null，
-/// 由调用方回落到 `pushNamed`（宿主自定义页走那条路）。
+/// 这张表只覆盖 SDK 自己的 7 个屏幕（六个翻译能力页 + 历史详情）。
+///
+/// **首页 `/s-home` 也不在表里**：首页要带宿主的底栏，只能由宿主的
+/// `onGenerateRoute` 拼出来（见 `flutter_app/lib/app/router.dart` 的
+/// `homePage()`）。SDK 若在这里返回一个裸 `HomePage`，`AppNav` 就会先命中它、
+/// 绕过宿主 —— 表现是「点了底栏的首页，底栏没了」。表里没有的 route 返回 null，
+/// 由调用方回落到 `pushNamed`（宿主自定义页走那条路）—— 译了么的白噪音 /
+/// 我的 / 关于 / 联系 / 协议就是靠这条回落接住的（见
+/// `flutter_app/lib/app/router.dart`）。
+///
+/// 换句话说：**这张表变小是故意的**。它只列「要卖的能力」，不列别人的 App 壳。
 Widget? kunjingAiPageOf(String route) => switch (route) {
-      AppRoutes.home => const HomePage(),
-      AppRoutes.noise => const NoisePage(),
-      AppRoutes.me => const MePage(),
       AppRoutes.listen => const ListenPage(),
       AppRoutes.text => const TextPage(),
       AppRoutes.face => const FacePage(),
@@ -36,8 +36,5 @@ Widget? kunjingAiPageOf(String route) => switch (route) {
       AppRoutes.resources => const ResourcesPage(),
       AppRoutes.history => const HistoryPage(),
       AppRoutes.historyDetail => const HistoryDetailPage(),
-      AppRoutes.about => const AboutPage(),
-      AppRoutes.contact => const ContactPage(),
-      AppRoutes.consent => const ConsentPage(),
       _ => null,
     };

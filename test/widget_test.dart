@@ -8,11 +8,12 @@ import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/core/l10n/app_strings.dart';
 import 'package:kunjingai_offline_translate/src/core/languages.dart';
 import 'package:kunjingai_offline_translate/src/core/text_utils.dart';
-import 'package:kunjingai_offline_translate/src/features/noise/noise_audio.dart';
-import 'package:kunjingai_offline_translate/src/features/noise/noise_page.dart';
+import 'package:offline_translate/features/noise/noise_audio.dart';
+import 'package:offline_translate/features/noise/noise_page.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_widgets.dart';
+import 'support/zh_app.dart';
 
 /// 原型手机视口 390×844（screen-frame 370×824），测试按此尺寸。
 Future<void> pumpPhone(WidgetTester tester, {AppState? state}) async {
@@ -392,19 +393,45 @@ void main() {
     expect(find.text('译文将显示在这里'), findsOneWidget);
   });
 
-  testWidgets('W4 门控已移除：未连外设也能直接进同声听译（SDK 不拦）', (tester) async {
-    // 这条断言原来是反的：早期要求「先连蓝牙外设」才放行 listen / face。
-    // 抽 SDK 时删掉了这道门控 —— 客户 App 可能根本没有外设端口，
-    // 门控会把两页变成永久不可达（功能直接消失，比串音严重得多）。
-    // 外接音频的取舍下沉到页面：没耳机时按「不知道」处理，照念。
+  testWidgets('未连外设时同传 / 面对面被拦下（设备门控归 App，不归 SDK）', (tester) async {
+    // 这条规则属于译了么的产品：麦克风常开 + 外放，没戴耳机就会自听自答。
+    // 但它**不在 SDK 里**——客户 App 可能根本没有外设端口，写死等于把两页变成
+    // 永久不可达。SDK 只留一个默认 null 的钩子（`AppNav.accessGate`），由
+    // `OfflineTranslateApp` 注入，所以这条用例测的是 App 层。
     await pumpPhone(tester);
 
     await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
-    expect(find.text('设备未连接'), findsNothing, reason: '不再有设备门控弹窗');
-    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsNothing);
-    // 进入了听译页（页面上有它自己的标志性控件）。
-    expect(find.text('同声听译'), findsWidgets);
+
+    expect(find.text('设备未连接'), findsOneWidget);
+    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsOneWidget);
+    // 没有跳转：首页还在前台（被 push 覆盖的页会 offstage，find 找不到）
+    expect(find.text('添加设备'), findsOneWidget, reason: '被拦下时不该离开首页');
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+
+    // 面对面同样被拦
+    await tester.tap(find.text('面对面').first);
+    await tester.pumpAndSettle();
+    expect(find.text('设备未连接'), findsOneWidget);
+    expect(find.text('添加设备'), findsOneWidget);
+
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('连上设备后同传放行（门控只判连接状态）', (tester) async {
+    // prepareReady = 已连接 + 必装包就绪，两道门控都过
+    final state = AppState()..prepareReady();
+    await pumpPhone(tester, state: state);
+
+    await tester.tap(find.text('同声听译').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+
+    expect(find.text('设备未连接'), findsNothing);
+    expect(find.text('添加设备'), findsNothing, reason: '已经离开首页，进到听译页');
   });
 
   testWidgets('W8 门控：文字翻译按引擎自检放行，不再被「资源未下载」拦截', (tester) async {
@@ -532,7 +559,7 @@ void main() {
     addTearDown(tester.view.reset);
 
     final audio = RecordingNoiseAudio();
-    await tester.pumpWidget(MaterialApp(home: NoisePage(audio: audio)));
+    await tester.pumpWidget(zhApp(home: NoisePage(audio: audio)));
     await tester.pump();
 
     expect(audio.played, isEmpty);
@@ -571,7 +598,7 @@ void main() {
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
-    await tester.pumpWidget(MaterialApp(home: NoisePage(audio: RecordingNoiseAudio())));
+    await tester.pumpWidget(zhApp(home: NoisePage(audio: RecordingNoiseAudio())));
     await tester.pump();
 
     // 每个卡片的播放三角是 SizedBox(15×15) + Center 包裹的 CustomPaint。
@@ -592,7 +619,7 @@ void main() {
     addTearDown(tester.view.reset);
 
     final audio = RecordingNoiseAudio();
-    await tester.pumpWidget(MaterialApp(home: NoisePage(audio: audio)));
+    await tester.pumpWidget(zhApp(home: NoisePage(audio: audio)));
     await tester.pump();
     await tester.tap(find.text('播放'));
     await tester.pump();
@@ -614,7 +641,7 @@ void main() {
 
     final audio = RecordingNoiseAudio();
     // 显式浅色主题，对齐原型 html[data-theme="light"] 的 --line-2 = rgba(0,0,0,.12)
-    await tester.pumpWidget(MaterialApp(
+    await tester.pumpWidget(zhApp(
       theme: ThemeData(brightness: Brightness.light),
       home: NoisePage(audio: audio),
     ));

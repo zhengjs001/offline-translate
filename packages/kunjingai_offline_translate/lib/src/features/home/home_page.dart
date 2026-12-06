@@ -7,7 +7,6 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
-import '../shared/proto_scaffold.dart';
 import 'entry_grid.dart';
 
 /// 高保真原型 s-home：设备 Hero 卡 + 六宫格，1:1 还原。
@@ -42,7 +41,6 @@ class HomePage extends StatelessWidget {
               ),
             ),
           ),
-          const ProtoTabBar(currentIndex: 0),
         ],
       ),
     );
@@ -189,12 +187,13 @@ class _HeroCard extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: p.accent,
                     borderRadius: BorderRadius.circular(10),
-                    // 原型 .btn.primary 的投影
-                    boxShadow: const [
+                    // 原型 .btn.primary 的投影。原来这里写死 0x591F9D82（默认主色），
+                    // 客户换 accent 后按钮变蓝、投影还是绿的 —— 一眼能看出是拼的。
+                    boxShadow: [
                       BoxShadow(
-                        color: Color(0x591F9D82),
+                        color: p.accent.withValues(alpha: 0x59 / 255),
                         blurRadius: 24,
-                        offset: Offset(0, 10),
+                        offset: const Offset(0, 10),
                         spreadRadius: -12,
                       ),
                     ],

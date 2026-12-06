@@ -18,7 +18,8 @@ dependencies:
     sdk: flutter
 
   cupertino_icons: ^1.0.8
-  # 白噪音 10 场景播放（本地合成 PCM，不依赖蓝牙外设）。
+  # 播报音频播放（TTS 合成出来的 PCM / 资源包里的音色文件）。
+  # 白噪音 10 个场景音已经搬回宿主 `译了么`，这条依赖不是为它留的。
   audioplayers: ^6.8.1
   # 设置 / 历史 / 下载任务本地持久化。
   shared_preferences: ^2.5.6
@@ -39,9 +40,8 @@ dependencies:
   record: ^7.2.0
   # Kokoro 音色包 voices-v1.0.bin 实为 ZIP（内含 54 个 .npy）。
   archive: ^4.0.7
-  # 关于页「用户协议 / 隐私政策」跳系统浏览器。
-  url_launcher: ^6.3.2
-  webview_flutter: ^4.14.1
+  # 关于页「用户协议 / 隐私政策」跳系统浏览器 —— 这两条依赖已随
+  # 关于 / 协议两页一起**搬回宿主**，SDK 侧不再需要（客户少两个依赖）。
   unorm_dart: ^0.3.4
   # 拍照翻译：自建取景（不调系统相机 Intent）。
   camera: ^0.12.2
@@ -68,7 +68,8 @@ flutter:
     - assets/sample/
     - assets/index/
     - assets/images/
-    - assets/audio/
+    # 白噪音 10 个场景音原先在这里（`assets/audio/`），已搬回宿主
+    # `flutter_app/assets/audio/` —— 翻译 SDK 不该带别人的白噪音素材。
     # 中文 TTS 的音素→id 表（114 条，0.9 KB）。音素表本体 zh_g2p.json 在资源包里，
     # 这个只有映射关系、几乎不变，打进包省一次解压。
     - assets/tts/

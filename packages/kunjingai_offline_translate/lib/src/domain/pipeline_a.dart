@@ -7,6 +7,10 @@ class PipelineAResult {
   final String source;
   final String? translation;
   final TranslateFailure? failure;
+
+  /// 缺模型时缺的是哪个语种（透传自 [TranslateResult.missingLang]）。
+  final String? missingLang;
+
   /// 分片数（用于历史 meta「N 句」）。
   final int chunkCount;
 
@@ -14,6 +18,7 @@ class PipelineAResult {
     required this.source,
     required this.translation,
     required this.failure,
+    this.missingLang,
     required this.chunkCount,
   });
 
@@ -57,6 +62,7 @@ class PipelineA {
           source: cleaned,
           translation: null,
           failure: r.failure,
+          missingLang: r.missingLang,
           chunkCount: chunks.length,
         );
       }
@@ -117,6 +123,7 @@ class PipelineA {
       src: src,
       mt: r.isOk ? r.text!.trim() : null,
       failure: r.failure,
+      missingLang: r.missingLang,
       blockCount: blocks.length,
     );
   }
@@ -173,12 +180,16 @@ class ShotResult {
   final String src;
   final String? mt;
   final TranslateFailure? failure;
+
+  /// 缺模型时缺的是哪个语种（透传自 [TranslateResult.missingLang]）。
+  final String? missingLang;
   final int blockCount;
 
   const ShotResult({
     required this.src,
     required this.mt,
     required this.failure,
+    this.missingLang,
     required this.blockCount,
   });
 

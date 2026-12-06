@@ -23,6 +23,7 @@ import '../../domain/pipeline_a.dart';
 import '../../domain/shot_render.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
+import '../shared/missing_lang.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -151,6 +152,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       // 弹窗里选「保存」走这里的真实内容；已存过则空转，不重复记一条。
       onSave: _saveFromLeave,
       onSaved: () => _saved = true,
+      // 宿主从 SDK 外面退出（`KunjingAiRouter.close()`）时也要放掉相机。
+      onLeave: _teardown,
     );
   }
 
@@ -583,7 +586,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         _blockCount = r.blockCount == 0 ? 1 : r.blockCount;
       });
       if (r.mt == null) {
-        showProtoToast(context, _failureText(r.failure));
+        // 缺语种模型：弹窗点名缺哪个语言并直接可下（与文字页同一套口径）。
+        if (r.failure == TranslateFailure.modelMissing) {
+          unawaited(showMissingLangDialog(context, r.missingLang ?? pair.$2));
+        } else {
+          showProtoToast(context, _failureText(r.failure));
+        }
       }
     } catch (_) {
       // 无 ML Kit 通道 / 无 GMS / 资源读取失败。
@@ -818,6 +826,16 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     showProtoToast(context, context.t(key));
   }
 
+  /// 收尾：作废在途识别 + 放掉相机。**不做导航**。
+  ///
+  /// 拆出来是因为有两个调用方：页面自己的返回（[_leavePage]），和宿主从 SDK
+  /// 外面退出时调的 `KunjingAiRouter.close()`。后者不该顺带改宿主的导航栈。
+  Future<void> _teardown() async {
+    // 在途结果作废：渲染/OCR 回来时不能再往一个正在离开的页面上盖图。
+    _runId++;
+    await _stopFraming();
+  }
+
   /// 离开前收尾：作废在途识别 + 放掉相机，再交给 AppNav 弹保存确认。
   ///
   /// 顶部返回箭头与系统返回键/手势都走这里。收尾不是可选项：保存确认框
@@ -825,11 +843,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   /// 中间那几百毫秒相机仍被占着，下次进页面就可能初始化失败。
   Future<void> _leavePage() async {
     if (!mounted) return;
-    // 在途结果作废：渲染/OCR 回来时不能再往一个正在离开的页面上盖图。
-    _runId++;
-    await _stopFraming();
+    await _teardown();
     if (!mounted) return;
-    await AppNav.go(context, AppRoutes.home, replacement: true);
+    await AppNav.back(context, from: AppRoutes.camera);
   }
 
   @override
@@ -848,7 +864,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         body: SafeArea(top: false,
           child: Column(
             children: [
-              ProtoTopNav(title: context.t('camera.title'), routeName: AppRoutes.home),
+              ProtoTopNav(title: context.t('camera.title'), from: AppRoutes.camera),
               Expanded(
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
@@ -1223,7 +1239,7 @@ class _ActionBtn extends StatelessWidget {
     final solid = enabled && primary;
     final fg = !enabled
         ? p.t3.withValues(alpha: 0.5)
-        : (primary ? Colors.white : p.t1);
+        : (primary ? p.onAccent : p.t1);
     return GestureDetector(
       onTap: enabled ? onTap : null,
       child: Container(

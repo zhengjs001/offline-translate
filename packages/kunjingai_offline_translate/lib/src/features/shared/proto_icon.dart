@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 
+import '../../app/tokens.dart';
+
 /// 1:1 搬运高保真原型.html 的 ICONS 字典（第 1076-1120 行）。
 /// 保留原始 circle/rect/path 片段与各自 stroke-width，viewBox 0 0 24 24。
 class ProtoIcon {
@@ -78,7 +80,8 @@ class ProtoIconWidget extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveColor = color ?? IconTheme.of(context).color ?? Colors.black;
+    // 兜底不能是纯黑：深色壳里没继承到 IconTheme 时，图标会直接消失在深底上。
+    final effectiveColor = color ?? IconTheme.of(context).color ?? Tokens.of(context).t2;
     final hex = '#${effectiveColor.toARGB32().toRadixString(16).padLeft(8, '0').substring(2)}';
     // 父级紧约束（Container 44x44 之类）会无视 SvgPicture 自带宽高，把图标拉满整格。
     // UnconstrainedBox 让子节点按 size 落位，自身占满父约束并居中。

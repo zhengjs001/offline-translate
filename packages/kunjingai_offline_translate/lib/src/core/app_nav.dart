@@ -50,34 +50,91 @@ class AppNav {
   /// 用 Future 是因为拍照页落盘原图要真实 IO；同步回调会让「保存」
   /// 在写盘完成前就跳走，历史里留下一条空图记录。
   static final Map<String, Future<void> Function()> _savers = {};
+  /// 页面自己的「离开前收尾」（停麦克风 / 停播报 / 放相机）。
+  ///
+  /// 宿主从 SDK 外面调 [closeActive] 时（客户的「退出离线翻译」按钮），
+  /// 只有页面知道自己在录什么、播什么，所以收尾必须由页面登记进来。
+  static final Map<String, Future<void> Function()> _leavers = {};
+
+  /// 当前**存活**的翻译页路由，栈序（后进在前）。
+  ///
+  /// 这是「现在在哪一页」的**唯一可靠判据**。原来用
+  /// `ModalRoute.of(context)?.settings.name`，但客户自己
+  /// `Navigator.push(MaterialPageRoute(builder: (_) => KunjingAiTextPage()))`
+  /// 时那条路由的 `settings.name` 是 null —— 判成「在首页」，
+  /// 未保存确认于是**永不出现**，用户手一滑译文就没了。
+  ///
+  /// 页面在自己 `initState` 里登记（本来就要登记未保存判据），dispose 注销，
+  /// 谁也不用关心宿主怎么 push 的。
+  static final List<String> _alive = [];
 
   /// 由翻译页在 initState 注册、dispose 注销。
   /// [onSave] 提供时，离开保存走页面自己的真实内容（覆盖默认桩保存）。
+  /// [onLeave] 是**不带导航**的收尾动作，供 [closeActive] 调用。
   static void registerUnsaved(
     String route,
     bool Function() probe, {
     VoidCallback? onSaved,
     Future<void> Function()? onSave,
+    Future<void> Function()? onLeave,
   }) {
     _unsaved[route] = probe;
     if (onSaved != null) _onSaved[route] = onSaved;
     if (onSave != null) _savers[route] = onSave;
+    if (onLeave != null) _leavers[route] = onLeave;
+    // 重复登记（同一路由 push 了两层）时挪到栈顶，而不是留一份重复项。
+    _alive.remove(route);
+    _alive.add(route);
   }
 
   static void unregisterUnsaved(String route) {
     _unsaved.remove(route);
     _onSaved.remove(route);
     _savers.remove(route);
+    _leavers.remove(route);
+    _alive.remove(route);
+  }
+
+  /// 栈顶翻译页的路由（没有翻译页时返回 null）。
+  ///
+  /// 测试里也用它断言「客户 push 进来的页确实登记上了」。
+  static String? get activeRoute => _alive.isEmpty ? null : _alive.last;
+
+  /// 当前页路由：调用方自知（`from`）> 自登记栈顶 > 路由名（SDK 内部 push）。
+  ///
+  /// 三层回落是有序的：客户 `Navigator.push` 的页没有 `settings.name`，但页面
+  /// 一定登记过，所以第二层兜得住；`from` 给非翻译页（历史 / 资源）用 ——
+  /// 她们不登记未保存判据，但知道自己是谁。
+  static String? _currentRoute(BuildContext context, String? from) {
+    if (from != null && from.isNotEmpty) return from;
+    if (_alive.isNotEmpty) return _alive.last;
+    return ModalRoute.of(context)?.settings.name;
   }
 
   static bool _hasUnsaved(String route) => _unsaved[route]?.call() ?? false;
 
+  /// 宿主自己的「准入规则」：返回 false 就拦下这次跳转（宿主负责提示）。
+  ///
+  /// **为什么是钩子，而不是 SDK 里写死一条**：译了么自家 App 有「必须先连上蓝牙
+  /// 外设，才能进同传 / 面对面」的规则 —— 麦克风常开时外放会被自己的麦录进下一句。
+  /// 但那是**我们产品的取舍，不是翻译能力的前提**：客户的 App 可能根本没有外设
+  /// 端口（`state.device == null`），写死在 SDK 里等于让那两页永久不可达。
+  ///
+  /// 所以做成默认 null 的钩子：不注入 = 不拦（客户零影响），注入 = 宿主说了算。
+  /// 宿主在 `main()` / App 的 `initState` 里赋值即可，跳转时会 `await` 它 ——
+  /// 允许里面弹对话框再返回。
+  static Future<bool> Function(BuildContext context, String target)? accessGate;
+
   /// 统一跳转。返回 true 表示实际发生了导航。
+  ///
+  /// [from] 是「我从哪一页发起」。非翻译页（历史 / 资源）必须传 —— 她们不登记
+  /// 未保存判据，光靠自登记栈推不出自己是谁；翻译页可省略。
   static Future<bool> go(
     BuildContext context,
     String target, {
     bool replacement = false,
     bool skipSaveConfirm = false,
+    String? from,
   }) async {
     // 平台门控：一期仅 Android（见 `KunjingAiPlatform` 的说明）。
     // 客户把包加进 iOS 工程时，这里挡住所有 SDK 内跳转 —— 否则一进页面就是
@@ -87,19 +144,23 @@ class AppNav {
       return false;
     }
 
+    // 1) 宿主准入（设备门控是其中一种）：**由宿主注入，SDK 不写死**。
+    //
+    // 译了么自家 App 的规则是「没连蓝牙外设不许进同传 / 面对面」，但这条不能写进
+    // SDK：客户 App 可能根本没有外设端口（`state.device == null`），写死等于把
+    // 这两页变成永久不可达 —— 功能直接消失，比串音严重得多。规则放在
+    // [accessGate]，默认 null = 不拦（客户零影响）；译了么在 App 的 `initState`
+    // 里注入（见 `flutter_app/lib/app/app.dart`）。
+    final gate = accessGate;
+    if (gate != null) {
+      if (!await gate(context, target)) return false;
+      // 钩子里通常要弹对话框：await 之后当前页可能已经不在栈上了。
+      if (!context.mounted) return false;
+    }
+
     final state = AppScope.of(context);
     final navigator = Navigator.of(context);
-    final current = ModalRoute.of(context)?.settings.name ?? AppRoutes.home;
-
-    // 1) 设备门控：**已删除**。
-    //
-    // 原来 listen / face 要求「先连上蓝牙外设」，理由是麦克风常开时外放会被自己
-    // 的麦克风录进下一句。但那是译了么自家 App 的取舍，不能当 SDK 的前置条件：
-    //   * 客户 App 可能根本没有外设端口（`state.device == null`），门控会把这两页
-    //     变成永久不可达 —— 功能直接消失，比串音严重得多；
-    //   * 真正要判的是「有没有外接音频」，而那个判断已经下沉到页面里按需做
-    //     （`hasExternalAudio()`，见 ListenPage._speakIfWired），不是导航层的职责。
-    // 对外接设备有要求时由页面提示用户戴耳机，不在门控处直接拦死。
+    final current = _currentRoute(context, from) ?? AppRoutes.home;
 
     // 3) 资源门控：只校验该屏真正依赖的包（TC-GD-02/03）
     final needs = resNeeds[target] ?? const <String>{};
@@ -122,23 +183,119 @@ class AppNav {
     }
 
     // 4) 未保存确认（TC-TX-06）
-    if (!skipSaveConfirm && translate.contains(current) && !translate.contains(target) && _hasUnsaved(current)) {
-      final save = await showSaveConfirm(context);
-      if (save == null) return false; // 点遮罩放弃离开
-      if (save == true && context.mounted) {
-        final custom = _savers[current];
-        if (custom != null) {
-          await custom();
-        } else {
-          _saveCurrent(context, state, current);
-        }
-        _onSaved[current]?.call();
-        if (!context.mounted) return false;
-        showProtoToast(context, context.t('toast.savedHist'));
-      }
+    if (!skipSaveConfirm &&
+        translate.contains(current) &&
+        !translate.contains(target) &&
+        !await _confirmLeave(context, state, current)) {
+      return false;
     }
 
     await _push(navigator, target, replacement: replacement);
+    return true;
+  }
+
+  /// 统一返回：先过保存确认，再出栈。返回 true 表示真的退出了当前页。
+  ///
+  /// **不再写死目标页**。原来四个翻译页 / 历史 / 资源页的返回箭头都是
+  /// `AppNav.go(context, AppRoutes.home, replacement: true)` —— 在译了么自家 App
+  /// 里没问题（`/s-home` 一定注册着），但在客户壳里 `/s-home` 根本不存在，
+  /// 一点返回就是「Could not find a generator for route」。
+  ///
+  /// 出栈回到谁由「进入 SDK 的那一次 push」决定，那本来是宿主的栈，
+  /// 我们只负责退一层。顺带修好一个现存 bug：从听译页进历史、再点返回，
+  /// 原来跳的是首页而不是回听译页。
+  static Future<bool> back(
+    BuildContext context, {
+    String? from,
+    bool skipSaveConfirm = false,
+  }) async {
+    if (!KunjingAiPlatform.isSupported) {
+      showProtoToast(context, context.t('toast.androidOnly'));
+      return false;
+    }
+
+    final state = AppScope.of(context);
+    final navigator = Navigator.of(context);
+    final current = _currentRoute(context, from);
+
+    if (!skipSaveConfirm &&
+        current != null &&
+        translate.contains(current) &&
+        !await _confirmLeave(context, state, current)) {
+      return false;
+    }
+    if (!context.mounted) return false;
+
+    // 用 pop 而不是 maybePop：四个翻译页都有 `PopScope(canPop: false)` 接管
+    // 返回做「离开前收尾」，maybePop 会立刻再触发一次它们的 `_leavePage`，
+    // 绕回本方法 —— 无限套娃。PopScope 只拦系统返回，拦不住显式 pop。
+    if (!navigator.canPop()) return false;
+    navigator.pop();
+    return true;
+  }
+
+  /// 宿主退出 SDK 时的收尾（客户的「退出离线翻译」按钮调它）。
+  ///
+  /// **不动导航栈** —— 客户在自己的页面上调用，栈归客户管。这里只做三件事：
+  ///   1. 停栈顶翻译页的采集（麦克风 / 相机 / 播报）；
+  ///   2. 有未保存内容就直接存进历史（不问 —— 用户已经明确要走了，
+  ///      再弹窗就成了「点退出反被拦」）；
+  ///   3. 清掉自登记状态。
+  ///
+  /// 不调它会发生什么：麦克风一直被占着、当次录音文件不落盘。所以这一行
+  /// 写进了接入清单，不是可选项。
+  static Future<void> closeActive() async {
+    final route = activeRoute;
+    if (route == null) return;
+
+    final leave = _leavers[route];
+    if (leave != null) {
+      try {
+        await leave();
+      } catch (_) {
+        // 收尾失败也要继续往下走，否则「退出」会被一个异常卡住。
+      }
+    }
+
+    if (_hasUnsaved(route)) {
+      // 只有页面自己提供异步保存时才可用：默认桩保存要 context，这里没有。
+      final custom = _savers[route];
+      if (custom != null) {
+        try {
+          await custom();
+          _onSaved[route]?.call();
+        } catch (_) {}
+      }
+    }
+  }
+
+  /// 未保存确认。返回 true 表示可以继续离开，false 表示用户取消了离开。
+  ///
+  /// [silent] 时不弹窗、直接保存（[closeActive] 用）。
+  static Future<bool> _confirmLeave(
+    BuildContext context,
+    AppState state,
+    String route, {
+    bool silent = false,
+  }) async {
+    if (!_hasUnsaved(route)) return true;
+
+    if (!silent) {
+      final save = await showSaveConfirm(context);
+      if (save == null) return false; // 点遮罩放弃离开
+      if (save == false) return true; // 选「不保存」：照样走，只是不写历史
+      if (!context.mounted) return false;
+    }
+
+    final custom = _savers[route];
+    if (custom != null) {
+      await custom();
+    } else {
+      _saveCurrent(context, state, route);
+    }
+    _onSaved[route]?.call();
+    if (!context.mounted) return false;
+    if (!silent) showProtoToast(context, context.t('toast.savedHist'));
     return true;
   }
 

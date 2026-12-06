@@ -377,7 +377,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
       body: SafeArea(top: false,
         child: Column(
           children: [
-            ProtoTopNav(title: context.t('res.title'), routeName: AppRoutes.home),
+            ProtoTopNav(title: context.t('res.title'), from: AppRoutes.resources),
             Expanded(
               child: AnimatedBuilder(
                 animation: _state,
@@ -1144,7 +1144,7 @@ class _LangBtn extends StatelessWidget {
                 ProtoIconWidget(icon!, size: 13, color: Colors.white),
                 const SizedBox(width: 5),
               ],
-              Text(label, style: TextStyle(fontSize: 11, color: primary ? Colors.white : p.t2)),
+              Text(label, style: TextStyle(fontSize: 11, color: primary ? p.onAccent : p.t2)),
             ],
           ),
         ),
@@ -1185,9 +1185,9 @@ class _Btn extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (icon != null) ...[ProtoIconWidget(icon!, size: 13, color: primary ? Colors.white : p.t2), const SizedBox(width: 8)],
+              if (icon != null) ...[ProtoIconWidget(icon!, size: 13, color: primary ? p.onAccent : p.t2), const SizedBox(width: 8)],
               // 原型 .btn 为 letter-spacing:.02em
-              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: 0.24, color: primary ? Colors.white : p.t1)),
+              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: 0.24, color: primary ? p.onAccent : p.t1)),
             ],
           ),
         ),

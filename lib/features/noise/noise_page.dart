@@ -1,14 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:kunjingai_offline_translate/host.dart';
+import '../shell/app_tab_bar.dart';
 
-import '../../core/l10n/app_strings.dart';
 
-import '../../app/tokens.dart';
 import 'noise_audio.dart';
-import '../shared/proto_icon.dart';
-import '../shared/proto_scaffold.dart';
-import '../shared/proto_widgets.dart';
 
 /// 高保真原型 s-noise：白噪音两列网格 + 定时关闭四档 + 播放状态栏，1:1 还原。
 /// W12 接入真实出声（audioplayers / 本地合成）；此处先建 UI 与状态。
@@ -179,7 +176,7 @@ class _NoisePageState extends State<NoisePage> {
               ),
             ),
           ),
-          const ProtoTabBar(currentIndex: 1),
+          const AppTabBar(currentIndex: 1),
         ],
       ),
     );

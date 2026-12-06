@@ -7,6 +7,7 @@
 /// 对外只暴露三类东西：
 ///   * 配置：`KunjingAiBrand` / `KunjingAiGrid` / `KunjingAiConfig` / `KunjingAiTheme`
 ///   * 门面：`KunjingAiTranslateKit.initialize / wrap / configure / resetAppearance`
+///   * 进出：`KunjingAiRouter.open / back / close / clearHistory / clearResources`
 ///   * UI：`KunjingAiEntryGrid`（六宫格）+ 13 个 `KunjingAi*Page` 页面别名
 ///
 /// 页面一律以 `KunjingAi*Page` 别名导出（见 `src/api/pages.dart`），不用包内的
@@ -18,6 +19,7 @@ library;
 
 export 'src/api/kunjingai_config.dart';
 export 'src/api/kunjingai_platform.dart';
+export 'src/api/kunjingai_router.dart';
 export 'src/api/kunjingai_theme.dart';
 export 'src/api/kunjingai_translate_kit.dart';
 // 硬件解耦端口（决策 20）：客户要接耳机/眼镜就实现它，不接则六页按「无外设」跑。

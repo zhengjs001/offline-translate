@@ -30,6 +30,7 @@ import 'listen_queue.dart';
 import 'mic_health.dart';
 import 'listen_record_bar.dart';
 import 'listen_speak.dart';
+import '../shared/missing_lang.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
@@ -164,6 +165,19 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   final TranslatorEngine _mt = MlkitTranslatorEngine();
   late final PipelineA _pipeline = PipelineA(_mt);
 
+  /// 本页已经提示过「缺语言包」的语种。
+  ///
+  /// 同传是**连续流**：缺模型时每一句都失败，不节流的话弹窗会一句接一句
+  /// 往上盖，字幕彻底看不见。同一语种一次会话只打扰一次，用户点了「去下载」
+  /// 就等它下完（资源页 / 通知栏都有进度）。
+  final Set<String> _missingPrompted = <String>{};
+
+  void _promptMissingLang(String code) {
+    if (!mounted) return;
+    if (!_missingPrompted.add(code)) return;
+    unawaited(showMissingLangDialog(context, code));
+  }
+
   /// 自动播报队列（只有一格待播槽位，见 [ListenSpeak]）。
   ///
   /// 同声传译的产品定义是「听到译文」：只把字打在屏幕上，用户还得盯着看，
@@ -247,6 +261,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       AppRoutes.listen,
       () => _bubbles.isNotEmpty,
       onSave: _saveToHistory,
+      // 宿主从 SDK 外面退出时也要停麦 —— 否则退出去以后还在采。
+      onLeave: _teardown,
     );
     // 仅生成商店宣传图时（见 promo_shots.dart，release 默认关闭）填充示例对话；
     // 同时跳过 ASR 预热，避免底部出现「语音模型加载中…」这种临时态。
@@ -683,9 +699,14 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         sourceLang: pair.$1,
         targetLang: pair.$2,
       );
+      // 缺语种模型：原来这里只是把译文留空（气泡显示「—」），用户完全不知道
+      // 为什么没翻。现在弹窗点名缺的语言，并给「去下载」直接下它。
+      if (t.failure == TranslateFailure.modelMissing) {
+        _promptMissingLang(t.missingLang ?? pair.$2);
+      }
       mt = t.translation ?? '';
     } catch (_) {
-      // 无 GMS / 语种模型缺失：保留原文，译文留空由气泡占位。
+      // 无 GMS / 引擎异常：保留原文，译文留空由气泡占位。
     }
     if (!mounted) return;
     final text = mt.isEmpty ? '—' : mt;
@@ -1013,15 +1034,23 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     return _startFreshStream();
   }
 
+  /// 收尾：录音中就暂停（把已采到的尾巴冲到文件里）。**不做导航**。
+  ///
+  /// 与 [_leavePage] 分开，是因为宿主从 SDK 外面退出时也要停麦，
+  /// 但不该动宿主的导航栈（见 `KunjingAiRouter.close()`）。
+  Future<void> _teardown() async {
+    if (_recState == 'recording') await _pauseRecording();
+  }
+
   /// 离开页面（左上角返回 / 系统返回键）。
   ///
   /// 必须先暂停再走保存确认：确认框是盖在页面上的，不停麦克风的话用户对着框
   /// 说话会被继续录进去。用户点「取消」留在页面时停在「已暂停」，点一下就能
   /// 继续 —— 不做自动恢复，否则会变成「我明明取消了怎么还在录」。
   Future<void> _leavePage() async {
-    if (_recState == 'recording') await _pauseRecording();
+    await _teardown();
     if (!mounted) return;
-    await AppNav.go(context, AppRoutes.home, replacement: true);
+    await AppNav.back(context, from: AppRoutes.listen);
   }
 
   Future<void> _recognizeFileFallback() async {
@@ -1055,6 +1084,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
           sourceLang: pair.$1,
           targetLang: pair.$2,
         );
+        if (t.failure == TranslateFailure.modelMissing) {
+          _promptMissingLang(t.missingLang ?? pair.$2);
+        }
         mt = t.translation ?? '';
       } catch (_) {}
       if (!mounted) return;
@@ -1090,7 +1122,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
             children: [
               ProtoTopNav(
                 title: context.t('listen.title'),
-                routeName: AppRoutes.home,
+                from: AppRoutes.listen,
                 showConnBadge: true,
                 connected: AppScope.of(context).deviceConnected,
                 // 离开前先停麦克风，再让 AppNav 去弹保存确认。

@@ -4,11 +4,13 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/app_state.dart';
 import '../core/device_port.dart';
 import '../core/device_tier.dart';
+import '../core/l10n/app_strings.dart';
 import '../core/prefs.dart';
 import '../engine/legacy_migration.dart';
 import '../engine/model_downloader.dart';
@@ -183,9 +185,36 @@ class KunjingAiTranslateKit {
   /// 套了它，页面才会在状态变化时自动重画；不套也能跑（[AppScope.of] 会回落到
   /// 全局运行时），但下载进度、连接状态这些要靠宿主自己 rebuild 才会动。
   /// 所以文档里一律要求套 —— 一行代码换掉一整类「界面不刷新」的问题。
+  ///
+  /// **必须放在宿主 `MaterialApp` 里面**（`home:` 或 `builder:`）：里面的
+  /// `_LocaleSync` 要读宿主 locale 才能跟着切语言。放到 `runApp` 顶层不会报错，
+  /// 只是读不到 locale、联动静默失效。
   static Widget wrap({required Widget child}) {
-    return AppScope(state: state, child: child);
+    // 允许回落到全局运行时（与 [diagnostics] 同口径）：测试可以只塞一份
+    // `KunjingAiRuntime.state` 就验集成，不必为了包一层去跑整条原生装配。
+    final s = _state ?? KunjingAiRuntime.state;
+    if (s == null) {
+      throw StateError('还没装配：请先 `await KunjingAiTranslateKit.initialize()`。');
+    }
+    return AppScope(state: s, child: _LocaleSync(child: child));
   }
+
+  /// SDK 支持的界面语言，直接填进宿主 `MaterialApp.supportedLocales`。
+  ///
+  /// 顺序是 `[en, zh]`：宿主 locale 不在表里时 Flutter 回落**第一个**。
+  static const List<Locale> supportedLocales = AppStrings.supportedLocales;
+
+  /// 本地化代理，填进宿主 `MaterialApp.localizationsDelegates`。
+  ///
+  /// 四个都要：只给自己的 [AppStringsDelegate] 的话，SDK 文案是中文了，但
+  /// Material 自带控件（日期选择器、系统级弹窗按钮）还是英文 —— 客户一眼就能
+  /// 看出「这里面混了两种语言的组件」。
+  static const List<LocalizationsDelegate<dynamic>> localizationsDelegates = [
+    AppStringsDelegate(),
+    GlobalMaterialLocalizations.delegate,
+    GlobalWidgetsLocalizations.delegate,
+    GlobalCupertinoLocalizations.delegate,
+  ];
 
   /// 自检：把「这台机器上 SDK 到底什么状态」吐成一段 JSON。
   ///
@@ -246,15 +275,31 @@ class KunjingAiTranslateKit {
     }
   }
 
-  /// 更新品牌 / 宫格配置，当场生效。
+  /// 更新品牌 / 宫格 / 色板 / 顶栏配置，当场生效。
   ///
   /// 只传想改的那一项即可，未传的沿用上一次的值：
   /// ```dart
   /// KunjingAiTranslateKit.configure(brand: KunjingAiBrand(accent: Colors.teal));
   /// ```
-  static void configure({KunjingAiBrand? brand, KunjingAiGrid? grid}) {
+  ///
+  /// 四个维度分别管：
+  ///   * [brand]   —— 主色 / 字号刻度 / 深浅色
+  ///   * [grid]    —— 六宫格的列数、卡高、间距、圆角
+  ///   * [palette] —— 7 个底色与文字色（客户界面是纯黑 / 深灰时才需要）
+  ///   * [chrome]  —— 顶栏归谁画（客户自己画 AppBar 时传 `KunjingAiTopNav.none`）
+  static void configure({
+    KunjingAiBrand? brand,
+    KunjingAiGrid? grid,
+    KunjingAiPalette? palette,
+    KunjingAiChrome? chrome,
+  }) {
     KunjingAiTheme.apply(
-      KunjingAiTheme.config.value.copyWith(brand: brand, grid: grid),
+      KunjingAiTheme.config.value.copyWith(
+        brand: brand,
+        grid: grid,
+        palette: palette,
+        chrome: chrome,
+      ),
     );
   }
 
@@ -293,4 +338,46 @@ class KunjingAiTranslateKit {
     _initializing = null;
     KunjingAiRuntime.reset();
   }
+}
+
+/// 跟随宿主 `MaterialApp` 的 locale 切换界面语言。
+///
+/// 为什么不是给客户一个 `setUiLanguage()` 让他们自己调：客户 App 的语言是
+/// 系统设置（或他们自己的设置页）决定的，宿主只有一个真源。我们跟着走，
+/// 就不会出现「客户 App 切了英文，SDK 里还是中文」这种最难解释的状态。
+///
+/// 联动只做一件事：四个翻译屏的**源语言**改成新界面语言。界面是英文，
+/// 进来默认「英语 → 中文」，用户不用每屏再选一次。
+class _LocaleSync extends StatefulWidget {
+  const _LocaleSync({required this.child});
+
+  final Widget child;
+
+  @override
+  State<_LocaleSync> createState() => _LocaleSyncState();
+}
+
+class _LocaleSyncState extends State<_LocaleSync> {
+  String? _seen;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 取**解析后**的语言码：宿主 locale 是 es（我们只有 en/zh）时，这里已经是
+    // en —— 和界面文案用的同一口径，不会出现「界面英文、语种对按 es 算」。
+    final code = AppStrings.of(context).locale.languageCode;
+    final prev = _seen;
+    _seen = code;
+    // 首次挂载不联动：那会把用户上次手动选的语种对覆盖掉。
+    if (prev == null || prev == code) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // 落到帧外：didChangeDependencies 期间 notifyListeners 会撞上
+      // 「build 期间不能 setState」。
+      AppScope.of(context).syncDefaultLangPair(code);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }

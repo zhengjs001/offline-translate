@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../api/kunjingai_config.dart';
 import '../api/kunjingai_theme.dart';
 
 /// 1:1 对齐 高保真原型.html 的 CSS 变量（:root 深色 / html[data-theme="light"] 浅色）。
@@ -72,22 +73,30 @@ class Tokens {
 
   /// 从 BuildContext 读取当前主题下的原型色板。
   ///
-  /// 客户用 `KunjingAiBrand(accent: …)` 换过主色的话，这里**当场派生**整套强调色：
-  /// accentDeep 压暗 18%、accentSoft 10% 透明、accentLine 30% 透明。
-  /// 三个派生值直接对齐设计基线里的默认色（#2AA88F → #1F8A73 / 10% / 30%），
-  /// 所以不配品牌色时结果与 const 色板逐像素一致，golden 不会动。
+  /// 两件事按顺序发生，谁都没配时**直接返回 const 色板**（golden 因此一个像素都不动）：
+  ///   1. 客户给了 [KunjingAiPalette] → 逐个字段覆盖，缺的字段保持基线；
+  ///   2. 客户给了 `brand.accent` → 当场派生整套强调色（deep 压暗 18%、
+  ///      soft 10% 透明、line 30% 透明）。三个派生值对齐设计基线里的默认色
+  ///      （#2AA88F → #1F8A73 / 10% / 30%），所以不配品牌色时结果与 const 逐像素一致。
   static Palette of(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
     final base = dark ? Palette.dark : Palette.light;
-    final brand = KunjingAiTheme.config.value.brand.accent;
-    if (brand == null) return base;
-    return base.withAccent(brand);
+    final config = KunjingAiTheme.config.value;
+    final palette = config.palette;
+    var out = (palette == null || palette.isEmpty) ? base : base.merge(palette);
+    final brand = config.brand.accent;
+    if (brand != null) out = out.withAccent(brand);
+    return out;
   }
 }
 
 class Palette {
   final Color accent, accentDeep, accentSoft, accentLine;
   final Color bg, panel, panel2, card, card2, line, line2;
+
+  /// 弹窗 / 抽屉 / 浮层的面。默认与 [panel2] 同值 —— 原型里这两处本来就一个色，
+  /// 拆成两个字段只是为了让客户能单独抬高弹窗（追豆的弹窗比卡片亮一档）。
+  final Color elevated;
   final Color t1, t2, t3;
 
   const Palette({
@@ -100,12 +109,71 @@ class Palette {
     required this.panel2,
     required this.card,
     required this.card2,
+    required this.elevated,
     required this.line,
     required this.line2,
     required this.t1,
     required this.t2,
     required this.t3,
   });
+
+  /// 主色上的前景色（按钮文字 / 图标）。
+  ///
+  /// **不能写死白色**：客户主色可能是浅钢蓝（追豆 `#68A6C5`），白字只有
+  /// 2.76 : 1，实测在户外根本看不清；深字是 6.80 : 1。
+  ///
+  /// 判据用「白字对比度够不够」而不是「亮度阈值」：亮度阈值在
+  /// `#2AA88F`（默认主色，2.98 : 1）和浅蓝之间没有干净的分界，取 0.35 会把
+  /// 默认主色翻成深字 —— 整套界面变样。对比度 2.8 是三条实测色值共同的
+  /// 分界线（默认 2.98 白字 / VUB 3.64 白字 / 追豆 2.76 深字）。
+  Color get onAccent =>
+      _contrast(accent, const Color(0xFFFFFFFF)) >= 2.8
+          ? const Color(0xFFFFFFFF)
+          : const Color(0xFF111111);
+
+  /// WCAG 相对对比度（1~21）。
+  static double _contrast(Color a, Color b) {
+    final la = a.computeLuminance();
+    final lb = b.computeLuminance();
+    final hi = la > lb ? la : lb;
+    final lo = la > lb ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+  }
+
+  /// 往白色方向提亮。深色底上「浮起来一层」的标准做法。
+  static Color _lift(Color base, double amount) =>
+      Color.lerp(base, const Color(0xFFFFFFFF), amount)!;
+
+  /// 应用客户的色板覆盖。
+  ///
+  /// 派生链写死在这里，客户只给 7 个值就够了：
+  ///   * `bg` 给了 → `panel`（顶栏 / 底栏 / 抽屉面）跟着抬到 [elevated]，
+  ///     `panel2`（胶囊 / 输入框那种内凹底）由 `bg` 提亮 8%
+  ///   * `card` 给了 → `card2`（次级卡片）与 `elevated` 缺省时按它提亮
+  ///   * `line` 给了 → `line2` 跟同一个色（客户说「不要分隔线」时两处都不能留）
+  Palette merge(KunjingAiPalette o) {
+    final nBg = o.bg ?? bg;
+    final nCard = o.card ?? card;
+    final nElevated = o.elevated ?? (o.card != null ? _lift(nCard, 0.06) : elevated);
+    final nLine = o.line ?? line;
+    return Palette(
+      accent: accent,
+      accentDeep: accentDeep,
+      accentSoft: accentSoft,
+      accentLine: accentLine,
+      bg: nBg,
+      panel: o.bg != null ? nElevated : panel,
+      panel2: o.bg != null ? _lift(nBg, 0.08) : panel2,
+      card: nCard,
+      card2: o.card != null ? _lift(nCard, 0.06) : card2,
+      elevated: nElevated,
+      line: nLine,
+      line2: o.line != null ? nLine : line2,
+      t1: o.t1 ?? t1,
+      t2: o.t2 ?? t2,
+      t3: o.t3 ?? t3,
+    );
+  }
 
   /// 换主色，派生出与之匹配的 deep / soft / line。
   ///
@@ -122,6 +190,7 @@ class Palette {
       panel2: panel2,
       card: card,
       card2: card2,
+      elevated: elevated,
       line: line,
       line2: line2,
       t1: t1,
@@ -140,6 +209,7 @@ class Palette {
     panel2: Tokens.lightPanel2,
     card: Tokens.lightCard,
     card2: Tokens.lightCard2,
+    elevated: Tokens.lightPanel2,
     line: Tokens.lightLine,
     line2: Tokens.lightLine2,
     t1: Tokens.lightT1,
@@ -157,6 +227,7 @@ class Palette {
     panel2: Tokens.darkPanel2,
     card: Tokens.darkCard,
     card2: Tokens.darkCard2,
+    elevated: Tokens.darkPanel2,
     line: Tokens.darkLine,
     line2: Tokens.darkLine2,
     t1: Tokens.darkT1,

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:offline_translate/app/host_routes.dart';
 import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,6 +14,7 @@ import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/features/listen/listen_page.dart';
 import 'package:kunjingai_offline_translate/src/features/page_table.dart';
 import 'package:kunjingai_offline_translate/src/features/text/text_page.dart';
+import 'support/zh_app.dart';
 
 /// 交付面契约测试。
 ///
@@ -32,11 +34,8 @@ void main() {
   });
 
   group('页面表：SDK 自带的路由名 → 页面', () {
-    test('13 个屏幕常量全部在表内', () {
+    test('7 个翻译屏常量全部在表内', () {
       const all = <String>[
-        AppRoutes.home,
-        AppRoutes.noise,
-        AppRoutes.me,
         AppRoutes.listen,
         AppRoutes.text,
         AppRoutes.face,
@@ -44,11 +43,8 @@ void main() {
         AppRoutes.resources,
         AppRoutes.history,
         AppRoutes.historyDetail,
-        AppRoutes.about,
-        AppRoutes.contact,
-        AppRoutes.consent,
       ];
-      expect(all.length, 13, reason: '常量表加过屏幕就要同步改这里');
+      expect(all.length, 7, reason: '常量表加过屏幕就要同步改这里');
       for (final route in all) {
         expect(
           kunjingAiPageOf(route),
@@ -58,6 +54,29 @@ void main() {
       }
       // 一个路由只对应一个屏幕：常量不许重复，否则有屏永远进不去。
       expect(all.toSet().length, all.length);
+    });
+
+    test('首页与 App 壳的路由都**不在** SDK 表里', () {
+      // 这条是**故意的空洞**，不是漏了：
+      //   * 首页要带宿主自己的底栏，SDK 若在这里返回裸 `HomePage`，`AppNav`
+      //     会先命中它、绕过宿主 —— 表现就是「点了底栏的首页，底栏消失了」。
+      //   * 白噪音 / 我的 / 关于 / 联系 / 协议五屏是译了么自家 App 的产品，
+      //     已经搬到宿主（`lib/features/…`），客户拿到的 SDK 里不该有它们。
+      // 两条都靠 `AppNav` 的回落交给宿主的 onGenerateRoute。
+      for (final route in [
+        AppRoutes.home,
+        HostRoutes.noise,
+        HostRoutes.me,
+        HostRoutes.about,
+        HostRoutes.contact,
+        HostRoutes.consent,
+      ]) {
+        expect(
+          kunjingAiPageOf(route),
+          isNull,
+          reason: '$route 又被塞回 SDK 页面表了 —— 会绕过宿主的路由（首页底栏 / App 壳页面）',
+        );
+      }
     });
 
     test('表外路由返回 null（宿主自定义页走它自己的 pushNamed）', () {
@@ -88,7 +107,7 @@ void main() {
       KunjingAiRuntime.state = AppState();
 
       await tester.pumpWidget(
-        MaterialApp(
+        zhApp(
           // 刻意不写 onGenerateRoute / routes —— 正是客户最容易漏的一步
           home: const Scaffold(
             body: Padding(
@@ -98,6 +117,8 @@ void main() {
           ),
         ),
       );
+      // 本地化代理是异步 load，首帧 Localizations 还是空壳 —— 多推一帧再断言。
+      await tester.pump();
 
       expect(find.text('文字翻译'), findsOneWidget);
       await tester.tap(find.text('文字翻译'));
@@ -120,8 +141,9 @@ void main() {
       KunjingAiRuntime.state = AppState();
 
       await tester.pumpWidget(
-        const MaterialApp(home: Scaffold(body: KunjingAiEntryGrid())),
+        zhApp(home: const Scaffold(body: KunjingAiEntryGrid())),
       );
+      await tester.pump();
 
       await tester.tap(find.text('同声听译'));
       await tester.pump();
@@ -135,12 +157,13 @@ void main() {
   });
 
   group('页面别名导出（客户写法三：自己画首页，只 push 页面）', () {
-    test('13 个别名都指向各自的页面类，且能直接当构造器用', () {
+    test('8 个别名都指向各自的页面类，且能直接当构造器用', () {
       // 别名 → 底层类名。页面增删必须同步改这张表与 pages.dart。
+      //
+      // 只有 8 个是**故意的**：白噪音 / 我的 / 关于 / 联系 / 协议五屏属于译了么
+      // 自家 App 的壳，已搬回宿主，客户拿到的契约里不该出现它们。
       const expected = <String, String>{
         'KunjingAiHomePage': 'HomePage',
-        'KunjingAiNoisePage': 'NoisePage',
-        'KunjingAiMePage': 'MePage',
         'KunjingAiListenPage': 'ListenPage',
         'KunjingAiTextPage': 'TextPage',
         'KunjingAiFacePage': 'FacePage',
@@ -148,14 +171,9 @@ void main() {
         'KunjingAiResourcesPage': 'ResourcesPage',
         'KunjingAiHistoryPage': 'HistoryPage',
         'KunjingAiHistoryDetailPage': 'HistoryDetailPage',
-        'KunjingAiAboutPage': 'AboutPage',
-        'KunjingAiContactPage': 'ContactPage',
-        'KunjingAiConsentPage': 'ConsentPage',
       };
       final built = <String, Widget>{
         'KunjingAiHomePage': const KunjingAiHomePage(),
-        'KunjingAiNoisePage': const KunjingAiNoisePage(),
-        'KunjingAiMePage': const KunjingAiMePage(),
         'KunjingAiListenPage': const KunjingAiListenPage(),
         'KunjingAiTextPage': const KunjingAiTextPage(),
         'KunjingAiFacePage': const KunjingAiFacePage(),
@@ -163,12 +181,9 @@ void main() {
         'KunjingAiResourcesPage': const KunjingAiResourcesPage(),
         'KunjingAiHistoryPage': const KunjingAiHistoryPage(),
         'KunjingAiHistoryDetailPage': const KunjingAiHistoryDetailPage(),
-        'KunjingAiAboutPage': const KunjingAiAboutPage(),
-        'KunjingAiContactPage': const KunjingAiContactPage(),
-        'KunjingAiConsentPage': const KunjingAiConsentPage(),
       };
 
-      expect(built.length, 13);
+      expect(built.length, 8);
       expect(built.length, expected.length);
       built.forEach((alias, page) {
         expect(
@@ -185,8 +200,6 @@ void main() {
     test('别名集合与页面表覆盖同一批屏幕（不多不少）', () {
       final pages = <Widget>[
         const KunjingAiHomePage(),
-        const KunjingAiNoisePage(),
-        const KunjingAiMePage(),
         const KunjingAiListenPage(),
         const KunjingAiTextPage(),
         const KunjingAiFacePage(),
@@ -194,17 +207,12 @@ void main() {
         const KunjingAiResourcesPage(),
         const KunjingAiHistoryPage(),
         const KunjingAiHistoryDetailPage(),
-        const KunjingAiAboutPage(),
-        const KunjingAiContactPage(),
-        const KunjingAiConsentPage(),
       ];
-      // 13 个不同的运行时类型 = 13 屏，没有别名指重复
-      expect(pages.map((p) => p.runtimeType).toSet().length, 13);
-      // 页面表里的每一个也都在别名集合里
+      // 8 个不同的运行时类型 = 8 屏，没有别名指重复
+      expect(pages.map((p) => p.runtimeType).toSet().length, 8);
+      // 页面表里的 7 个都必须在别名里；首页不在表里（由宿主拼底栏），
+      // 但**仍要有别名** —— 客户「自己画首页」时拿的就是它。
       const routes = <String>[
-        AppRoutes.home,
-        AppRoutes.noise,
-        AppRoutes.me,
         AppRoutes.listen,
         AppRoutes.text,
         AppRoutes.face,
@@ -212,12 +220,16 @@ void main() {
         AppRoutes.resources,
         AppRoutes.history,
         AppRoutes.historyDetail,
-        AppRoutes.about,
-        AppRoutes.contact,
-        AppRoutes.consent,
       ];
       final tableTypes = routes.map((r) => kunjingAiPageOf(r)!.runtimeType).toSet();
-      expect(tableTypes, pages.map((p) => p.runtimeType).toSet());
+      final aliasTypes = pages.map((p) => p.runtimeType).toSet();
+      expect(tableTypes.length, 7);
+      expect(aliasTypes.containsAll(tableTypes), isTrue, reason: '表里的屏必须有别名');
+      expect(
+        aliasTypes.difference(tableTypes).map((t) => t.toString()).toList(),
+        ['HomePage'],
+        reason: '别名比表多出来的只能是首页',
+      );
     });
 
     testWidgets('客户用自己的 MaterialPageRoute push 别名页面（不依赖 SDK 页面表）', (tester) async {
@@ -381,8 +393,8 @@ void main() {
       KunjingAiRuntime.state = AppState();
 
       await tester.pumpWidget(
-        const MaterialApp(
-          home: Scaffold(
+        zhApp(
+          home: const Scaffold(
             body: Padding(
               padding: EdgeInsets.all(16),
               child: KunjingAiEntryGrid(),
@@ -390,6 +402,7 @@ void main() {
           ),
         ),
       );
+      await tester.pump();
 
       // 置灰不是 IgnorePointer：点了要有反馈，否则用户以为界面卡死
       expect(find.byType(Opacity), findsWidgets);
@@ -547,6 +560,44 @@ void main() {
       state.attachDevice(null);
       expect(state.device, isNull);
       expect(port.listeners, 0, reason: '摘端口要连带摘监听，否则换端口时留着旧引用');
+    });
+  });
+
+  group('宿主准入钩子（AppNav.accessGate）', () {
+    tearDown(() => AppNav.accessGate = null);
+
+    test('SDK 默认不拦：钩子是 null，不带任何一家的产品规则', () {
+      // 译了么有「没连蓝牙不许进同传 / 面对面」的规则，但那是我们的取舍。
+      // 客户 App 可能根本没有外设端口，SDK 若写死这条，两页就永久不可达。
+      // 所以默认必须是 null —— 客户不注入 = 不拦，零影响。
+      expect(AppNav.accessGate, isNull);
+    });
+
+    testWidgets('宿主注入了就照办：返回 false 时不跳转', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // 已连接 + 资源就绪：排除掉资源门控，只观察准入钩子这一道
+      KunjingAiRuntime.state = AppState()..prepareReady();
+
+      final hit = <String>[];
+      AppNav.accessGate = (context, target) async {
+        hit.add(target);
+        return false; // 宿主自己已经提示过了
+      };
+
+      await tester.pumpWidget(
+        zhApp(home: const Scaffold(body: KunjingAiEntryGrid())),
+      );
+      await tester.pump();
+
+      await tester.tap(find.text('同声听译'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      expect(hit, [AppRoutes.listen], reason: '钩子该被调用一次，且带上目标路由');
+      expect(find.byType(ListenPage), findsNothing, reason: '宿主拒绝后不许进页面');
     });
   });
 }

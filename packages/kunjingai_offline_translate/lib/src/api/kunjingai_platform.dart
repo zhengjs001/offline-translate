@@ -9,7 +9,9 @@ import 'package:flutter/foundation.dart';
 ///
 /// 所以这里不做「假装支持」，而是明确判定，并在三处挡住：
 ///   1. `KunjingAiEntryGrid` 整块置灰，点了弹「仅支持 Android」；
-///   2. `AppNav.go` 拦截（客户自己 push 页面也走这条）；
+///   2. `AppNav.go` / `AppNav.back` 拦截 —— SDK 页面内所有按钮与返回都走它们；
+///      客户**自己** `Navigator.push` 推页时拦不住（那是宿主的导航，我们不插手），
+///      进来以后第一个按钮就会弹「仅支持 Android」；
 ///   3. `initialize()` 跳过原生装配（否则一启动就在通道上抛异常）。
 ///
 /// 为什么不用 `Platform.isAndroid`（`dart:io`）：widget 测试跑在桌面，

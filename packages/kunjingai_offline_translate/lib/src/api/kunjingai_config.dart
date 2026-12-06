@@ -118,19 +118,165 @@ class KunjingAiConfig {
   const KunjingAiConfig({
     this.brand = const KunjingAiBrand(),
     this.grid = const KunjingAiGrid(),
+    this.palette,
+    this.chrome = const KunjingAiChrome(),
   });
 
   final KunjingAiBrand brand;
   final KunjingAiGrid grid;
 
-  KunjingAiConfig copyWith({KunjingAiBrand? brand, KunjingAiGrid? grid}) {
-    return KunjingAiConfig(brand: brand ?? this.brand, grid: grid ?? this.grid);
+  /// 色板覆盖。null = 一个都不改（用 SDK 设计基线）。
+  ///
+  /// 每个字段单独可选：客户只给主色就不传它，只改卡片色就只传 [KunjingAiPalette.card]。
+  final KunjingAiPalette? palette;
+
+  /// 顶栏形态。默认 [KunjingAiTopNav.normal]（SDK 自己画顶栏）。
+  final KunjingAiChrome chrome;
+
+  KunjingAiConfig copyWith({
+    KunjingAiBrand? brand,
+    KunjingAiGrid? grid,
+    KunjingAiPalette? palette,
+    KunjingAiChrome? chrome,
+  }) {
+    return KunjingAiConfig(
+      brand: brand ?? this.brand,
+      grid: grid ?? this.grid,
+      palette: palette ?? this.palette,
+      chrome: chrome ?? this.chrome,
+    );
   }
 
   @override
   bool operator ==(Object other) =>
-      other is KunjingAiConfig && other.brand == brand && other.grid == grid;
+      other is KunjingAiConfig &&
+      other.brand == brand &&
+      other.grid == grid &&
+      other.palette == palette &&
+      other.chrome == chrome;
 
   @override
-  int get hashCode => Object.hash(brand, grid);
+  int get hashCode => Object.hash(brand, grid, palette, chrome);
+}
+
+/// 色板覆盖：7 个色。
+///
+/// **为什么不让客户传整套 `ThemeData`**：六页里 300+ 处颜色 / 间距 / 圆角是原型
+/// 1:1 的设计基线，塞进客户主题会把节奏一起打乱 —— 最后既不像原产品也不像
+/// 客户的 App。这里只开「界面是深是浅」那七个决定性的值。
+///
+/// 字段分三档，客户按自己 App 的实际结构给：
+///   * 底与面：[bg] 页面底、[card] 卡片面、[elevated] 弹窗 / 抽屉 / 浮层
+///   * 分隔：[line] 描边（很多客户的深色界面没有分隔线，传 `Colors.transparent`）
+///   * 文字三级：[t1] 主文、[t2] 次级、[t3] 弱化 / 占位
+///
+/// **不给的字段不会变成「透明」或「黑色」**，而是保持 SDK 设计基线 —— 所以
+/// 只改主色的客户完全可以不传这个对象。
+///
+/// 另外两个值**故意不开放**：
+///   * 主色在 [KunjingAiBrand.accent]（不属于「深色界面」这一组）
+///   * 胶囊 / 输入框那种「内凹」底由 [bg] 提亮 8% 派生 —— 客户不需要知道这一层，
+///     多一个参数只是多一个能填错的地方
+@immutable
+class KunjingAiPalette {
+  const KunjingAiPalette({
+    this.bg,
+    this.card,
+    this.elevated,
+    this.line,
+    this.t1,
+    this.t2,
+    this.t3,
+  });
+
+  /// 页面底色。
+  final Color? bg;
+
+  /// 卡片 / 列表行 / 输入区的面。
+  final Color? card;
+
+  /// 弹窗、底部抽屉、浮层的面。不传则按 [card] 提亮 6% 派生。
+  final Color? elevated;
+
+  /// 分隔线与描边。深色客户常常给 `Colors.transparent`（他们的界面靠留白分层）。
+  final Color? line;
+
+  /// 主文字。
+  final Color? t1;
+
+  /// 次级文字（说明、时间、单位）。
+  final Color? t2;
+
+  /// 弱化文字（占位符、未选中的图标）。
+  final Color? t3;
+
+  /// 一个字段都没给（等价于没配）。
+  bool get isEmpty =>
+      bg == null && card == null && elevated == null && line == null && t1 == null && t2 == null && t3 == null;
+
+  KunjingAiPalette copyWith({
+    Color? bg,
+    Color? card,
+    Color? elevated,
+    Color? line,
+    Color? t1,
+    Color? t2,
+    Color? t3,
+  }) {
+    return KunjingAiPalette(
+      bg: bg ?? this.bg,
+      card: card ?? this.card,
+      elevated: elevated ?? this.elevated,
+      line: line ?? this.line,
+      t1: t1 ?? this.t1,
+      t2: t2 ?? this.t2,
+      t3: t3 ?? this.t3,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is KunjingAiPalette &&
+      other.bg == bg &&
+      other.card == card &&
+      other.elevated == elevated &&
+      other.line == line &&
+      other.t1 == t1 &&
+      other.t2 == t2 &&
+      other.t3 == t3;
+
+  @override
+  int get hashCode => Object.hash(bg, card, elevated, line, t1, t2, t3);
+}
+
+/// 顶栏形态。
+///
+/// 决定「顶部那一条栏和它那 52px 留白」由谁负责：
+///   * [normal]  —— SDK 画（现状）。栏底铺 [Palette.panel]、1px 分隔线、32×32
+///     方块返回。这是译了么自家 App 的样子。
+///   * [minimal] —— SDK 只画一根细箭头，透明底、无分隔线，留白改成状态栏高度 + 8。
+///     客户 App 已经有标题栏、只想让返回键回到自己语境时用。
+///   * [none]    —— **整条顶栏连同 52px 留白一起消失**，SDK 连顶部安全区都不管。
+///     客户自己画 AppBar 的必选项（否则客户 AppBar 下面会多出一条空白）。
+///
+/// `none` 的代价写在这里：SDK 不再规避状态栏与刘海。语音两屏要全屏推时，客户
+/// 得自己套 `SafeArea`（见方案 §2.3 第 4 步）—— 这也是为什么参数保持 8 个、
+/// 不做「按屏覆盖」。
+enum KunjingAiTopNav { normal, minimal, none }
+
+/// 顶栏 / 外壳配置。
+@immutable
+class KunjingAiChrome {
+  const KunjingAiChrome({this.topNav = KunjingAiTopNav.normal});
+
+  final KunjingAiTopNav topNav;
+
+  KunjingAiChrome copyWith({KunjingAiTopNav? topNav}) =>
+      KunjingAiChrome(topNav: topNav ?? this.topNav);
+
+  @override
+  bool operator ==(Object other) => other is KunjingAiChrome && other.topNav == topNav;
+
+  @override
+  int get hashCode => topNav.hashCode;
 }

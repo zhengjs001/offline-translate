@@ -1,17 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:kunjingai_offline_translate/host.dart';
+import '../shell/app_tab_bar.dart';
+import '../../app/host_routes.dart';
 
-import '../../app/routes.dart';
-import '../../app/tokens.dart';
-import '../../core/app_nav.dart';
-import '../../core/app_state.dart';
-import '../../core/app_wipe.dart';
-import '../../core/l10n/app_strings.dart';
-import '../../engine/tts/tts_service.dart';
-import '../shared/proto_dialogs.dart';
-import '../shared/proto_icon.dart';
-import '../shared/proto_scaffold.dart';
 
 /// 高保真原型 s-me：设置列表（外观 / 语言 / 清理缓存 / 关于 / 联系我们），1:1 还原。
 ///
@@ -110,15 +103,15 @@ class _MePageState extends State<MePage> {
                           _Row(icon: 'palette', label: context.t('me.theme'), value: themeLabel, p: p, divider: true, onTap: () => _pickTheme(context, state)),
                           _Row(icon: 'globe', label: context.t('me.language'), value: langLabel, p: p, divider: true, onTap: () => _pickAppLang(context, state)),
                           _Row(icon: 'trash', label: context.t('me.cache'), value: state.cacheSize, p: p, divider: true, onTap: () => _confirmClearCache(state)),
-                          _Row(icon: 'doc', label: context.t('me.about'), p: p, divider: true, onTap: () => AppNav.go(context, AppRoutes.about)),
-                          _Row(icon: 'mail', label: context.t('me.contact'), p: p, onTap: () => AppNav.go(context, AppRoutes.contact)),
+                          _Row(icon: 'doc', label: context.t('me.about'), p: p, divider: true, onTap: () => AppNav.go(context, HostRoutes.about)),
+                          _Row(icon: 'mail', label: context.t('me.contact'), p: p, onTap: () => AppNav.go(context, HostRoutes.contact)),
                         ],
                       ),
                     ),
                   ),
                 ),
               ),
-              const ProtoTabBar(currentIndex: 2),
+              const AppTabBar(currentIndex: 2),
             ],
           ),
         );
@@ -219,7 +212,7 @@ class _MePageState extends State<MePage> {
     if (!mounted) return;
     // 回到同意页：栈里其他页面全部丢弃，否则首页 / 资源页还留着刚才的内存状态。
     // 用户看到的就是「重新打开 App」——协议要重新同意、模型要重新下载。
-    await AppNav.resetTo(context, AppRoutes.consent);
+    await AppNav.resetTo(context, HostRoutes.consent);
   }
 }
 

@@ -3,15 +3,9 @@ import 'dart:io' show Platform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:kunjingai_offline_translate/host.dart';
 
-import '../../app/routes.dart';
-import '../../core/app_nav.dart';
-import '../../app/tokens.dart';
-import '../../core/app_links.dart';
-import '../../core/app_state.dart';
-import '../../core/l10n/app_strings.dart';
 import '../about/legal_page.dart';
-import '../shared/proto_icon.dart';
 
 /// 首次启动的协议弹窗（一句告知 + 两个按钮，不做勾选框）。
 ///
@@ -256,7 +250,7 @@ class _DialogBtn extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  color: primary ? Colors.white : p.t1,
+                  color: primary ? p.onAccent : p.t1,
                 ),
               ),
       ),

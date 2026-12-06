@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 
+import 'skins.dart';
+
 /// Demo 附加件：**品牌调节面板 + 自检页**。
 ///
 /// 这个文件**不是集成必需的**。客户接入照 `main.dart` 那三步就够了；
@@ -12,6 +14,9 @@ import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 ///      客户提「主色换成我们的蓝、字再大一点」时，不用改代码就能给结论；
 ///   2. 一键调 `KunjingAiTranslateKit.diagnostics()` 并把 JSON 复制走 ——
 ///      报障时客户截这一屏，能一次回答 80% 的问题。
+///
+/// 调参是**叠在当前皮肤之上**的：进来时的初值就是那套客户的原始参数，
+/// 面板里的「恢复默认」回到该皮肤，不是回到 SDK 基线（见 [_reset]）。
 class DemoPanelPage extends StatefulWidget {
   const DemoPanelPage({super.key});
 
@@ -23,7 +28,8 @@ class _DemoPanelPageState extends State<DemoPanelPage> {
   /// 客户品牌色候选。null = SDK 默认色（译了么蓝）。
   static const _accents = <(String, Color?)>[
     ('SDK 默认', null),
-    ('蓝', Color(0xFF2F6BE4)),
+    ('VUB 蓝', Color(0xFF0A84FF)),
+    ('追豆钢蓝', Color(0xFF68A6C5)),
     ('青绿', Color(0xFF2AA88F)),
     ('橙', Color(0xFFE8833A)),
     ('红', Color(0xFFE5484D)),
@@ -37,30 +43,60 @@ class _DemoPanelPageState extends State<DemoPanelPage> {
   double _gap = 14;
   double _radius = 22;
 
+  /// 进来时那套皮肤的原始参数 —— 「恢复默认」回这里。
+  late final DemoSkin _skin;
+
+  @override
+  void initState() {
+    super.initState();
+    _skin = currentSkin.value;
+    _accent = _skin.config.brand.accent;
+    _fontScale = _skin.config.brand.fontScale;
+    _columns = _skin.config.grid.columns;
+    _tileHeight = _skin.config.grid.tileHeight;
+    _gap = _skin.config.grid.gap;
+    _radius = _skin.config.grid.radius;
+  }
+
   /// 每次拖动都真的写进 SDK 的全局配置 —— 面板里看到的与实际页面一致，
   /// 不是另画一个预览（那样迟早出现「面板里好看、真页面不这样」）。
+  ///
+  /// **基于当前皮肤改**，不能凭空造一份 `KunjingAiConfig`：`copyWith` 的
+  /// null 语义是「沿用上一次」，直接 `configure(brand: ...)` 会把 VUB 的蓝
+  /// 抹回基线绿、把深色板留在原地配一个浅色主色。
   void _apply() {
-    KunjingAiTranslateKit.configure(
-      brand: KunjingAiBrand(accent: _accent, fontScale: _fontScale),
-      grid: KunjingAiGrid(
-        columns: _columns,
-        tileHeight: _tileHeight,
-        gap: _gap,
-        radius: _radius,
+    final base = _skin.config;
+    KunjingAiTheme.apply(
+      base.copyWith(
+        brand: KunjingAiBrand(
+          accent: _accent,
+          fontScale: _fontScale,
+          brightness: base.brand.brightness,
+        ),
+        grid: KunjingAiGrid(
+          columns: _columns,
+          tileHeight: _tileHeight,
+          gap: _gap,
+          radius: _radius,
+        ),
       ),
     );
     setState(() {});
   }
 
+  /// 回到**这套皮肤**的原始参数（不是回到 SDK 基线）。
+  ///
+  /// 用 `useSkin` 全量替换，而不是 `resetAppearance()`：后者会连色板一起清掉，
+  /// 深色壳里只剩一个「白底 + 深色文字」的混搭界面。
   void _reset() {
-    KunjingAiTranslateKit.resetAppearance();
+    useSkin(_skin);
     setState(() {
-      _accent = null;
-      _fontScale = 1.0;
-      _columns = 2;
-      _tileHeight = 99.5;
-      _gap = 14;
-      _radius = 22;
+      _accent = _skin.config.brand.accent;
+      _fontScale = _skin.config.brand.fontScale;
+      _columns = _skin.config.grid.columns;
+      _tileHeight = _skin.config.grid.tileHeight;
+      _gap = _skin.config.grid.gap;
+      _radius = _skin.config.grid.radius;
     });
   }
 
@@ -87,12 +123,15 @@ class _DemoPanelPageState extends State<DemoPanelPage> {
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
         children: [
-          const Text(
-            '这里改的每一项都会立刻写进 SDK 的全局配置，下面预览与真实页面同步。\n'
-            '客户 App 里不需要这个页面，它的用途是谈外观、和排障。',
-            style: TextStyle(fontSize: 12, color: Colors.black54),
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Text(
+              '这里改的每一项都会立刻写进 SDK 的全局配置，下面预览与真实页面同步。\n'
+              '初值取自当前外观「${_skin.name}」，右上角 ↺ 就是回到它。\n'
+              '客户 App 里不需要这个页面，它的用途是谈外观、和排障。',
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(height: 1.5),
+            ),
           ),
-          const SizedBox(height: 16),
           _label('主色（只影响按钮 / 选中态 / 进度条，背景与正文不动）'),
           Wrap(
             spacing: 10,
@@ -199,7 +238,9 @@ class _Swatch extends StatelessWidget {
           color: c.withValues(alpha: selected ? 0.16 : 0.06),
           borderRadius: BorderRadius.circular(10),
           border: Border.all(
-            color: selected ? c : Colors.black12,
+            color: selected
+                ? c
+                : Theme.of(context).colorScheme.outlineVariant,
             width: selected ? 2 : 1,
           ),
         ),

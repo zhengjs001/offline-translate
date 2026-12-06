@@ -1,6 +1,6 @@
 # 昆靖 AI 离线翻译 SDK（`kunjingai_offline_translate`）
 
-把「译了么」的**全部 13 屏**与端侧引擎（离线 ASR / 离线 TTS / 离线机器翻译 / ML Kit 文字与拍照）
+把「译了么」的**8 屏翻译能力**与端侧引擎（离线 ASR / 离线 TTS / 离线机器翻译 / ML Kit 文字与拍照）
 打成一个 Flutter 包。客户 App 加一条依赖、写十行代码，就有离线翻译能力 —— 不需要写原生、
 不需要配路由、不需要往自己的 `AndroidManifest.xml` 抄权限。
 
@@ -76,7 +76,7 @@ class MyApp extends StatelessWidget {
 > ```dart
 > Navigator.of(context).push(MaterialPageRoute(builder: (_) => const KunjingAiListenPage()));
 > ```
-> 13 个页面都以 `KunjingAi*Page` 别名导出（`KunjingAiTextPage`、`KunjingAiFacePage`、
+> 8 个页面都以 `KunjingAi*Page` 别名导出（`KunjingAiTextPage`、`KunjingAiFacePage`、
 > `KunjingAiResourcesPage`……），全部是无参 `const` 构造。唯一例外是
 > `KunjingAiHistoryDetailPage`：它读 `AppState.selectedHistory`，正常路径是从历史页
 > 点进去；单独 push 会显示上一次缓存的记录。
@@ -147,7 +147,9 @@ debugPrint(report);   // 客服让客户截图这一屏，能回答 80% 的报�
 - **仅 Android。** iOS 上入口置灰 + 提示，不崩；但功能不可用。
 - **无授权校验。** 本期不带许可证 / 到期 / 包名白名单任何机制。交付即全量可用，靠合同约束。
 - **不导出内部类型。** 包内的 `engine` / `core` / 共享组件一律不外泄，客户只拿到
-  `KunjingAiBrand`、`KunjingAiGrid`、`KunjingAiTranslateKit`、`KunjingAiEntryGrid` 与 13 个页面别名。
+  `KunjingAiBrand`、`KunjingAiGrid`、`KunjingAiTranslateKit`、`KunjingAiEntryGrid` 与 8 个页面别名。
+- **不含别人的 App 壳。** 白噪音、我的、关于、联系我们、隐私协议这五屏是译了么自家 App 的
+  产品，归宿主，客户包里没有它们 —— 那些页里写的是我们的公司名和客服邮箱。
 - **蓝牙不进 SDK。** 客户要接硬件就实现 `DevicePort`；不接就是「没有外接设备」，首页设备卡自动降级。
 - **只改外观，不改版式。** 六页的间距 / 圆角 / 布局是原型 1:1 基线，只开放主色与字号刻度。
 
@@ -160,7 +162,7 @@ lib/
   kunjingai_offline_translate.dart   # 唯一 import 入口（只导出对外契约）
   src/api/                           # 配置、门面、页面别名 —— 客户唯一该看的目录
   src/engine/ src/core/              # 内部实现，随时重构，勿依赖
-  src/features/                      # 13 屏
+  src/features/                      # 8 屏（六个翻译页 + 首页 + 历史详情）
 android/                             # AAR：清单、前台服务、原生通道
 assets/index/stable.json             # 资源包索引（含固定 commit）
 example/                             # 空壳客户工程：只有一条依赖 + 38 行 main

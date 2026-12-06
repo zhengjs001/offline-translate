@@ -64,6 +64,38 @@ void main() {
     });
   });
 
+  group('batchDownload（门控「去下载」的实际动作）', () {
+    test('暂停中的包必须续上，不能被跳过', () {
+      final state = AppState();
+      addTearDown(state.dispose);
+
+      state.startDownload('asr');
+      state.pause('asr');
+      expect(state.status('asr'), PkgStatus.paused);
+
+      // 用户路径：资源页暂停 → 回首页点同传 → 门控弹窗 → 点「去下载」。
+      state.batchDownload();
+      expect(state.status('asr'), PkgStatus.downloading,
+          reason: '「去下载」的语义是「让它继续下」，只处理 idle 会让暂停的包原地不动');
+
+      // 桩 ticker 会跑，推进到 done 自行收尾，避免 pending timer。
+      state.cancelDownload('asr');
+    });
+
+    test('已完成的包不会被重新拉回下载中', () {
+      final state = AppState();
+      addTearDown(state.dispose);
+
+      state.prepareReady();
+      expect(state.status('asr'), PkgStatus.done);
+
+      state.batchDownload();
+      expect(state.status('asr'), PkgStatus.done);
+      expect(state.status('tts'), PkgStatus.done);
+      expect(state.resourcesReady, isTrue);
+    });
+  });
+
   group('PkgProgress widget（原型 .pkg-meta）', () {
     Future<void> pumpProgress(WidgetTester tester, {required int mb}) async {
       tester.view.physicalSize = const Size(390, 900);

@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/router.dart';
 
 import 'package:offline_translate/app/app.dart';
+import 'package:offline_translate/app/host_routes.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 
@@ -18,12 +19,12 @@ Future<void> pumpApp(WidgetTester tester) async {
 }
 
 void main() {
-  test('13 条路由全部瞬时换屏，进出动画时长均为 0', () {
+  test('12 条路由全部瞬时换屏，进出动画时长均为 0', () {
     const names = [
-      AppRoutes.home, AppRoutes.noise, AppRoutes.me,
+      AppRoutes.home, HostRoutes.noise, HostRoutes.me,
       AppRoutes.listen, AppRoutes.text, AppRoutes.face, AppRoutes.camera,
       AppRoutes.resources, AppRoutes.history, AppRoutes.historyDetail,
-      AppRoutes.about, AppRoutes.contact,
+      HostRoutes.about, HostRoutes.contact,
     ];
     for (final name in names) {
       final route = AppRouter.onGenerateRoute(RouteSettings(name: name));

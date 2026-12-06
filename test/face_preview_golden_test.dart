@@ -16,6 +16,7 @@ import 'package:kunjingai_offline_translate/src/app/tokens.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_scaffold.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_widgets.dart';
+import 'support/zh_app.dart';
 
 /// 把系统中文字体注册成 Roboto（Flutter 默认族），否则测试环境里
 /// 所有汉字都会渲染成方块，出的图没有任何参考价值。
@@ -363,7 +364,8 @@ class FacePreview extends StatelessWidget {
 }
 
 Widget _app(FacePreviewState state) {
-  return MaterialApp(
+  // 宣传图固定中文：SDK 的文案跟随宿主 locale，不钉住的话基线图会整片糊掉。
+  return zhApp(
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       fontFamily: 'Roboto',

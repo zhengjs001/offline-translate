@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:offline_translate/app/app.dart';
+import 'package:offline_translate/app/host_routes.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 
 /// W5 多尺寸自适应复查（TC-AD-01/02/03）。
@@ -17,8 +18,8 @@ void main() {
 
   const routes = <String, String>{
     'home': AppRoutes.home,
-    'noise': AppRoutes.noise,
-    'me': AppRoutes.me,
+    'noise': HostRoutes.noise,
+    'me': HostRoutes.me,
     'listen': AppRoutes.listen,
     'text': AppRoutes.text,
     'face': AppRoutes.face,
@@ -26,8 +27,8 @@ void main() {
     'resources': AppRoutes.resources,
     'history': AppRoutes.history,
     'history_detail': AppRoutes.historyDetail,
-    'about': AppRoutes.about,
-    'contact': AppRoutes.contact,
+    'about': HostRoutes.about,
+    'contact': HostRoutes.contact,
   };
 
   for (final vp in viewports.entries) {
@@ -57,7 +58,7 @@ void main() {
       await tester.pumpWidget(const OfflineTranslateApp(skipConsent: true));
       await tester.pump();
 
-      for (final route in [AppRoutes.home, AppRoutes.noise, AppRoutes.resources, AppRoutes.history]) {
+      for (final route in [AppRoutes.home, HostRoutes.noise, AppRoutes.resources, AppRoutes.history]) {
         await tester.pushNamedAndSettle(route);
         final scrollables = find.byType(Scrollable);
         if (scrollables.evaluate().isNotEmpty) {
