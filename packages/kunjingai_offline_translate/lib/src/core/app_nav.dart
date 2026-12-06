@@ -144,6 +144,14 @@ class AppNav {
       return false;
     }
 
+    // 语音两屏在 iOS 上要等 `kunjingai/mic` / `kunjingai/melo` 就绪。
+    // 拦在导航层而不是页面里：宿主自己 `Navigator.push` 推页时拦不住，
+    // 但进去以后第一个按钮（麦克风）就会踩到未实现的通道并闪退。
+    if (devRequired.contains(target) && !KunjingAiPlatform.voiceSupported) {
+      showProtoToast(context, context.t('toast.iosAdapting'));
+      return false;
+    }
+
     // 1) 宿主准入（设备门控是其中一种）：**由宿主注入，SDK 不写死**。
     //
     // 译了么自家 App 的规则是「没连蓝牙外设不许进同传 / 面对面」，但这条不能写进

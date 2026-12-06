@@ -54,6 +54,12 @@ export 'src/features/resources/resources_page.dart' show ResourcesPage;
 export 'src/features/history/history_page.dart' show HistoryPage;
 export 'src/features/history/history_detail_page.dart' show HistoryDetailPage;
 
+/// 隐藏自检页（宿主专用，不进客户契约）。
+///
+/// 入口在「关于」页版本号连点 7 次。iOS 这条线没有 Xcode、看不到控制台，
+/// 通道是否注册、内存够不够、模型在不在盘上，全靠这一页给出实测值。
+export 'src/features/diag/self_check_page.dart' show SelfCheckPage;
+
 // ---- 宿主自建页面要用的骨架件 ----
 //
 // 那五页虽然搬走了，但视觉骨架（图标表、顶栏、分节标题、弹窗）是 SDK 的设计基线，

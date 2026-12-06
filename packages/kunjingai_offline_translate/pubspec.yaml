@@ -61,6 +61,10 @@ flutter:
       android:
         package: com.kunjingai.offlinetranslate.plugin
         pluginClass: KunjingAiPlugin
+      # iOS 载体（M1 起）：四个通道的 Swift 实现在 ios/Classes。
+      # 通道名与安卓逐字一致，Dart 侧不做平台分支。
+      ios:
+        pluginClass: KunjingAiPlugin
 
   # 注意：包内资源在宿主侧必须带包前缀访问，即 `packages/kunjingai_offline_translate/...`，
   # 写 `assets/...` 会编译期通过、运行期才报找不到（07 §4.5）。

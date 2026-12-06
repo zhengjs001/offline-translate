@@ -57,10 +57,12 @@ class KunjingAiEntryGrid extends StatelessWidget {
       builder: (context, cfg) {
         final p = Tokens.of(context);
         final g = cfg.grid;
-        // 一期仅 Android：非 Android 平台不放行，置灰 + 点击提示。
-        // 不这样做的话，客户把包加进 iOS 工程能编过，一进页面就
-        // MissingPluginException（四个通道 iOS 侧一个都没有）。
-        final enabled = KunjingAiPlatform.isSupported;
+        // 按**逐项能力**判定，不再整块置灰。
+        //
+        // M1 之前是「非 Android 全灰 + 弹『仅支持 Android』」。现在 iOS 有原生
+        // 实现、文字/拍照走 ML Kit 的 iOS pod 本来就能用，整块置灰反而把能用
+        // 的功能一起关掉了。只有依赖 `mic` / `melo` 通道的语音两屏要单独挡。
+        final platformOk = KunjingAiPlatform.isSupported;
         final grid = GridView.builder(
           shrinkWrap: true,
           // 显式锁死，避免部分机型上 GridView 被当 primary scroll view 自动套状态栏 inset。
@@ -75,20 +77,32 @@ class KunjingAiEntryGrid extends StatelessWidget {
             crossAxisSpacing: g.gap,
             mainAxisExtent: g.tileHeight,
           ),
-          itemBuilder: (context, i) => _Tile(
-            item: items[i],
-            index: i,
-            palette: p,
-            radius: g.radius,
-            onTap: onTap,
-            enabled: enabled,
-          ),
+          itemBuilder: (context, i) {
+            final route = items[i].$3;
+            // null = 可点；非 null = 点了要弹这个 key。
+            final String? blockKey = !platformOk
+                ? 'toast.androidOnly'
+                : (_isVoiceRoute(route) && !KunjingAiPlatform.voiceSupported)
+                    ? 'toast.iosAdapting'
+                    : null;
+            return _Tile(
+              item: items[i],
+              index: i,
+              palette: p,
+              radius: g.radius,
+              onTap: onTap,
+              blockKey: blockKey,
+            );
+          },
         );
         // 置灰但不改成 IgnorePointer：点了要能弹提示，否则用户以为界面卡死。
-        return enabled ? grid : Opacity(opacity: 0.45, child: grid);
+        return grid;
       },
     );
   }
+
+  /// 语音两屏（依赖 mic / melo 通道）。
+  static bool _isVoiceRoute(String route) => route == AppRoutes.listen || route == AppRoutes.face;
 }
 
 class _Tile extends StatelessWidget {
@@ -98,7 +112,7 @@ class _Tile extends StatelessWidget {
     required this.palette,
     required this.radius,
     this.onTap,
-    this.enabled = true,
+    this.blockKey,
   });
 
   final (String icon, String labelKey, String route) item;
@@ -107,27 +121,34 @@ class _Tile extends StatelessWidget {
   final double radius;
   final void Function(BuildContext context, String route, int index)? onTap;
 
-  /// 平台是否在支持范围内（一期只有 Android）。
-  final bool enabled;
+  /// 不可点的原因（i18n key）；null = 可点。
+  ///
+  /// 用「原因」而不是布尔，是因为两种不可点的说法完全不同：
+  /// 平台压根没有实现 vs 平台有实现但这个功能还在适配。混成一句布尔，
+  /// iOS 包上就会继续显示「仅支持 Android」—— 审核最容易揪住的一句话。
+  final String? blockKey;
 
   @override
   Widget build(BuildContext context) {
     final p = palette;
-    return GestureDetector(
-      onTap: () {
-        if (!enabled) {
-          showProtoToast(context, context.t('toast.androidOnly'));
-          return;
-        }
-        final custom = onTap;
-        if (custom != null) {
-          custom(context, item.$3, index);
-          return;
-        }
-        // 默认：交给 AppNav 统一处理（资源门控 + 未保存确认都在这条链上）。
-        AppNav.go(context, item.$3);
-      },
-      child: Container(
+    final blocked = blockKey != null;
+    return Opacity(
+      opacity: blocked ? 0.45 : 1,
+      child: GestureDetector(
+        onTap: () {
+          if (blocked) {
+            showProtoToast(context, context.t(blockKey!));
+            return;
+          }
+          final custom = onTap;
+          if (custom != null) {
+            custom(context, item.$3, index);
+            return;
+          }
+          // 默认：交给 AppNav 统一处理（资源门控 + 未保存确认都在这条链上）。
+          AppNav.go(context, item.$3);
+        },
+        child: Container(
         padding: const EdgeInsets.fromLTRB(10, 22, 10, 20),
         decoration: BoxDecoration(
           color: p.card,
@@ -150,6 +171,7 @@ class _Tile extends StatelessWidget {
               ),
             ),
           ],
+        ),
         ),
       ),
     );

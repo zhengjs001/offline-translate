@@ -37,7 +37,10 @@ class AboutPage extends StatelessWidget {
                     const SizedBox(height: 22),
                     Text(context.t('about.brandFull'), style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: p.t1)),
                     const SizedBox(height: 8),
-                    Text(context.t('about.versionLine'), style: TextStyle(fontSize: 13, color: p.t2)),
+                    _VersionTap(
+                      text: context.t('about.versionLine'),
+                      style: TextStyle(fontSize: 13, color: p.t2),
+                    ),
                     const SizedBox(height: 28),
                     Container(
                       decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(18)),
@@ -113,6 +116,57 @@ class _AboutRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 版本号：连点 7 次进入隐藏自检页。
+///
+/// **为什么藏在这里**：iOS 开发走「Windows 写码 → Actions 编译 → TestFlight 装机」，
+/// 没有 Xcode、看不到控制台。通道注册、内存、模型落盘都只能靠自检页拿实测值，
+/// 但它不该出现在普通用户视野里（审核也会问「这页是干什么的」）。
+///
+/// 2 秒内没接着点就清零：避免用户几次误触（关页面时连按返回位置）凑够 7 次。
+class _VersionTap extends StatefulWidget {
+  const _VersionTap({required this.text, required this.style});
+
+  final String text;
+  final TextStyle style;
+
+  @override
+  State<_VersionTap> createState() => _VersionTapState();
+}
+
+class _VersionTapState extends State<_VersionTap> {
+  static const _need = 7;
+  static const _window = Duration(seconds: 2);
+
+  int _count = 0;
+  DateTime? _lastTap;
+
+  void _onTap() {
+    final now = DateTime.now();
+    if (_lastTap != null && now.difference(_lastTap!) > _window) {
+      _count = 0;
+    }
+    _lastTap = now;
+    _count++;
+    if (_count < _need) return;
+    _count = 0;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const SelfCheckPage()),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    // **不额外加 Padding**：这一行与上面的 Logo / 应用名是同一套居中布局，
+    // 加内边距会把这行往下推 6px，golden 基线整张要重录。热区靠
+    // `HitTestBehavior.opaque` 撑满文字本身即可 —— 连点 7 次是开发自己用的。
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _onTap,
+      child: Text(widget.text, style: widget.style),
     );
   }
 }

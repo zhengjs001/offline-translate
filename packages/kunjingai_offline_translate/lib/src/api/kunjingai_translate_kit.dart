@@ -219,7 +219,7 @@ class KunjingAiTranslateKit {
   /// 自检：把「这台机器上 SDK 到底什么状态」吐成一段 JSON。
   ///
   /// 客服让客户截图这一屏，能一次回答 80% 的报障：
-  ///   * 跑的是什么平台 → `platform` / `platformSupported`（iOS 上直接判死）
+  ///   * 跑的是什么平台 → `platform` / `platformSupported`（iOS 上是否支持）
   ///   * 够不够内存跑 ASR → `deviceRamMb`
   ///   * 哪个包没下 / 下到一半 → `packages`
   ///   * 有没有 GMS → `gms`（false 说明文字与拍照翻译用不了）
@@ -250,7 +250,10 @@ class KunjingAiTranslateKit {
       'sdkVersion': version,
       'platform': KunjingAiPlatform.name,
       'platformSupported': isPlatformSupported,
-      'supportedPlatforms': const [KunjingAiPlatform.supported],
+      // iOS 自 M1 起计入支持范围（有 system 通道）。语音两屏是否可用另有
+      // `voiceSupported`，客服判断「这台机能不能用同传」要看那一项。
+      'supportedPlatforms': const ['android', 'ios'],
+      'voiceSupported': KunjingAiPlatform.voiceSupported,
       'deviceRamMb': s.deviceRamMb,
       'cacheSize': s.cacheSize,
       'packages': packages,

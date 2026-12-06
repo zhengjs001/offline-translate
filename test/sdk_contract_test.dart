@@ -365,25 +365,29 @@ void main() {
     });
   });
 
-  group('平台门控（一期仅 Android）', () {
+  group('平台与语音能力分档', () {
     // 注意：`debugDefaultTargetPlatformOverride` 必须在**测试体内**复位。
     // Flutter 在测试体结束那一刻就校验「foundation 调试变量已清空」，
     // tearDown / addTearDown 跑在这之后，会直接报
     // 「The value of a foundation debug variable was changed by the test」。
-    test('当前平台判定：测试环境按 Android 走，可模拟 iOS', () {
+    test('Android 与 iOS 都算支持，语音能力单独分档', () {
       expect(KunjingAiPlatform.name, 'android');
       expect(KunjingAiTranslateKit.isPlatformSupported, isTrue);
+      expect(KunjingAiPlatform.voiceSupported, isTrue);
 
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
         expect(KunjingAiPlatform.name, 'ios');
-        expect(KunjingAiTranslateKit.isPlatformSupported, isFalse);
+        expect(KunjingAiTranslateKit.isPlatformSupported, isTrue,
+            reason: 'M1 起 iOS 有 kunjingai/system 的原生实现');
+        expect(KunjingAiPlatform.voiceSupported, isFalse,
+            reason: 'mic / melo 通道未就绪前，语音两屏必须挡住，否则一进页就闪退');
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
     });
 
-    testWidgets('iOS 上六宫格置灰、点击不导航，提示仅支持 Android', (tester) async {
+    testWidgets('iOS 上语音两屏被挡、文字翻译可用', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
         tester.view.physicalSize = const Size(390, 900);
@@ -404,50 +408,82 @@ void main() {
       );
       await tester.pump();
 
-      // 置灰不是 IgnorePointer：点了要有反馈，否则用户以为界面卡死
-      expect(find.byType(Opacity), findsWidgets);
-      await tester.tap(find.text('文字翻译'));
+      // 同声听译：拦下并说明是「适配中」而不是「仅支持 Android」
+      await tester.tap(find.text('同声听译'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-        expect(find.byType(TextPage), findsNothing, reason: 'iOS 上不许进页面');
-        expect(find.textContaining('仅支持 Android'), findsOneWidget);
+      expect(find.byType(ListenPage), findsNothing, reason: 'iOS 上不许进语音页');
+      expect(find.textContaining('适配中'), findsOneWidget);
+      expect(find.textContaining('仅支持 Android'), findsNothing,
+          reason: 'iOS 包上出现「仅支持 Android」会被审核质疑');
 
-        // toast 用 Future.delayed(1800ms) 自己移除；不把这颗定时器放完，
-        // 测试收尾会报「A Timer is still pending」。
-        await tester.pump(const Duration(seconds: 2));
+      // toast 用 Future.delayed(1800ms) 自己移除；不把这颗定时器放完，
+      // 测试收尾会报「A Timer is still pending」。
+      await tester.pump(const Duration(seconds: 2));
+
+      // 文字翻译：走的是 ML Kit 的 iOS pod，应当放行
+      await tester.tap(find.text('文字翻译'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(find.byType(TextPage), findsOneWidget, reason: 'iOS 上文字翻译可用');
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
     });
 
-    testWidgets('iOS 上 AppNav.go 也要挡（客户自己 push 也不行）', (tester) async {
+    testWidgets('iOS 上 AppNav.go：语音页挡、文字页放行（客户自己 push 也挡得住）', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
         KunjingAiRuntime.state = AppState();
 
-        late bool result;
+        late bool voiceResult;
         await tester.pumpWidget(
           MaterialApp(
             home: Builder(
-              builder: (ctx) => ElevatedButton(
-                onPressed: () async {
-                  result = await AppNav.go(ctx, AppRoutes.text);
-                },
-                child: const Text('go'),
+              builder: (ctx) => Column(
+                children: [
+                  ElevatedButton(
+                    onPressed: () async {
+                      voiceResult = await AppNav.go(ctx, AppRoutes.listen);
+                    },
+                    child: const Text('go-listen'),
+                  ),
+                  ElevatedButton(
+                    // 放行那一路**不能 await 返回值**：`AppNav.go` 内部是
+                    // `await navigator.push(...)`，这个 Future 要等页面被 pop
+                    // 才完成（见 `history_detail_page.dart` 的说明，全仓库的
+                    // 调用点都写 `unawaited`）。这里只验「有没有真的推上去」。
+                    onPressed: () {
+                      unawaited(AppNav.go(ctx, AppRoutes.text));
+                    },
+                    child: const Text('go-text'),
+                  ),
+                ],
               ),
             ),
           ),
         );
 
-        await tester.tap(find.text('go'));
+        await tester.tap(find.text('go-listen'));
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
-        expect(result, isFalse);
-        expect(find.byType(TextPage), findsNothing);
+        expect(voiceResult, isFalse);
+        expect(find.byType(ListenPage), findsNothing);
+        // 这个 MaterialApp 没挂 AppStringsDelegate，文案会跟宿主 locale 走
+        // （测试默认 en）——所以中英两种说法都认，不断言死某一种。
+        final hasHint = find.textContaining('适配中').evaluate().isNotEmpty ||
+            find.textContaining('adapted').evaluate().isNotEmpty;
+        expect(hasHint, isTrue, reason: '挡下语音页时必须告诉用户为什么');
 
         await tester.pump(const Duration(seconds: 2));  // 放完 toast 的定时器
+
+        await tester.tap(find.text('go-text'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.byType(TextPage), findsOneWidget, reason: 'iOS 上文字翻译放行');
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
@@ -465,7 +501,9 @@ void main() {
       expect(d['sdkVersion'], KunjingAiTranslateKit.version);
       expect(d['platform'], 'android');
       expect(d['platformSupported'], isTrue);
-      expect(d['supportedPlatforms'], ['android']);
+      expect(d['supportedPlatforms'], ['android', 'ios']);
+      expect(d['voiceSupported'], isTrue,
+          reason: '客服判断「这台机能不能用同传」看这一项，不能只看 platformSupported');
 
       // 包状态是客服最常问的一项：每个包都要在，且带 status / progress
       final pkgs = d['packages'] as Map<String, dynamic>;
