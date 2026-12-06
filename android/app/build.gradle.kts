@@ -83,23 +83,14 @@ android {
 }
 
 dependencies {
-    // google_mlkit_text_recognition 把各语种识别器声明为 compileOnly，
-    // 用到哪种脚本就必须由 App 侧显式引入，否则 R8 报 Missing class、运行期 ClassNotFound。
-    // 本工程 OCR 走中文脚本（含日/韩共用中文识别器），故只引入 chinese。
-    implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
-
-    // MeloTTS 走 sherpa-onnx 官方 Android 运行时。用的是
-    // `sherpa-onnx-static-link-onnxruntime` 那个产物的**拆包**：
-    //   libs/sherpa-onnx.jar                  ← AAR 里的 classes.jar
-    //   src/main/jniLibs/<abi>/libsherpa-onnx-jni.so  ← AAR 里的 jni
-    // 为什么不直接 implementation 一个 .aar：Kotlin DSL 不支持 Groovy 的
-    // `name/ext` 映射写法，而 flatDir 的坐标写法在 AGP 9 上不保证可用；
-    // 拆成 jar + jniLibs 是任何版本都认的形式。
+    // 这里**故意什么都不加**。
     //
-    // 为什么必须用 static-link 版本：普通版 AAR 的 arm64 里带一份
-    // libonnxruntime.so，和 flutter_onnxruntime（Supertonic 用）同名，
-    // 打包阶段直接报 "2 files found with path lib/arm64-v8a/libonnxruntime.so"。
-    implementation(files("libs/sherpa-onnx.jar"))
+    // 原来这两条（sherpa-onnx.jar 与 text-recognition-chinese）是「App 侧显式
+    // 引入」，现在整个原生层和 OCR 依赖都随 kunjingai_offline_translate 的 AAR
+    // 下发，由那个包的 build.gradle.kts 声明。宿主这边再写一遍等于把「SDK 是否
+    // 自足」这个事实盖住 —— 客户少配一条就崩，我们却测不出来。
+    //
+    // 所以：宿主保持空依赖，让本工程的每一次构建都在替客户验证「零配置集成」。
 }
 
 kotlin {

@@ -10,7 +10,7 @@ import io.flutter.embedding.engine.FlutterEngine
  * `yileme/bg`（下载保活）、`yileme/mic`（录音保活）、`yileme/melo`（中文播报）。
  * 它们连同两个前台服务和 MeloTTS 桥一起搬进了
  * `packages/kunjingai_offline_translate`，改由 `KunjingAiPlugin`（FlutterPlugin）
- * 自己注册、通道名换成 `kunjingai/*` —— 客户 App 里没有我们的
+ * 自己注册、通道名换成 `kunjingai/` 前缀 —— 客户 App 里没有我们的
  * `configureFlutterEngine`，通道不随插件注册的话，客户集成后编译期毫无提示、
  * 运行期全部调用落空。
  *
@@ -31,7 +31,7 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         // 插件（KunjingAiPlugin）由 GeneratedPluginRegistrant 在 super 调用内部注册，
-        // 这里不要再手动注册任何 kunjingai/* 通道，否则会覆盖插件的 handler。
+        // 这里不要再手动注册任何 kunjingai/ 开头的通道，否则会覆盖插件的 handler。
         btBridge = BtBridge(this, flutterEngine.dartExecutor.binaryMessenger).also { it.attach() }
     }
 
