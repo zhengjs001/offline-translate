@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
 
+import '../../api/kunjingai_platform.dart';
 import '../../api/kunjingai_theme.dart';
 import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
+import '../shared/proto_widgets.dart';
 
 /// 六宫格入口组件 —— 客户 App 里唯一需要摆的 UI。
 ///
@@ -55,7 +57,11 @@ class KunjingAiEntryGrid extends StatelessWidget {
       builder: (context, cfg) {
         final p = Tokens.of(context);
         final g = cfg.grid;
-        return GridView.builder(
+        // 一期仅 Android：非 Android 平台不放行，置灰 + 点击提示。
+        // 不这样做的话，客户把包加进 iOS 工程能编过，一进页面就
+        // MissingPluginException（四个通道 iOS 侧一个都没有）。
+        final enabled = KunjingAiPlatform.isSupported;
+        final grid = GridView.builder(
           shrinkWrap: true,
           // 显式锁死，避免部分机型上 GridView 被当 primary scroll view 自动套状态栏 inset。
           padding: padding,
@@ -75,8 +81,11 @@ class KunjingAiEntryGrid extends StatelessWidget {
             palette: p,
             radius: g.radius,
             onTap: onTap,
+            enabled: enabled,
           ),
         );
+        // 置灰但不改成 IgnorePointer：点了要能弹提示，否则用户以为界面卡死。
+        return enabled ? grid : Opacity(opacity: 0.45, child: grid);
       },
     );
   }
@@ -89,6 +98,7 @@ class _Tile extends StatelessWidget {
     required this.palette,
     required this.radius,
     this.onTap,
+    this.enabled = true,
   });
 
   final (String icon, String labelKey, String route) item;
@@ -97,11 +107,18 @@ class _Tile extends StatelessWidget {
   final double radius;
   final void Function(BuildContext context, String route, int index)? onTap;
 
+  /// 平台是否在支持范围内（一期只有 Android）。
+  final bool enabled;
+
   @override
   Widget build(BuildContext context) {
     final p = palette;
     return GestureDetector(
       onTap: () {
+        if (!enabled) {
+          showProtoToast(context, context.t('toast.androidOnly'));
+          return;
+        }
         final custom = onTap;
         if (custom != null) {
           custom(context, item.$3, index);

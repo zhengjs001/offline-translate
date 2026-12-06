@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 import 'package:kunjingai_offline_translate/src/app/tokens.dart';
+import 'package:kunjingai_offline_translate/src/core/app_nav.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/features/listen/listen_page.dart';
 import 'package:kunjingai_offline_translate/src/features/page_table.dart';
@@ -347,6 +350,133 @@ void main() {
       const base = Palette.light;
       // 与 Tokens.of 里「brand == null 直接 return base」等价
       expect(base.accent, Tokens.lightAccent);
+    });
+  });
+
+  group('平台门控（一期仅 Android）', () {
+    // 注意：`debugDefaultTargetPlatformOverride` 必须在**测试体内**复位。
+    // Flutter 在测试体结束那一刻就校验「foundation 调试变量已清空」，
+    // tearDown / addTearDown 跑在这之后，会直接报
+    // 「The value of a foundation debug variable was changed by the test」。
+    test('当前平台判定：测试环境按 Android 走，可模拟 iOS', () {
+      expect(KunjingAiPlatform.name, 'android');
+      expect(KunjingAiTranslateKit.isPlatformSupported, isTrue);
+
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        expect(KunjingAiPlatform.name, 'ios');
+        expect(KunjingAiTranslateKit.isPlatformSupported, isFalse);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('iOS 上六宫格置灰、点击不导航，提示仅支持 Android', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      KunjingAiRuntime.state = AppState();
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(16),
+              child: KunjingAiEntryGrid(),
+            ),
+          ),
+        ),
+      );
+
+      // 置灰不是 IgnorePointer：点了要有反馈，否则用户以为界面卡死
+      expect(find.byType(Opacity), findsWidgets);
+      await tester.tap(find.text('文字翻译'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+        expect(find.byType(TextPage), findsNothing, reason: 'iOS 上不许进页面');
+        expect(find.textContaining('仅支持 Android'), findsOneWidget);
+
+        // toast 用 Future.delayed(1800ms) 自己移除；不把这颗定时器放完，
+        // 测试收尾会报「A Timer is still pending」。
+        await tester.pump(const Duration(seconds: 2));
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+
+    testWidgets('iOS 上 AppNav.go 也要挡（客户自己 push 也不行）', (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+      try {
+        KunjingAiRuntime.state = AppState();
+
+        late bool result;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () async {
+                  result = await AppNav.go(ctx, AppRoutes.text);
+                },
+                child: const Text('go'),
+              ),
+            ),
+          ),
+        );
+
+        await tester.tap(find.text('go'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+
+        expect(result, isFalse);
+        expect(find.byType(TextPage), findsNothing);
+
+        await tester.pump(const Duration(seconds: 2));  // 放完 toast 的定时器
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
+    });
+  });
+
+  group('diagnostics 自检', () {
+    test('吐出的 JSON 覆盖平台 / 包状态 / 内存，且不含任何授权信息', () async {
+      final state = AppState();
+      KunjingAiRuntime.state = state;
+
+      final raw = await KunjingAiTranslateKit.diagnostics();
+      final d = jsonDecode(raw) as Map<String, dynamic>;
+
+      expect(d['sdkVersion'], KunjingAiTranslateKit.version);
+      expect(d['platform'], 'android');
+      expect(d['platformSupported'], isTrue);
+      expect(d['supportedPlatforms'], ['android']);
+
+      // 包状态是客服最常问的一项：每个包都要在，且带 status / progress
+      final pkgs = d['packages'] as Map<String, dynamic>;
+      expect(pkgs.keys, containsAll(<String>['asr', 'tts']));
+      for (final v in pkgs.values) {
+        final m = v as Map<String, dynamic>;
+        expect(m['status'], isA<String>());
+        expect(m['progress'], isA<num>());
+      }
+
+      // 授权字段显式为 null —— 本期不做许可证，别让客户以为有证书
+      expect(d.containsKey('license'), isTrue);
+      expect(d['license'], isNull);
+
+      // 可读性：客服要能截图，缩进 JSON 才行
+      expect(raw.contains('\n'), isTrue);
+    });
+
+    test('没装配就调 diagnostics 给出可操作报错', () async {
+      KunjingAiRuntime.reset();
+      await expectLater(
+        KunjingAiTranslateKit.diagnostics(),
+        throwsA(isA<StateError>()),
+      );
     });
   });
 

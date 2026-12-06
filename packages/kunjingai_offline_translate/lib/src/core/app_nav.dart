@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import '../api/kunjingai_platform.dart';
 import '../app/routes.dart';
 import '../features/page_table.dart';
 import '../features/shared/proto_dialogs.dart';
@@ -78,6 +79,14 @@ class AppNav {
     bool replacement = false,
     bool skipSaveConfirm = false,
   }) async {
+    // 平台门控：一期仅 Android（见 `KunjingAiPlatform` 的说明）。
+    // 客户把包加进 iOS 工程时，这里挡住所有 SDK 内跳转 —— 否则一进页面就是
+    // `MissingPluginException`（四个原生通道 iOS 侧一个都没有）。
+    if (!KunjingAiPlatform.isSupported) {
+      showProtoToast(context, context.t('toast.androidOnly'));
+      return false;
+    }
+
     final state = AppScope.of(context);
     final navigator = Navigator.of(context);
     final current = ModalRoute.of(context)?.settings.name ?? AppRoutes.home;
@@ -136,14 +145,23 @@ class AppNav {
   /// 替换当前页（同意页 → 首页、完成弹窗 → 首页）。
   ///
   /// 走 [_push] 而不是 `pushReplacementNamed`：客户没配路由表时后者直接抛异常。
-  static Future<void> replace(BuildContext context, String target) =>
-      _push(Navigator.of(context), target, replacement: true);
+  static Future<void> replace(BuildContext context, String target) async {
+    if (!KunjingAiPlatform.isSupported) {
+      showProtoToast(context, context.t('toast.androidOnly'));
+      return;
+    }
+    await _push(Navigator.of(context), target, replacement: true);
+  }
 
   /// 清栈并落到指定页（清空数据后回到同意页）。
   ///
   /// 与 [replace] 的区别：这里要**丢掉整条栈**，否则首页 / 资源页还留着刚才的
   /// 内存状态，用户看到的不是「重新打开 App」。
   static Future<void> resetTo(BuildContext context, String target) async {
+    if (!KunjingAiPlatform.isSupported) {
+      showProtoToast(context, context.t('toast.androidOnly'));
+      return;
+    }
     final navigator = Navigator.of(context);
     final page = kunjingAiPageOf(target);
     if (page == null) {

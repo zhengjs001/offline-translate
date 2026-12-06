@@ -873,6 +873,12 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 当前跟踪的资源包 UI id（顺序即资源页展示顺序）。
+  ///
+  /// 给 `diagnostics()` 用：诊断要把「每个包什么状态」报出来，硬编码 id 列表
+  /// 在加包时会静默漏掉一项。
+  List<String> get pkgIds => List<String>.unmodifiable(_pkgs.keys);
+
   PkgStatus status(String id) => _pkgs[id] ?? PkgStatus.idle;
   /// 下载进度百分比（0..100）。
   ///

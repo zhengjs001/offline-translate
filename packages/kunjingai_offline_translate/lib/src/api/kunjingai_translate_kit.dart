@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -11,6 +13,7 @@ import '../engine/legacy_migration.dart';
 import '../engine/model_downloader.dart';
 import '../engine/package_index.dart';
 import 'kunjingai_config.dart';
+import 'kunjingai_platform.dart';
 import 'kunjingai_theme.dart';
 
 /// SDK 门面。
@@ -63,6 +66,12 @@ class KunjingAiTranslateKit {
   /// 是否已装配完成。
   static bool get isInitialized => _state != null;
 
+  /// 当前平台是否在支持范围内。**一期只有 Android**（[KunjingAiPlatform]）。
+  ///
+  /// 宿主可以据此决定首页要不要露出入口：iOS 上返回 `false` 时，
+  /// 别把 `KunjingAiEntryGrid` 摆出来就行（摆出来也会被置灰）。
+  static bool get isPlatformSupported => KunjingAiPlatform.isSupported;
+
   /// 装配 SDK：建状态、接本地存储、挂下载引擎、解析资源索引。
   ///
   /// 幂等：重复调用直接返回同一个 Future，不会建出两套下载器（两套会各自写
@@ -87,6 +96,12 @@ class KunjingAiTranslateKit {
     } catch (_) {
       // 平台通道不可用等异常：按全新安装处理。
     }
+
+    // 一期仅 Android：非支持平台上**不做原生装配** —— `kunjingai/system` 等
+    // 四个通道在 iOS 一个都没有，继续走下去只会连环 `MissingPluginException`。
+    // 停在这里的含义是「状态可用、资源全未就绪」：页面能打开，跳转会被
+    // `KunjingAiPlatform` 门控挡住并提示。
+    if (!KunjingAiPlatform.isSupported) return;
 
     try {
       final modelsDir = modelsDirOverride ??
@@ -163,6 +178,65 @@ class KunjingAiTranslateKit {
   /// 所以文档里一律要求套 —— 一行代码换掉一整类「界面不刷新」的问题。
   static Widget wrap({required Widget child}) {
     return AppScope(state: state, child: child);
+  }
+
+  /// 自检：把「这台机器上 SDK 到底什么状态」吐成一段 JSON。
+  ///
+  /// 客服让客户截图这一屏，能一次回答 80% 的报障：
+  ///   * 跑的是什么平台 → `platform` / `platformSupported`（iOS 上直接判死）
+  ///   * 够不够内存跑 ASR → `deviceRamMb`
+  ///   * 哪个包没下 / 下到一半 → `packages`
+  ///   * 有没有 GMS → `gms`（false 说明文字与拍照翻译用不了）
+  ///   * 资源占了多大 → `cacheSize`
+  ///
+  /// **刻意不含授权信息**：本期不做许可证（见方案 §5），别让客户以为有证书。
+  ///
+  /// 全部字段都是「读现状」，不会触发下载、不会改状态 —— 客服可以让客户反复点。
+  static Future<String> diagnostics() async {
+    // 与 `state` getter 的区别：这里允许回落到全局运行时。
+    // 生产路径上两者恒等（`initialize` 先写 `_state` 再写 runtime）；
+    // 测试里可以只塞 runtime 就验诊断，不必为了拿一段 JSON 去跑整条装配。
+    final s = _state ?? KunjingAiRuntime.state;
+    if (s == null) {
+      throw StateError('还没装配：请先 `await KunjingAiTranslateKit.initialize()`。');
+    }
+    final packages = <String, Map<String, Object?>>{};
+    for (final id in s.pkgIds) {
+      final pct = s.progress(id);
+      packages[id] = {
+        'status': s.status(id).name,
+        // 进度保留两位小数：客户截图里 0.3333333 那种数字没有意义
+        'progress': double.parse(pct.toStringAsFixed(2)),
+      };
+    }
+
+    final data = <String, Object?>{
+      'sdkVersion': version,
+      'platform': KunjingAiPlatform.name,
+      'platformSupported': isPlatformSupported,
+      'supportedPlatforms': const [KunjingAiPlatform.supported],
+      'deviceRamMb': s.deviceRamMb,
+      'cacheSize': s.cacheSize,
+      'packages': packages,
+      'gms': await _probeGms(),
+      // 明确写 null，而不是省略字段：客服一眼看出「本来就没有授权这回事」
+      'license': null,
+    };
+    return const JsonEncoder.withIndent('  ').convert(data);
+  }
+
+  /// 是否装了 GMS（三态：true / false / null = 通道不可用或超时）。
+  ///
+  /// 与 `MlKitEngine._probeGms` 打的是同一个通道方法。这里重复一次是为了让
+  /// 诊断不依赖引擎实例（引擎可能还没建、或已 dispose）。
+  static Future<bool?> _probeGms() async {
+    try {
+      return await const MethodChannel('kunjingai/system')
+          .invokeMethod<bool>('hasGms')
+          .timeout(const Duration(seconds: 2));
+    } catch (_) {
+      return null;
+    }
   }
 
   /// 更新品牌 / 宫格配置，当场生效。

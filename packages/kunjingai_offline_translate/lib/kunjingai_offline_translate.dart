@@ -17,6 +17,7 @@
 library;
 
 export 'src/api/kunjingai_config.dart';
+export 'src/api/kunjingai_platform.dart';
 export 'src/api/kunjingai_theme.dart';
 export 'src/api/kunjingai_translate_kit.dart';
 // 13 屏页面别名：客户「自己画首页、只 push 页面」时要用（写法三）
