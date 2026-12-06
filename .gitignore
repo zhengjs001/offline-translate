@@ -33,6 +33,10 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# 子包（packages/*）的 lock 不入库：它们只被宿主 App 以 path 依赖的形式使用，
+# 真正生效的是宿主自己的 pubspec.lock。子包 lock 入库只会产生无意义的版本漂移 diff。
+packages/*/pubspec.lock
+
 # Symbolication related
 app.*.symbols
 

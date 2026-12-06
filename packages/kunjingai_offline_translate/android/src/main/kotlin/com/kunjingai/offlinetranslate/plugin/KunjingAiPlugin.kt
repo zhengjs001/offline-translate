@@ -1,0 +1,334 @@
+package com.kunjingai.offlinetranslate.plugin
+
+import android.Manifest
+import android.app.Activity
+import android.app.ActivityManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.pm.PackageManager
+import android.media.MediaScannerConnection
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.TrafficStats
+import android.os.Build
+import android.os.Environment
+import android.os.StatFs
+import android.provider.MediaStore
+import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.embedding.engine.plugins.activity.ActivityAware
+import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.MethodCall
+import io.flutter.plugin.common.MethodChannel
+import io.flutter.plugin.common.PluginRegistry
+import java.io.File
+
+/**
+ * 昆靖 AI 离线翻译 SDK 的原生桥。
+ *
+ * 为什么必须是 FlutterPlugin 而不是「照抄宿主 MainActivity 里的 MethodChannel」：
+ * 宿主的 `configureFlutterEngine` 只有自家 App 有，客户 App 里没有这段代码。
+ * 通道若不随插件注册，客户集成后**编译期毫无提示、运行期全部调用落空**，
+ * 表现为「点了没反应」「一直转圈」。所以通道必须由 AAR 自己注册。
+ *
+ * 通道名前缀从 `yileme/` 改成 `kunjingai/`，因为交付面不能出现 yileme 关键字。
+ * **Dart 侧与这里必须同一份提交一起改**，改名漏一半的后果同样是静默失效。
+ *
+ * 生命周期：本类实现 [ActivityAware]，因为「存图到相册」在 Android 9 及以下
+ * 需要运行时申请 WRITE_EXTERNAL_STORAGE；[PluginRegistry.RequestPermissionsResultListener]
+ * 负责接收结果。没有 Activity 附着时（后台 isolate / headless）退化成返回
+ * `denied`，不会崩。
+ *
+ * 当前注册的通道：`kunjingai/system`。下载保活 `kunjingai/bg`、录音保活
+ * `kunjingai/mic`、MeloTTS `kunjingai/melo` 在 P0-② 随三个原生类一起并入。
+ */
+class KunjingAiPlugin : FlutterPlugin, ActivityAware,
+    MethodChannel.MethodCallHandler, PluginRegistry.RequestPermissionsResultListener {
+
+    companion object {
+        /**
+         * 原生通道名。Dart 侧见 `lib/core/network_probe.dart` 等 8 处
+         * `MethodChannel('kunjingai/...')`，两边必须一致。
+         */
+        const val CH_SYSTEM = "kunjingai/system"
+        const val CH_DOWNLOAD = "kunjingai/bg"
+        const val CH_MIC = "kunjingai/mic"
+        const val CH_MELO = "kunjingai/melo"
+
+        /** 存图权限请求码。宿主自己的请求码请避开 4001/4002。 */
+        private const val REQ_WRITE_STORAGE = 4001
+    }
+
+    private lateinit var appContext: Context
+    private var activity: Activity? = null
+    private var binding: ActivityPluginBinding? = null
+
+    private var systemChannel: MethodChannel? = null
+
+    /// Android 9 及以下存图时先申请权限，结果回来再续上这次 call。
+    private var pendingSave: Pair<File, MethodChannel.Result>? = null
+
+    // ------------------------------------------------------------------
+    // FlutterPlugin
+    // ------------------------------------------------------------------
+
+    override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        appContext = binding.applicationContext
+        systemChannel = MethodChannel(binding.binaryMessenger, CH_SYSTEM).also {
+            it.setMethodCallHandler(this)
+        }
+    }
+
+    override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        systemChannel?.setMethodCallHandler(null)
+        systemChannel = null
+        pendingSave = null
+    }
+
+    // ------------------------------------------------------------------
+    // ActivityAware
+    // ------------------------------------------------------------------
+
+    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
+        this.binding = binding
+        activity = binding.activity
+        binding.addRequestPermissionsResultListener(this)
+    }
+
+    override fun onDetachedFromActivityForConfigChanges() {
+        onDetachedFromActivity()
+    }
+
+    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) {
+        onAttachedToActivity(binding)
+    }
+
+    override fun onDetachedFromActivity() {
+        binding?.removeRequestPermissionsResultListener(this)
+        binding = null
+        activity = null
+        // Activity 没了，挂着的那次存图请求永远等不到回调 —— 必须现在就结掉，
+        // 否则 Dart 侧的 Future 会悬着，界面卡在「保存中」。
+        pendingSave?.second?.success("failed")
+        pendingSave = null
+    }
+
+    // ------------------------------------------------------------------
+    // MethodCallHandler（kunjingai/system）
+    // ------------------------------------------------------------------
+
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "hasGms" -> result.success(hasGms())
+            "totalRamMb" -> result.success(totalRamMb())
+            "rxBytes" -> result.success(TrafficStats.getTotalRxBytes())
+            "freeBytes" -> result.success(freeBytes())
+            "online" -> result.success(isOnline())
+            "saveImageToGallery" -> {
+                val path = call.argument<String>("path")
+                if (path.isNullOrEmpty()) {
+                    result.success("failed")
+                } else {
+                    saveImageToGallery(File(path), result)
+                }
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 机型与网络探测
+    // ------------------------------------------------------------------
+
+    /**
+     * 设备上有没有 Google 服务。
+     *
+     * 为什么需要：ML Kit 的模型管理器在无 GMS 机型上**不会抛异常**，
+     * `isModelDownloaded` 只是返回 false，Dart 侧无法据此判断「引擎不可用」。
+     * 结果是要等真正调用 `translateText` 才挂死，最后落到超时分支，提示成
+     * 「设备性能不足」—— 既慢（约 12s）又误导用户。
+     * 用 PackageManager 直接查包名：纯系统 API，零依赖，毫秒级返回。
+     */
+    private fun hasGms(): Boolean = try {
+        appContext.packageManager.getPackageInfo("com.google.android.gms", 0)
+        true
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    /**
+     * 物理内存总量（MB），用于机型档位判定：4GB 机装得了 ASR/TTS 也跑不动
+     * ORT 推理，要在下载前就拦住。
+     *
+     * `totalMem` 是系统上报的物理内存，比标称略小（kernel 预留），
+     * 与 index 里 4500/6000 的门槛同一量纲。
+     */
+    private fun totalRamMb(): Int {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        return (info.totalMem / (1024 * 1024)).toInt()
+    }
+
+    /**
+     * data 分区可用字节数。
+     *
+     * 语种模型由 GMS 落在 /data 下，和 App 私有目录同一分区，量这一个就够。
+     * 用 `availableBytes`（对普通 App 可用的额度）而不是 `freeBytes`（含系统预留），
+     * 否则会把「其实写不进去」判成「还有空间」。失败返回 -1：
+     * Dart 侧据此跳过存储预检，不要因为量不到就拦下载。
+     */
+    private fun freeBytes(): Long = try {
+        StatFs(Environment.getDataDirectory().absolutePath).availableBytes
+    } catch (_: Exception) {
+        -1L
+    }
+
+    /**
+     * 设备当前有没有「可用的互联网连接」（飞行模式 / 关 WiFi 且无蜂窝时为 false）。
+     * Dart 侧据此在**点下载前**拦截并提示，避免用户盯着永远不动的进度条。
+     *
+     * 判据只用 NET_CAPABILITY_INTERNET，**不能用 NET_CAPABILITY_VALIDATED**。
+     * VALIDATED 要系统拿 captive-portal 探测地址（connectivitycheck.gstatic.com）
+     * 打通后才置位；国内网络基本打不通，于是 WiFi 明明能上网、VALIDATED 却长期为
+     * false（真机 OPPO PCHM00 实测 everValidated=false，同时 ping 魔搭 23ms 通）。
+     * 曾因此出现「点下载弹『当前无网络』」，把整个资源下载堵死。
+     * 宁放过不误杀 —— 真断网由下载引擎 failed 态与 30s 观察窗兜底。
+     */
+    private fun isOnline(): Boolean = try {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val network = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(network) ?: return false
+        caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    } catch (_: Exception) {
+        false
+    }
+
+    // ------------------------------------------------------------------
+    // 存图到系统相册
+    // ------------------------------------------------------------------
+    // 之前「保存图片」只把文件写进 App 私有目录就提示「已保存到相册」，相册里
+    // 根本看不到 —— 因为压根没碰过 MediaStore。这里补上真正的落库：
+    //
+    // * Android 10(Q)+：走 MediaStore.Images 插入，配 RELATIVE_PATH，
+    //   **不需要任何存储权限**；写完把 IS_PENDING 置 0 相册才会扫到。
+    // * Android 9 及以下：MediaStore 仍要 WRITE_EXTERNAL_STORAGE 才能写，
+    //   所以先申请运行时权限，再落到公共 Pictures/<应用名> 并通知媒体扫描。
+    //
+    // 返回值统一成字符串，Dart 侧好区分「没权限」和「写失败」：
+    // ok / denied / failed。
+    // ------------------------------------------------------------------
+
+    private fun saveImageToGallery(file: File, result: MethodChannel.Result) {
+        if (!file.exists()) {
+            result.success("failed")
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            result.success(saveViaMediaStore(file))
+            return
+        }
+        val act = activity
+        if (act == null) {
+            // 没有 Activity 就没法走运行时授权。老系统上老实返回 denied，
+            // 让 Dart 侧提示用户去设置里授权，而不是假装成功。
+            result.success("denied")
+            return
+        }
+        if (act.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingSave = file to result
+            act.requestPermissions(
+                arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+                REQ_WRITE_STORAGE,
+            )
+            return
+        }
+        result.success(legacySave(file))
+    }
+
+    private fun saveViaMediaStore(file: File): String = try {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, file.name)
+            put(MediaStore.Images.Media.MIME_TYPE, mimeOf(file.name))
+            put(
+                MediaStore.Images.Media.RELATIVE_PATH,
+                "${Environment.DIRECTORY_PICTURES}/$galleryAlbum",
+            )
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = appContext.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        if (uri == null) {
+            "failed"
+        } else {
+            val copied = try {
+                resolver.openOutputStream(uri)?.use { out ->
+                    file.inputStream().use { it.copyTo(out) }
+                } != null
+            } catch (_: Exception) {
+                false
+            }
+            if (!copied) {
+                // 半截文件不能留在相册里。
+                resolver.delete(uri, null, null)
+                "failed"
+            } else {
+                val done = ContentValues().apply {
+                    put(MediaStore.Images.Media.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+                "ok"
+            }
+        }
+    } catch (_: Exception) {
+        "failed"
+    }
+
+    private fun legacySave(file: File): String = try {
+        @Suppress("DEPRECATION")
+        val pictures =
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+        val dir = File(pictures, galleryAlbum)
+        if (!dir.exists() && !dir.mkdirs()) return "failed"
+        val dest = File(dir, file.name)
+        file.copyTo(dest, overwrite = true)
+        // 老系统写完必须主动通知扫描，否则相册里要过很久才出现。
+        MediaScannerConnection.scanFile(
+            appContext, arrayOf(dest.absolutePath), arrayOf(mimeOf(file.name)), null,
+        )
+        "ok"
+    } catch (_: Exception) {
+        "failed"
+    }
+
+    private fun mimeOf(name: String): String =
+        if (name.endsWith(".png", ignoreCase = true)) "image/png" else "image/jpeg"
+
+    /**
+     * 相册里的二级目录名用**宿主 App 的名字**（客户品牌），不是 SDK 名字。
+     * 没有 strings.xml，直接从 PackageManager 取 manifest 的 android:label，
+     * 与用户桌面图标下的名字一致。
+     */
+    private val galleryAlbum: String
+        get() = appContext.applicationInfo.loadLabel(appContext.packageManager)
+            .toString().ifEmpty { "KunjingAI" }
+
+    // ------------------------------------------------------------------
+    // 权限结果
+    // ------------------------------------------------------------------
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray,
+    ): Boolean {
+        if (requestCode != REQ_WRITE_STORAGE) return false
+        val pending = pendingSave ?: return false
+        pendingSave = null
+        val granted = grantResults.isNotEmpty() &&
+            grantResults[0] == PackageManager.PERMISSION_GRANTED
+        pending.second.success(if (granted) legacySave(pending.first) else "denied")
+        return true
+    }
+}

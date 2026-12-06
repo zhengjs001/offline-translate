@@ -1,0 +1,6 @@
+# 与宿主 App 同一套 lint 规则，避免 SDK 里写出 App 那边不允许的写法。
+analyzer:
+  exclude:
+    - build/**
+    - android/**
+include: package:flutter_lints/flutter.yaml

@@ -1,0 +1,80 @@
+&manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- ===================================================================
+         昆靖 AI 离线翻译 SDK —— AAR 自带的清单，合并进宿主 App。
+         客户不需要往自己的 AndroidManifest.xml 里抄任何一条权限。
+         =================================================================== -->
+
+    <!-- 资源包下载（模型约 450 MB）+ 在线字体/网页。release 包不声明 INTERNET 时
+         HttpClient 会被系统直接拒绝，manifest 拉取瞬间 failed，UI 看起来像
+         「点下载没反应」。 -->
+    <uses-permission android:name="android.permission.INTERNET"/>
+
+    <!-- 听译 / 面对面：麦克风采集。运行时权限，record 插件会发起申请。 -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+
+    <!-- 拍照翻译自建取景（camera 插件直接开预览，不调系统相机 Intent），
+         需运行时申请。 -->
+    <uses-permission android:name="android.permission.CAMERA"/>
+
+    <!-- 下载前判断飞行模式 / 无 WiFi 给「无网络」提示。普通权限，无需运行时申请。 -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+
+    <!-- 存译文截图到相册。Android 10(Q) 起走 MediaStore 插入不再需要此权限，
+         只有 9 及以下写公共 Pictures 目录才要，故用 maxSdkVersion 限死。 -->
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28"/>
+
+    <!-- ============ 后台继续下载 ============
+         宿主 App 一进后台，进程被降级成 cached：Android 12+ 直接冻结（CPU 停摆，
+         HttpClient 读不到字节），国产 ROM 还会切后台网络。表现就是「切到别的应用，
+         下载不动了」。前台服务把进程提到 foreground service 优先级，既不被冻结
+         也不受后台网络策略限制。
+         FOREGROUND_SERVICE 是基础权限；FOREGROUND_SERVICE_DATA_SYNC 是
+         Android 14(API 34)+ 对 dataSync 类型的强制要求，缺了 startForeground
+         会抛 SecurityException。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
+
+    <!-- ============ 后台 / 锁屏继续录音 ============
+         Android 9 起后台应用不允许访问麦克风，锁屏后 AudioRecord 只有两种下场：
+         抛异常，或者**启动成功但回调全是静音**（界面还显示「录音中」，ASR 一个字
+         都识别不出来）。唯一豁免是带 microphone 类型的常驻前台服务。
+         FOREGROUND_SERVICE_MICROPHONE 是 Android 14(API 34)+ 对该类型的强制声明，
+         缺了 startForeground 直接抛 SecurityException。普通权限，无需运行时申请。 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+
+    <!-- Android 13(API 33)+ 通知是运行时权限，不授权时前台服务仍能跑，
+         但通知不可见 —— 用户看不到进度会以为卡死，所以要首次下载时申请。 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+
+    <!-- 下载中锁屏：前台服务不保证 CPU 不睡，熄屏静止后 Doze 会挂起网络，
+         服务里持 PARTIAL_WAKE_LOCK 顶住。 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+
+    <!-- ============ 包可见性（Android 11+） ============
+         关于页用 url_launcher 打开用户协议 / 隐私政策；不声明这些 intent 时
+         canLaunchUrl 恒为 false、点击无反应。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="https"/>
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="http"/>
+        </intent>
+        <!-- 联系我们：发邮件。
+             注意不能照抄宿主那份清单里的 mailto 写法 —— 这里给的是不带 scheme 的
+             兜底 SENDTO，宿主若已声明更精确的 mailto intent 会各自保留，互不冲突。 -->
+        <intent>
+            <action android:name="android.intent.action.SENDTO"/>
+            <data android:scheme="mailto"/>
+        </intent>
+    </queries>
+
+    <!-- 两个前台服务（下载保活 / 录音保活）的 <service> 声明在 P0-② 挪完
+         ModelDownloadService.kt、MicCaptureService.kt 之后补在这里，类名
+         com.kunjingai.offlinetranslate.plugin.*。此刻不写，避免清单里出现
+         指向不存在组件的条目。 -->
+</manifest>
