@@ -37,39 +37,43 @@ jobs:
 
       # 产物自检：这两件事「编译通过」并保证不了。
       #  1) PrivacyInfo.xcprivacy 是手改 pbxproj 加进 Resources 的，一旦有人
-      #     `flutter create .` 重生成工程就会静默丢掉 —— 审核时才发现。
+      #     `flutter create .` 重生成工程、或者手改了却忘了提交（踩过一次），
+      #     bundle 里就没有 —— 审核时才发现。
       #  2) 我们的 Swift 类只被 GeneratedPluginRegistrant 引用一次，pod 是静态库，
       #     linker 完全可能把它当无用代码丢掉（表现为「通道没注册」而不是报错）。
       - name: Verify bundle (隐私清单 / 插件链接)
         run: |
-          set -euo pipefail
+          set -uo pipefail
           APP="build/ios/iphoneos/Runner.app"
+          fail=0
 
-          echo "--- 仓库里的 pbxproj 到底有没有登记 ---"
-          grep -c "PrivacyInfo" ios/Runner.xcodeproj/project.pbxproj || true
-          echo "--- 构建产物目录 ---"
-          ls -la build/ios 2>/dev/null || true
-          echo "--- Runner.app 根目录 ---"
-          ls -la "$APP" | head -40
-          echo "--- 全盘找 .xcprivacy ---"
-          find build/ios -name "*.xcprivacy" 2>/dev/null || true
-          find . -name "*.xcprivacy" -not -path "./Pods/*" 2>/dev/null | head -20 || true
+          echo "--- pbxproj 里的登记（应为 4：buildFile/fileRef/group/resources）---"
+          n=$(grep -c "PrivacyInfo" ios/Runner.xcodeproj/project.pbxproj || true)
+          echo "count=$n"
+          [ "$n" -ge 4 ] || { echo "::error::project.pbxproj 没登记 PrivacyInfo（改动没提交？）"; fail=1; }
 
-          echo "--- PrivacyInfo.xcprivacy ---"
-          if [ ! -f "$APP/PrivacyInfo.xcprivacy" ]; then
-            echo "::error::$APP/PrivacyInfo.xcprivacy 没进 bundle（pbxproj 的 Resources 段被改过？）"
-            exit 1
+          echo "--- bundle 里的隐私清单 ---"
+          if [ -f "$APP/PrivacyInfo.xcprivacy" ]; then
+            plutil -p "$APP/PrivacyInfo.xcprivacy"
+          else
+            echo "::error::$APP/PrivacyInfo.xcprivacy 没进 bundle"
+            ls -la "$APP" | head -30
+            fail=1
           fi
-          plutil -p "$APP/PrivacyInfo.xcprivacy"
+
           echo "--- 插件类是否被链上 ---"
-          if ! strings "$APP/Runner" | grep -q "KunjingAiPlugin"; then
+          # 先落盘再 grep：`strings | grep -q` 会让 grep 提前关管道，
+          # strings 报 “failed to flush output”，配合 pipefail 直接判假失败。
+          strings "$APP/Runner" > "$RUNNER_TEMP/runner.strings" || true
+          if grep -q "KunjingAiPlugin" "$RUNNER_TEMP/runner.strings"; then
+            echo "ok: KunjingAiPlugin 已链接（$(grep -c KunjingAiPlugin "$RUNNER_TEMP/runner.strings") 处符号）"
+          else
             echo "::error::KunjingAiPlugin 被 linker 丢掉了 —— 四个通道都会是「未注册」"
-            strings "$APP/Runner" | grep -i kunjing || true
-            exit 1
+            fail=1
           fi
-          echo "ok: 插件已链接"
-          echo "--- Pods 里的本包产物 ---"
-          ls -1 "$APP/Frameworks" 2>/dev/null || true
+
+          [ "$fail" -eq 0 ] || exit 1
+          echo "verify ok"
 
       - name: Pack unsigned IPA
         run: |
