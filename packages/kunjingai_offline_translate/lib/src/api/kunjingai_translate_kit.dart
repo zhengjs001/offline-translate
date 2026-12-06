@@ -50,7 +50,7 @@ class KunjingAiTranslateKit {
   ///
   /// 与 `pubspec.yaml` 的 version 手工同步：SDK 不引入 build_runner，
   /// 一行常量换掉（`test/sdk_version_test.dart` 会断言两者一致）。
-  static const String version = '0.1.0';
+  static const String version = '0.1.1';
 
   static AppState? _state;
   static Future<void>? _initializing;

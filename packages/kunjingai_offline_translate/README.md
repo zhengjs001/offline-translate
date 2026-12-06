@@ -127,7 +127,7 @@ debugPrint(report);   // 客服让客户截图这一屏，能回答 80% 的报�
 
 ```json
 {
-  "sdkVersion": "0.1.0",
+  "sdkVersion": "0.1.1",
   "platform": "android",
   "platformSupported": true,
   "deviceRamMb": 5867,
