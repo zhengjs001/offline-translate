@@ -15,7 +15,7 @@ import 'package:flutter/services.dart';
 /// 这里只做「桥 + 节流」，具体通知由原生 [ModelDownloadService] 绘制。
 /// 桌面端 / 测试环境没有这个通道，全部静默跳过。
 class DownloadForeground {
-  static const _channel = MethodChannel('yileme/bg');
+  static const _channel = MethodChannel('kunjingai/bg');
 
   /// 用户点通知里那条「已下载完成」时不回首页、直接落回资源页。
   ///

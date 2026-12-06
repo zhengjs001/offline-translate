@@ -477,6 +477,13 @@ packages:
       url: "https://pub.flutter-io.cn"
     source: hosted
     version: "1.0.0"
+  kunjingai_offline_translate:
+    dependency: "direct main"
+    description:
+      path: "packages/kunjingai_offline_translate"
+      relative: true
+    source: path
+    version: "0.1.0"
   leak_tracker:
     dependency: transitive
     description:

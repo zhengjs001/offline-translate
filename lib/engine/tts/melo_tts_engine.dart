@@ -47,7 +47,7 @@ class MeloTtsEngine {
   /// VITS 模型只有一个说话人，`sid` 固定 0；保留常量给调用方做语义占位。
   static const String defaultVoice = 'zh_en_female';
 
-  static const MethodChannel _channel = MethodChannel('yileme/melo');
+  static const MethodChannel _channel = MethodChannel('kunjingai/melo');
 
   String? _loadedDir;
   bool _loading = false;

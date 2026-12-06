@@ -1,9 +1,8 @@
-package com.kunjing.yileme
+package com.kunjingai.offlinetranslate.plugin
 
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -36,12 +35,13 @@ import android.os.PowerManager
 class MicCaptureService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "yileme_mic"
+        /** 通知渠道 id。渠道属性由首次创建决定，发出去之后就不要再改了。 */
+        const val CHANNEL_ID = "kunjingai_mic"
         const val NOTIF_ID = 0x5D2
 
-        const val ACTION_START = "com.kunjing.yileme.MIC_START"
-        const val ACTION_UPDATE = "com.kunjing.yileme.MIC_UPDATE"
-        const val ACTION_STOP = "com.kunjing.yileme.MIC_STOP"
+        const val ACTION_START = "com.kunjingai.offlinetranslate.MIC_START"
+        const val ACTION_UPDATE = "com.kunjingai.offlinetranslate.MIC_UPDATE"
+        const val ACTION_STOP = "com.kunjingai.offlinetranslate.MIC_STOP"
 
         const val EXTRA_TEXT = "text"
 
@@ -105,27 +105,15 @@ class MicCaptureService : Service() {
                 @Suppress("DEPRECATION")
                 Notification.Builder(ctx)
             }
-            b.setContentTitle("译了么")
+            b.setContentTitle(HostApp.label(ctx))
                 .setContentText(text)
                 // Android 要求通知小图标是纯白剪影，用 launcher 会糊成白块。
                 .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
-                .setContentIntent(pending(ctx))
+            HostApp.pendingLaunch(ctx)?.let { b.setContentIntent(it) }
             return b.build()
-        }
-
-        private fun pending(ctx: Context): PendingIntent {
-            val i = Intent(ctx, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-            }
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            return PendingIntent.getActivity(ctx, 0, i, flags)
         }
     }
 
@@ -239,7 +227,7 @@ class MicCaptureService : Service() {
         if (wakeLock?.isHeld == true) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yileme:mic").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kunjingai:mic").apply {
                 setReferenceCounted(false)
                 acquire(2 * 60 * 60 * 1000L)
             }

@@ -17,12 +17,12 @@ class DeviceInfo {
   bool canUse(int minDeviceRamMb) => ramMb >= minDeviceRamMb;
 }
 
-/// 设备物理内存探测（走 `yileme/system` 原生通道）。
+/// 设备物理内存探测（走 `kunjingai/system` 原生通道）。
 ///
 /// `ActivityManager.MemoryInfo.totalMem` 是系统上报的物理总内存，比标称略小
 /// （kernel 预留），与 index 里 4500 / 6000 的门槛同一量纲，可直接比较。
 class DeviceProbe {
-  static const _channel = MethodChannel('yileme/system');
+  static const _channel = MethodChannel('kunjingai/system');
 
   /// 读取总内存（MB）。探测失败返回 null —— 调用方必须按「放行」处理，
   /// 不能因为拿不到内存就把功能锁死（老 ROM / 通道异常都可能失败）。

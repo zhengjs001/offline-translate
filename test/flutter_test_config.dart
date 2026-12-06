@@ -7,7 +7,7 @@ import 'support/system_channel_stub.dart';
 
 /// 全包测试的默认原生通道桩（见 `support/system_channel_stub.dart`）。
 ///
-/// 资源页进页面就会探「哪些语种已下载」，走的是 `yileme/system.hasGms`。
+/// 资源页进页面就会探「哪些语种已下载」，走的是 `kunjingai/system.hasGms`。
 /// 不给默认应答的话，未注册通道永不回包 → 引擎的 `.timeout(2s)` 留下悬挂
 /// Timer → adapt_test / golden_test / widget_test 全部在收尾断言上挂掉。
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {

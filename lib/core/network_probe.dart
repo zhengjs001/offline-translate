@@ -1,6 +1,6 @@
 import 'package:flutter/services.dart';
 
-/// 网络连通性探测（走 `yileme/system` 原生通道）。
+/// 网络连通性探测（走 `kunjingai/system` 原生通道）。
 ///
 /// 目的只有一个：**点下载前**发现「飞行模式 / 没网」并给出明确提示，别让用户
 /// 盯着一个永远停在 0% 的进度条猜。这里只判断设备有没有可用互联网连接，
@@ -10,7 +10,7 @@ import 'package:flutter/services.dart';
 /// **放行**，不能因为探测失败就把下载锁死，这与 DeviceProbe.totalRamMb 同一
 /// 容错原则。平台通道在 widget 测试里默认无实现，也会走到 null 分支。
 class NetworkProbe {
-  static const _channel = MethodChannel('yileme/system');
+  static const _channel = MethodChannel('kunjingai/system');
 
   /// 测试可注入假探测（widget 测试跑在 fake_async 下，未 mock 的通道调用
   /// 永不完成，2 秒 timeout 的计时器也不推进，会卡住批量下载用例）。

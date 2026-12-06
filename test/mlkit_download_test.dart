@@ -15,7 +15,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
-  const systemChannel = MethodChannel('yileme/system');
+  const systemChannel = MethodChannel('kunjingai/system');
 
   /// [rx] 每次采样设备累计接收字节；传 null 表示通道拿不到值（放弃流量判据）。
   /// [free] 可用空间字节；传 null 表示量不到（跳过存储预检）。

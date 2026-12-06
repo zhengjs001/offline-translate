@@ -259,7 +259,7 @@ void main() {
       DownloadForeground.debugForceSupported = true;
       calls = [];
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-          .setMockMethodCallHandler(const MethodChannel('yileme/bg'), (call) async {
+          .setMockMethodCallHandler(const MethodChannel('kunjingai/bg'), (call) async {
         calls.add(call.method);
         return call.method == 'start' ? true : null;
       });

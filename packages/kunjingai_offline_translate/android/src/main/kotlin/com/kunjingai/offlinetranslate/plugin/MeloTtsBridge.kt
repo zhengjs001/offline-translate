@@ -1,4 +1,4 @@
-package com.kunjing.yileme
+package com.kunjingai.offlinetranslate.plugin
 
 import android.os.Handler
 import android.util.Log
@@ -39,7 +39,9 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
         const val TAG = "MeloTts"
     }
 
-    private val channel = MethodChannel(messenger, "yileme/melo")
+    // 通道名走 KunjingAiPlugin 的常量：交付面不能出现 yileme 关键字，且 Dart 侧
+    // 的 MeloTtsEngine 用的是同一串，分散写死迟早会漏改一处。
+    private val channel = MethodChannel(messenger, KunjingAiPlugin.CH_MELO)
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
 

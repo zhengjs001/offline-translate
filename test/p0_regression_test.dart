@@ -63,7 +63,7 @@ void main() {
     // 所以两条都显式 mock，等价于真机无 GMS 的降级路径。
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
-      const MethodChannel('yileme/system'),
+      const MethodChannel('kunjingai/system'),
       (call) async => call.method == 'hasGms' ? false : null,
     );
     const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
@@ -99,7 +99,7 @@ void main() {
     // timeout 分支提示「设备性能不足」——把网络问题说成性能问题。
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
-      const MethodChannel('yileme/system'),
+      const MethodChannel('kunjingai/system'),
       (call) async => call.method == 'hasGms' ? true : null,
     );
     const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
@@ -143,7 +143,7 @@ void main() {
     // 真正下载超时后才说。
     final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(
-      const MethodChannel('yileme/system'),
+      const MethodChannel('kunjingai/system'),
       (call) async => call.method == 'hasGms' ? true : null,
     );
     const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');

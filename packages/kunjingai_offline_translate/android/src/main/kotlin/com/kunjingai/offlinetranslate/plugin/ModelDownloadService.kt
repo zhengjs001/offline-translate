@@ -1,9 +1,8 @@
-package com.kunjing.yileme
+package com.kunjingai.offlinetranslate.plugin
 
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -32,24 +31,26 @@ import android.os.PowerManager
 class ModelDownloadService : Service() {
 
     companion object {
-        const val CHANNEL_ID = "yileme_download"
+        /**
+         * 通知渠道 id。带上 SDK 前缀，客户 App 自己的渠道绝不会撞。
+         *
+         * 注意：渠道 id 一旦发出去就被系统记住了（渠道属性由首次创建决定），
+         * 改名等于在用户机器上多留一条旧渠道。所以这一串以后不能再动。
+         */
+        const val CHANNEL_ID = "kunjingai_download"
         const val NOTIF_ID = 0x5D1
 
-        const val ACTION_START = "com.kunjing.yileme.DL_START"
-        const val ACTION_UPDATE = "com.kunjing.yileme.DL_UPDATE"
-        const val ACTION_STOP = "com.kunjing.yileme.DL_STOP"
-        const val ACTION_FINISH = "com.kunjing.yileme.DL_FINISH"
+        // Intent action 同样带完整包名：不同 App 进程内不会串，带包名是为了
+        // 万一以后 SDK 被两个宿主共用同一个 Context 时也不冲突。
+        const val ACTION_START = "com.kunjingai.offlinetranslate.DL_START"
+        const val ACTION_UPDATE = "com.kunjingai.offlinetranslate.DL_UPDATE"
+        const val ACTION_STOP = "com.kunjingai.offlinetranslate.DL_STOP"
+        const val ACTION_FINISH = "com.kunjingai.offlinetranslate.DL_FINISH"
 
         /** 每次 notify 都带这三个 extra：文案、已完成字节、总字节（-1 未知）。 */
         const val EXTRA_TEXT = "text"
         const val EXTRA_DONE = "done"
         const val EXTRA_TOTAL = "total"
-
-        /** 点通知要落到哪个页面。 */
-        const val EXTRA_ROUTE = "route"
-
-        /** 点通知默认回资源页 —— App 内没有任何下载指示，通知是唯一入口。 */
-        const val ROUTE_RESOURCES = "resources"
 
         /**
          * 拉起前台服务。Android 12+ 在应用处于后台时调 startForegroundService
@@ -147,14 +148,14 @@ class ModelDownloadService : Service() {
                 @Suppress("DEPRECATION")
                 Notification.Builder(ctx)
             }
-            b.setContentTitle("译了么")
+            b.setContentTitle(HostApp.label(ctx))
                 .setContentText(text)
                 .setSmallIcon(android.R.drawable.stat_sys_download_done)
                 .setOngoing(false)
                 .setAutoCancel(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
-                .setContentIntent(pending(ctx))
+            HostApp.pendingLaunch(ctx)?.let { b.setContentIntent(it) }
             return b.build()
         }
 
@@ -165,14 +166,14 @@ class ModelDownloadService : Service() {
                 @Suppress("DEPRECATION")
                 Notification.Builder(ctx)
             }
-            b.setContentTitle("译了么")
+            b.setContentTitle(HostApp.label(ctx))
                 .setContentText(text)
                 // 系统自带的下载图标：通知小图标必须是纯白剪影，用 launcher 会糊成白块。
                 .setSmallIcon(android.R.drawable.stat_sys_download)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
-                .setContentIntent(pending(ctx))
+            HostApp.pendingLaunch(ctx, HostApp.ROUTE_RESOURCES)?.let { b.setContentIntent(it) }
 
             if (total > 0 && done >= 0) {
                 val pct = ((done.toDouble() / total) * 1000).toInt().coerceIn(0, 1000)
@@ -182,19 +183,6 @@ class ModelDownloadService : Service() {
                 b.setProgress(0, 0, true)
             }
             return b.build()
-        }
-
-        private fun pending(ctx: Context): PendingIntent {
-            val i = Intent(ctx, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_ROUTE, ROUTE_RESOURCES)
-            }
-            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            } else {
-                PendingIntent.FLAG_UPDATE_CURRENT
-            }
-            return PendingIntent.getActivity(ctx, 0, i, flags)
         }
     }
 
@@ -335,7 +323,7 @@ class ModelDownloadService : Service() {
         if (wakeLock?.isHeld == true) return
         try {
             val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yileme:download").apply {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "kunjingai:download").apply {
                 setReferenceCounted(false)
                 acquire(6 * 60 * 60 * 1000L)
             }

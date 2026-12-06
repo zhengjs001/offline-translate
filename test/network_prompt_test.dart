@@ -17,7 +17,7 @@ import 'package:offline_translate/features/resources/resources_page.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  const channel = MethodChannel('yileme/system');
+  const channel = MethodChannel('kunjingai/system');
   final calls = <MethodCall>[];
 
   setUp(() {
@@ -37,7 +37,7 @@ void main() {
   });
 
   group('NetworkProbe', () {
-    test('online 方法走 yileme/system 通道，true 原样返回', () async {
+    test('online 方法走 kunjingai/system 通道，true 原样返回', () async {
       expect(await NetworkProbe.isOnline(), isTrue);
       expect(calls.map((c) => c.method), contains('online'));
     });

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.ActivityManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
@@ -38,11 +39,16 @@ import java.io.File
  * 负责接收结果。没有 Activity 附着时（后台 isolate / headless）退化成返回
  * `denied`，不会崩。
  *
- * 当前注册的通道：`kunjingai/system`。下载保活 `kunjingai/bg`、录音保活
- * `kunjingai/mic`、MeloTTS `kunjingai/melo` 在 P0-② 随三个原生类一起并入。
+ * 当前注册的通道：
+ *   * `kunjingai/system` —— 机型 / 网络 / 相册落图（本类直接处理）
+ *   * `kunjingai/bg`     —— 下载保活前台服务（[ModelDownloadService]）
+ *   * `kunjingai/mic`    —— 录音保活前台服务（[MicCaptureService]）
+ *   * `kunjingai/melo`   —— 中文 VITS 播报（[MeloTtsBridge]）
  */
 class KunjingAiPlugin : FlutterPlugin, ActivityAware,
-    MethodChannel.MethodCallHandler, PluginRegistry.RequestPermissionsResultListener {
+    MethodChannel.MethodCallHandler,
+    PluginRegistry.RequestPermissionsResultListener,
+    PluginRegistry.NewIntentListener {
 
     companion object {
         /**
@@ -56,6 +62,9 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
 
         /** 存图权限请求码。宿主自己的请求码请避开 4001/4002。 */
         private const val REQ_WRITE_STORAGE = 4001
+
+        /** Android 13+ 通知权限请求码。 */
+        private const val REQ_NOTIFICATION = 4002
     }
 
     private lateinit var appContext: Context
@@ -63,6 +72,12 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
     private var binding: ActivityPluginBinding? = null
 
     private var systemChannel: MethodChannel? = null
+    private var downloadChannel: MethodChannel? = null
+    private var micChannel: MethodChannel? = null
+    private var meloBridge: MeloTtsBridge? = null
+
+    /** 通知点击带来的目标路由。Dart 侧起来后会主动取一次（`takePendingRoute`）。 */
+    private var pendingRoute: String? = null
 
     /// Android 9 及以下存图时先申请权限，结果回来再续上这次 call。
     private var pendingSave: Pair<File, MethodChannel.Result>? = null
@@ -73,15 +88,31 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         appContext = binding.applicationContext
-        systemChannel = MethodChannel(binding.binaryMessenger, CH_SYSTEM).also {
+        val messenger = binding.binaryMessenger
+
+        systemChannel = MethodChannel(messenger, CH_SYSTEM).also {
             it.setMethodCallHandler(this)
         }
+        downloadChannel = MethodChannel(messenger, CH_DOWNLOAD).also {
+            it.setMethodCallHandler { call, result -> onDownloadCall(call, result) }
+        }
+        micChannel = MethodChannel(messenger, CH_MIC).also {
+            it.setMethodCallHandler { call, result -> onMicCall(call, result) }
+        }
+        meloBridge = MeloTtsBridge(messenger).also { it.attach() }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         systemChannel?.setMethodCallHandler(null)
+        downloadChannel?.setMethodCallHandler(null)
+        micChannel?.setMethodCallHandler(null)
+        meloBridge?.detach()
         systemChannel = null
+        downloadChannel = null
+        micChannel = null
+        meloBridge = null
         pendingSave = null
+        pendingRoute = null
     }
 
     // ------------------------------------------------------------------
@@ -92,6 +123,10 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         this.binding = binding
         activity = binding.activity
         binding.addRequestPermissionsResultListener(this)
+        binding.addOnNewIntentListener(this)
+        // 冷启动时 Dart 还没装好处理函数，先把启动意图里的路由存下来，
+        // 等它来取（`takePendingRoute`）。热启动走 onNewIntent。
+        captureLaunchRoute(binding.activity)
     }
 
     override fun onDetachedFromActivityForConfigChanges() {
@@ -104,12 +139,148 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
 
     override fun onDetachedFromActivity() {
         binding?.removeRequestPermissionsResultListener(this)
+        binding?.removeOnNewIntentListener(this)
         binding = null
         activity = null
         // Activity 没了，挂着的那次存图请求永远等不到回调 —— 必须现在就结掉，
         // 否则 Dart 侧的 Future 会悬着，界面卡在「保存中」。
         pendingSave?.second?.success("failed")
         pendingSave = null
+    }
+
+    // ------------------------------------------------------------------
+    // 通知权限（Android 13+）
+    // ------------------------------------------------------------------
+
+    /**
+     * Android 13（API 33）+ 的 POST_NOTIFICATIONS。
+     *
+     * 不申请也能起前台服务，但通知会被系统隐藏：用户切出去看不到任何下载迹象，
+     * 回来发现「没动」会以为卡死。这里在首次下载 / 首次录音时弹一次，结果不用
+     * 回传 —— Dart 侧每 800ms 会 notify 一次，用户一允许，下一次刷新通知就可见了。
+     */
+    private fun ensureNotificationPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val act = activity ?: return
+        if (act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        try {
+            act.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATION)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // kunjingai/bg —— 下载保活
+    // ------------------------------------------------------------------
+
+    private fun onDownloadCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "start" -> {
+                ensureNotificationPermission()
+                val ok = ModelDownloadService.start(
+                    appContext,
+                    call.argument<String>("text") ?: "正在下载资源包",
+                    (call.argument<Number>("done") ?: -1).toLong(),
+                    (call.argument<Number>("total") ?: -1).toLong(),
+                )
+                result.success(ok)
+            }
+            "update" -> {
+                ModelDownloadService.update(
+                    appContext,
+                    call.argument<String>("text") ?: "正在下载资源包",
+                    (call.argument<Number>("done") ?: -1).toLong(),
+                    (call.argument<Number>("total") ?: -1).toLong(),
+                )
+                result.success(null)
+            }
+            "stop" -> {
+                ModelDownloadService.stop(appContext)
+                result.success(null)
+            }
+            "finish" -> {
+                ModelDownloadService.finish(
+                    appContext,
+                    call.argument<String>("text") ?: "资源已下载完成",
+                )
+                result.success(null)
+            }
+            // 冷启动时 Dart 还没装好处理函数，路由先存在原生侧，等它来拿。
+            "takePendingRoute" -> {
+                val r = pendingRoute
+                pendingRoute = null
+                result.success(r)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // kunjingai/mic —— 录音保活
+    // ------------------------------------------------------------------
+    // 与下载分开是刻意的：microphone 类型的前台服务在 Android 14 只允许应用可见时
+    // 启动，生命周期也和下载完全不同（跟随一次翻译会话），混在一个通道里迟早
+    // 会互相踩。
+
+    private fun onMicCall(call: MethodCall, result: MethodChannel.Result) {
+        when (call.method) {
+            "start" -> {
+                // 通知权限被拒时前台服务照样能跑（进程保活不受影响），只是通知
+                // 不可见 —— 所以不阻塞录音。
+                ensureNotificationPermission()
+                val ok = MicCaptureService.start(
+                    appContext,
+                    call.argument<String>("text") ?: "正在同声传译",
+                )
+                result.success(ok)
+            }
+            "update" -> {
+                MicCaptureService.update(
+                    appContext,
+                    call.argument<String>("text") ?: "正在同声传译",
+                )
+                result.success(null)
+            }
+            "stop" -> {
+                MicCaptureService.stop(appContext)
+                result.success(null)
+            }
+            else -> result.notImplemented()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 通知点击 → 打开 SDK 对应页面
+    // ------------------------------------------------------------------
+
+    /** 冷启动：启动意图里带了 route 就记下来（点通知把 App 从冷态拉起）。 */
+    private fun captureLaunchRoute(activity: Activity) {
+        val intent = activity.intent ?: return
+        val route = intent.getStringExtra(HostApp.EXTRA_ROUTE) ?: return
+        intent.removeExtra(HostApp.EXTRA_ROUTE)
+        pendingRoute = route
+    }
+
+    /**
+     * 热启动：用户点通知时 Activity 已存在，走 onNewIntent。
+     *
+     * 先存一份兜底（Dart 侧可能还没装 handler），再主动推一次。
+     */
+    override fun onNewIntent(intent: Intent): Boolean {
+        val route = intent.getStringExtra(HostApp.EXTRA_ROUTE) ?: return false
+        intent.removeExtra(HostApp.EXTRA_ROUTE)
+        pendingRoute = route
+        return try {
+            downloadChannel?.invokeMethod("openRoute", mapOf("route" to route))
+            true
+        } catch (_: Exception) {
+            // 通道已 detach（界面销毁中）时推不出去，靠 pendingRoute 兜底。
+            false
+        }
     }
 
     // ------------------------------------------------------------------
@@ -307,12 +478,10 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
 
     /**
      * 相册里的二级目录名用**宿主 App 的名字**（客户品牌），不是 SDK 名字。
-     * 没有 strings.xml，直接从 PackageManager 取 manifest 的 android:label，
-     * 与用户桌面图标下的名字一致。
+     * 取不到就用中性兜底，不要吐空字符串（会建出 `Pictures/` 根目录下的散图）。
      */
     private val galleryAlbum: String
-        get() = appContext.applicationInfo.loadLabel(appContext.packageManager)
-            .toString().ifEmpty { "KunjingAI" }
+        get() = HostApp.label(appContext)
 
     // ------------------------------------------------------------------
     // 权限结果

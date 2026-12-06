@@ -93,7 +93,7 @@ class MlkitTranslatorEngine implements TranslatorEngine {
   EngineUnavailableReason? _unavailable;
 
   /// 原生系统能力通道（见 android/.../MainActivity.kt）。
-  static const _system = MethodChannel('yileme/system');
+  static const _system = MethodChannel('kunjingai/system');
 
   /// 是否装了 GMS（三态：true / false / null=通道不可用）。
   ///

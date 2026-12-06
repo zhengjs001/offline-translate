@@ -6,13 +6,13 @@ import 'package:flutter/services.dart';
 /// 后者只能重试。混成一句「保存失败」会让人无从下手。
 enum GallerySaveStatus { ok, denied, failed }
 
-/// 把本地图片文件写进系统相册（走 `yileme/system` 原生通道）。
+/// 把本地图片文件写进系统相册（走 `kunjingai/system` 原生通道）。
 ///
 /// 为什么不用第三方的 gallery saver 插件：这条路只有两步（Q+ 走 MediaStore，
 /// Q 以下落到公共 Pictures 目录），自己写反而少一个依赖、也少一层「插件把异常
 /// 吞了」的风险 —— 之前的假成功就是「只说保存了、其实没写」。
 class GallerySaver {
-  static const _channel = MethodChannel('yileme/system');
+  static const _channel = MethodChannel('kunjingai/system');
 
   /// 测试注入口：widget 测试里平台通道没有实现，不替身的话断言到的永远是
   /// 「保存失败」，测不出真实分支。

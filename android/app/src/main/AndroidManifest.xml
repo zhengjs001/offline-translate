@@ -1,45 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- W8 真实资源包下载：不声明 INTERNET 时 release 包 HttpClient 直接被系统拒绝，
-         manifest 拉取瞬间 failed、UI 看起来像「点下载没反应」（debug/profile 各自声明了，
-         只有 main 漏掉，所以只在 release 暴露）。 -->
-    <uses-permission android:name="android.permission.INTERNET"/>
-    <!-- W9 听译 / 面对面：麦克风采集。运行时权限，record 插件会发起申请。 -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <!-- 自建取景：拍照翻译用 camera 插件直接开预览（不再调系统相机 Intent），
-         必须声明并走运行时申请。camera_android_camerax 会在 initialize 时发起。 -->
-    <uses-permission android:name="android.permission.CAMERA"/>
-    <!-- 下载前判断飞行模式 / 无 WiFi，给「无网络」提示。普通权限，无需运行时申请。 -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
-    <!-- 存图到相册。Android 10(Q) 起走 MediaStore 插入，不再需要这个权限；
-         只有 9 及以下写公共 Pictures 目录才要，故用 maxSdkVersion 限死。 -->
-    <uses-permission
-        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
-        android:maxSdkVersion="28"/>
-    <!-- ============ 后台继续下载 ============
-         App 一进后台，进程被降级成 cached：Android 12+ 会直接冻结（CPU 停摆，
-         HttpClient 读不到字节），国产 ROM 还会切后台网络。表现就是「切到别的
-         应用，下载不动了」。前台服务把进程提到 foreground service 优先级，
-         既不被冻结也不受后台网络策略限制。
-         FOREGROUND_SERVICE 是基础权限；
-         FOREGROUND_SERVICE_DATA_SYNC 是 Android 14(API 34)+ 对 dataSync 类型的
-         强制要求，缺了 startForeground 会抛 SecurityException。 -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC"/>
-    <!-- ============ 后台 / 锁屏继续录音 ============
-         Android 9 起后台应用不允许访问麦克风，锁屏后 AudioRecord 只有两种下场：
-         抛异常，或者**启动成功但回调全是静音**（界面还在「录音中」，ASR 一个字
-         都识别不出来）。唯一豁免是带 microphone 类型的常驻前台服务。
-         FOREGROUND_SERVICE_MICROPHONE 是 Android 14(API 34)+ 对该类型的强制声明，
-         缺了 startForeground 直接抛 SecurityException。普通权限，无需运行时申请。 -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
-    <!-- Android 13(API 33)+ 通知是运行时权限，不授权时前台服务仍能跑，
-         但通知不可见 —— 用户看不到进度会以为卡死，所以要在首次下载时申请。 -->
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
-    <!-- 下载中锁屏：前台服务不保证 CPU 不睡，熄屏静止后 Doze 会挂起网络，
-         服务里持 PARTIAL_WAKE_LOCK 顶住。 -->
-    <uses-permission android:name="android.permission.WAKE_LOCK"/>
-    <!-- ============ 蓝牙设备状态（W10） ============
-         App 只读连接状态与设备名，不做扫描 / 配对，所以不需要 BLUETOOTH_SCAN，
+    <!-- ===================================================================
+         「译了么」宿主侧清单。
+         翻译功能所需的权限（网络 / 麦克风 / 相机 / 通知 / 前台服务 / 唤醒锁）
+         与两个前台服务，都由 kunjingai_offline_translate 这个 AAR 自带声明，
+         这里**一条都不留** —— 宿主清单里抄一遍的话，SDK 清单漏了也测不出来，
+         等客户集成才炸。合并结果由发布前的 aapt2 检查兜住。
+         =================================================================== -->
+
+    <!-- ============ 蓝牙设备状态（宿主专属） ============
+         翻译六页不碰蓝牙，这是译了么自己「连接外设」的能力，所以留在宿主。
+         App 只读连接状态与设备名，不做扫描 / 配对，因此不需要 BLUETOOTH_SCAN，
          也不需要位置权限。
          12(API 31)+ 把「读设备名 / 地址 / 连接态」收进了运行时权限
          BLUETOOTH_CONNECT：没授权时 getName() 会抛 SecurityException（不是返回
@@ -83,18 +53,6 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
-        <!-- 下载保活：只负责挂一条常驻通知 + 持唤醒锁，真正的下载仍在 Dart 层。
-             exported=false：只允许本应用拉起。 -->
-        <service
-            android:name=".ModelDownloadService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync"/>
-        <!-- 同声传译保活：type=microphone 才拿到「后台也能采麦克风」的豁免。
-             只负责常驻通知 + 唤醒锁，采集与识别仍在 Dart 层。 -->
-        <service
-            android:name=".MicCaptureService"
-            android:exported="false"
-            android:foregroundServiceType="microphone"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data
@@ -110,21 +68,6 @@
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>
-        </intent>
-        <!-- Android 11+ 包可见性：关于页用 url_launcher 打开隐私政策 / 用户协议，
-             不声明这两条 intent 时 canLaunchUrl 恒为 false、点击无反应。 -->
-        <intent>
-            <action android:name="android.intent.action.VIEW"/>
-            <data android:scheme="https"/>
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW"/>
-            <data android:scheme="http"/>
-        </intent>
-        <!-- 反馈邮件：mailto -->
-        <intent>
-            <action android:name="android.intent.action.SENDTO"/>
-            <data android:scheme="mailto"/>
         </intent>
     </queries>
 </manifest>

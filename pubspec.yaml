@@ -10,6 +10,10 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  # 离线翻译六页 + 引擎已抽成独立包（客户交付面）。路径依赖而不是 pub 仓库：
+  # 现在还没发到私有源，等 SDK 稳定后再换成 versioned 依赖。
+  kunjingai_offline_translate:
+    path: packages/kunjingai_offline_translate
   flutter_localizations:
     sdk: flutter
 

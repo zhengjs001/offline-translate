@@ -16,7 +16,7 @@ import 'package:flutter/services.dart';
 /// 这里只做「桥」，通知与唤醒锁由原生 [MicCaptureService] 持有。
 /// 非 Android 平台（桌面 / 单测）静默空转，绝不因为通道缺失影响录音。
 class MicForeground {
-  static const _channel = MethodChannel('yileme/mic');
+  static const _channel = MethodChannel('kunjingai/mic');
 
   static bool _running = false;
 
