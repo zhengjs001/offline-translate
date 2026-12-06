@@ -12,8 +12,14 @@ import 'package:flutter/services.dart';
 /// ROM 还会额外切后台网络。前台服务是唯一正解：它把优先级提到 adj≈200，
 /// 既不被冻结，也不受后台网络策略限制。
 ///
-/// 这里只做「桥 + 节流」，具体通知由原生 [ModelDownloadService] 绘制。
-/// 桌面端 / 测试环境没有这个通道，全部静默跳过。
+/// **iOS 做不到同样的事**：`beginBackgroundTask` 只给几十秒宽限，到点系统就挂起
+/// 进程，`HttpClient` 全停。真正能「整夜下完」只有 `URLSession` 后台会话
+/// （由系统守护进程接管），那需要把下载搬到原生，是独立一项（M2b）。
+/// 所以 iOS 上这里只是「尽力而为」：短包切出去能下完，长的会在宽限到点时停住，
+/// 回前台由 `ModelDownloader` 的 Range 续传接着下。验收别按安卓的预期套。
+///
+/// 这里只做「桥 + 节流」，具体通知由原生侧绘制（Android `ModelDownloadService`，
+/// iOS `BgBridge`）。桌面端 / 测试环境没有这个通道，全部静默跳过。
 class DownloadForeground {
   static const _channel = MethodChannel('kunjingai/bg');
 
@@ -49,14 +55,20 @@ class DownloadForeground {
     onOpenRoute = null;
   }
 
-  /// 只有 Android 有前台服务；其余平台直接空转，避免调用不存在的通道。
-  static bool get supported => debugForceSupported || Platform.isAndroid;
+  /// 只有移动端有原生实现；其余平台直接空转，避免调用不存在的通道。
+  ///
+  /// iOS 的 `bg` 是弱化版（宽限而非前台服务），但**通道契约一致**，
+  /// 所以这里不必分支 —— 强弱差异由原生侧吸收，调用方语义不变。
+  static bool get supported => debugForceSupported || Platform.isAndroid || Platform.isIOS;
 
   /// 注册「点通知回某个页面」的通道监听。
   ///
-  /// 原生侧两处会推：冷启动（`configureFlutterEngine` 里读 intent extra）与
-  /// 热启动（`onNewIntent`）。两处都走同一条 [MethodChannel] 反调，Dart 侧
-  /// 只需要一个处理函数。
+  /// 原生侧两处会推：冷启动与热启动。安卓是启动 intent（`configureFlutterEngine`
+  /// 读 extra / `onNewIntent`），iOS 是 `UNUserNotificationCenterDelegate` 的
+  /// `didReceive`。两处都走同一条 [MethodChannel] 反调，Dart 侧只需要一个处理函数。
+  ///
+  /// 注意**两端发来的路由串不一样**：安卓 `"resources"`、iOS `"/s-resources"`。
+  /// 归一化在宿主（`_openRouteFromNotice`）里做，SDK 不替宿主猜路由语义。
   static void installRouteChannel() {
     if (!supported) return;
     _channel.setMethodCallHandler((call) async {
@@ -65,7 +77,7 @@ class DownloadForeground {
       if (route != null && route.isNotEmpty) onOpenRoute?.call(route);
       return null;
     });
-    // 冷启动：点通知把 App 从死里拉起来时，intent 在 Dart 装好 handler 之前
+    // 冷启动：点通知把 App 从死里拉起来时，系统回调在 Dart 装好 handler 之前
     // 就送到了，所以原生侧先存着，这里主动取一次。
     _channel.invokeMethod<String>('takePendingRoute').then((route) {
       if (route != null && route.isNotEmpty) onOpenRoute?.call(route);

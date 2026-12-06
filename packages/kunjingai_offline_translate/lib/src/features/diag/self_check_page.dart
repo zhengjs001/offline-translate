@@ -88,6 +88,20 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     ch.add(_row('kunjingai/mic', await _probe(_mic, 'stop')));
     ch.add(_row('kunjingai/melo', await _probe(_melo, 'cancel')));
 
+    // 下载保活的**实际能力**：iOS 只有几十秒宽限，安卓是前台服务。
+    // 这一行是现场判断「为什么切后台就停了」的唯一依据；
+    // 安卓侧没有 `bgState`（返回 err:channel-error），所以只在有值时显示。
+    final bgState = await _call(_bg, 'bgState');
+    if (bgState is Map) {
+      final running = bgState['running'] == true;
+      final remain = bgState['remaining'];
+      env.add(_row('下载保活',
+          running ? '在跑（宽限剩 ${remain is num ? remain.toStringAsFixed(0) : '?'} s）' : '未启动'));
+      final auth = bgState['notifications'];
+      env.add(_row('通知权限', '$auth',
+          warn: auth == 'denied' || auth == 'notDetermined'));
+    }
+
     // ---- 引擎 ----
     final gms = await _call(_system, 'hasGms');
     eng.add(_row('ML Kit 可用', gms == true ? '是' : (gms == false ? '否' : '探不到'),

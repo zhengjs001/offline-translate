@@ -333,4 +333,51 @@ void main() {
       expect(calls, ['finish'], reason: '不能因为没跑前台服务就吞掉完成提示');
     });
   });
+
+  group('bg 通道参数契约（与安卓 call.argument 逐字一致）', () {
+    late List<MethodCall> msgs;
+
+    setUp(() {
+      DownloadForeground.debugReset();
+      DownloadForeground.debugForceSupported = true;
+      msgs = [];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('kunjingai/bg'), (call) async {
+        msgs.add(call);
+        return call.method == 'start' ? true : null;
+      });
+    });
+
+    tearDown(() {
+      DownloadForeground.debugReset();
+      installBgChannelStub();
+    });
+
+    // 键名是**跨语言契约**：安卓 `call.argument<String>("text")`、iOS
+    // `args["text"] as? String`，Dart 侧改一个键名，两个原生实现会同时静默读不到
+    // —— 表现是通知永远显示默认文案、进度永远 -1，不报错。
+    test('start / update 都带 text / done / total 三个键', () async {
+      await DownloadForeground.sync(text: '正在下载语音识别模型', done: 0, total: 100);
+      await DownloadForeground.sync(text: '正在下载语音识别模型', done: 60, total: 100);
+
+      final a1 = msgs[0].arguments as Map;
+      expect(a1.keys.toSet(), {'text', 'done', 'total'});
+      expect(a1['text'], '正在下载语音识别模型');
+      expect(a1['done'], 0);
+      expect(a1['total'], 100);
+
+      final a2 = msgs[1].arguments as Map;
+      expect(a2['done'], 60, reason: '进度必须逐次推上去，不能一直是 0');
+    });
+
+    test('finish 只带 text（两端都只读这一个键）', () async {
+      await DownloadForeground.sync(text: 'A', done: 0, total: 10);
+      await DownloadForeground.finish('资源已下载完成');
+
+      final last = msgs.last;
+      expect(last.method, 'finish');
+      expect((last.arguments as Map).keys.toSet(), {'text'});
+      expect((last.arguments as Map)['text'], '资源已下载完成');
+    });
+  });
 }

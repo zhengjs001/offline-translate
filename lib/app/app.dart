@@ -122,8 +122,27 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
     unawaited(_bt.refresh());
   }
 
+  /// 原生通知（「资源已下载完成」）被点击时进来。
+  ///
+  /// 两个平台的原文案不一样，这里统一收口：
+  ///   * 安卓 `HostApp.ROUTE_RESOURCES` 是裸名 `"resources"`；
+  ///   * iOS `BgBridge.routeResources` 直接给 SDK 常量 `"/s-resources"`。
+  ///
+  /// 裸名走 `pushNamed` 查不到任何页面（宿主的 `onGenerateRoute` 会落到首页兜底）——
+  /// 安卓那边点通知其实是回首页，不是资源页。这里按裸名映射成 SDK 常量，
+  /// 两个平台都落到资源页；**不改安卓常量**，因为改名要跟着 `pendingRoute` /
+  /// intent extra 一起动，且旧版 App 里已经发出过这个字符串。
   void _openRouteFromNotice(String route) {
-    _navigatorKey.currentState?.pushNamed(route);
+    final normalized = route.startsWith('/')
+        ? route
+        : switch (route) {
+            'resources' => AppRoutes.resources,
+            _ => route,
+          };
+    final ctx = _navigatorKey.currentContext;
+    if (ctx == null) return;
+    // `AppNav.go` 成功那一路要等页面被 pop 才返回（内部 await push），必须 unawaited。
+    unawaited(AppNav.go(ctx, normalized));
   }
 
   @override
