@@ -5,16 +5,21 @@
 /// ```
 ///
 /// 对外只暴露三类东西：
-///   * 配置：`KunjingAiBrand` / `KunjingAiGrid` / `KunjingAiConfig`
-///   * 门面：`KunjingAiTranslateKit.configure(...)`
-///   * 入口组件与六页（P0-③ 迁入后导出）
+///   * 配置：`KunjingAiBrand` / `KunjingAiGrid` / `KunjingAiConfig` / `KunjingAiTheme`
+///   * 门面：`KunjingAiTranslateKit.initialize / wrap / configure / resetAppearance`
+///   * UI：`KunjingAiEntryGrid`（六宫格）+ 13 个 `KunjingAi*Page` 页面别名
 ///
-/// 六页内部的 engine / core / widgets **一律不导出**：客户拿不到我们的实现
-/// 细节，也就不会有人依赖内部类型；后续我们重构不会破坏客户的编译。
+/// 页面一律以 `KunjingAi*Page` 别名导出（见 `src/api/pages.dart`），不用包内的
+/// 无前缀类名 —— `ContactPage` / `HomePage` 这种名字在客户 App 里太容易撞车。
+///
+/// 页面内部的 engine / core / 共享件 **一律不导出**：客户拿不到我们的实现细节，
+/// 也就不会有人依赖内部类型；后续我们重构不会破坏客户的编译。
 library;
 
 export 'src/api/kunjingai_config.dart';
 export 'src/api/kunjingai_theme.dart';
 export 'src/api/kunjingai_translate_kit.dart';
-// 入口组件：客户 App 里唯一需要摆的 UI（六宫格）
+// 13 屏页面别名：客户「自己画首页、只 push 页面」时要用（写法三）
+export 'src/api/pages.dart';
+// 入口组件：客户 App 里最省事的那条路（六宫格，自带跳转）
 export 'src/features/home/entry_grid.dart' show KunjingAiEntryGrid;

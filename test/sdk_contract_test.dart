@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -126,6 +128,126 @@ void main() {
       // 而不是进去一个永远转圈的听译页。
       expect(find.text('离线资源未下载'), findsOneWidget);
       expect(find.byType(ListenPage), findsNothing);
+    });
+  });
+
+  group('页面别名导出（客户写法三：自己画首页，只 push 页面）', () {
+    test('13 个别名都指向各自的页面类，且能直接当构造器用', () {
+      // 别名 → 底层类名。页面增删必须同步改这张表与 pages.dart。
+      const expected = <String, String>{
+        'KunjingAiHomePage': 'HomePage',
+        'KunjingAiNoisePage': 'NoisePage',
+        'KunjingAiMePage': 'MePage',
+        'KunjingAiListenPage': 'ListenPage',
+        'KunjingAiTextPage': 'TextPage',
+        'KunjingAiFacePage': 'FacePage',
+        'KunjingAiCameraPage': 'CameraPage',
+        'KunjingAiResourcesPage': 'ResourcesPage',
+        'KunjingAiHistoryPage': 'HistoryPage',
+        'KunjingAiHistoryDetailPage': 'HistoryDetailPage',
+        'KunjingAiAboutPage': 'AboutPage',
+        'KunjingAiContactPage': 'ContactPage',
+        'KunjingAiConsentPage': 'ConsentPage',
+      };
+      final built = <String, Widget>{
+        'KunjingAiHomePage': const KunjingAiHomePage(),
+        'KunjingAiNoisePage': const KunjingAiNoisePage(),
+        'KunjingAiMePage': const KunjingAiMePage(),
+        'KunjingAiListenPage': const KunjingAiListenPage(),
+        'KunjingAiTextPage': const KunjingAiTextPage(),
+        'KunjingAiFacePage': const KunjingAiFacePage(),
+        'KunjingAiCameraPage': const KunjingAiCameraPage(),
+        'KunjingAiResourcesPage': const KunjingAiResourcesPage(),
+        'KunjingAiHistoryPage': const KunjingAiHistoryPage(),
+        'KunjingAiHistoryDetailPage': const KunjingAiHistoryDetailPage(),
+        'KunjingAiAboutPage': const KunjingAiAboutPage(),
+        'KunjingAiContactPage': const KunjingAiContactPage(),
+        'KunjingAiConsentPage': const KunjingAiConsentPage(),
+      };
+
+      expect(built.length, 13);
+      expect(built.length, expected.length);
+      built.forEach((alias, page) {
+        expect(
+          page.runtimeType.toString(),
+          expected[alias],
+          reason: '$alias 指向了错的页面类',
+        );
+      });
+      // 别名不引入新类型：构造出来就是原类
+      expect(const KunjingAiTextPage(), isA<TextPage>());
+      expect(const KunjingAiListenPage(), isA<ListenPage>());
+    });
+
+    test('别名集合与页面表覆盖同一批屏幕（不多不少）', () {
+      final pages = <Widget>[
+        const KunjingAiHomePage(),
+        const KunjingAiNoisePage(),
+        const KunjingAiMePage(),
+        const KunjingAiListenPage(),
+        const KunjingAiTextPage(),
+        const KunjingAiFacePage(),
+        const KunjingAiCameraPage(),
+        const KunjingAiResourcesPage(),
+        const KunjingAiHistoryPage(),
+        const KunjingAiHistoryDetailPage(),
+        const KunjingAiAboutPage(),
+        const KunjingAiContactPage(),
+        const KunjingAiConsentPage(),
+      ];
+      // 13 个不同的运行时类型 = 13 屏，没有别名指重复
+      expect(pages.map((p) => p.runtimeType).toSet().length, 13);
+      // 页面表里的每一个也都在别名集合里
+      const routes = <String>[
+        AppRoutes.home,
+        AppRoutes.noise,
+        AppRoutes.me,
+        AppRoutes.listen,
+        AppRoutes.text,
+        AppRoutes.face,
+        AppRoutes.camera,
+        AppRoutes.resources,
+        AppRoutes.history,
+        AppRoutes.historyDetail,
+        AppRoutes.about,
+        AppRoutes.contact,
+        AppRoutes.consent,
+      ];
+      final tableTypes = routes.map((r) => kunjingAiPageOf(r)!.runtimeType).toSet();
+      expect(tableTypes, pages.map((p) => p.runtimeType).toSet());
+    });
+
+    testWidgets('客户用自己的 MaterialPageRoute push 别名页面（不依赖 SDK 页面表）', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      KunjingAiRuntime.state = AppState();
+      final navKey = GlobalKey<NavigatorState>();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          navigatorKey: navKey,
+          home: const Scaffold(body: Text('客户自己的首页')),
+        ),
+      );
+
+      // 写法三：客户完全走自己的路由，SDK 只提供页面
+      unawaited(
+        navKey.currentState!.push(
+          MaterialPageRoute<void>(builder: (_) => const KunjingAiTextPage()),
+        ),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(TextPage), findsOneWidget);
+      // 这一页跑在客户自己创建、SDK 没参与的路由上（连路由名都没有），
+      // 说明页面本身不强依赖 SDK 的页面表与 /s-* 命名。
+      expect(
+        ModalRoute.of(tester.element(find.byType(TextPage)))?.settings.name,
+        isNull,
+      );
     });
   });
 
