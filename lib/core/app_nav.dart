@@ -45,7 +45,7 @@ class AppNav {
   static final Map<String, VoidCallback> _onSaved = {};
   /// 页面自定义保存逻辑（二期 W7：保存真实原文/译文，而非桩内容）。
   ///
-  /// 用 Future 是因为拍照页落盘原图要真实 IO；同步回调会让「保存并返回」
+  /// 用 Future 是因为拍照页落盘原图要真实 IO；同步回调会让「保存」
   /// 在写盘完成前就跳走，历史里留下一条空图记录。
   static final Map<String, Future<void> Function()> _savers = {};
 

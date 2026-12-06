@@ -85,7 +85,9 @@ class ProtoDialog extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(subtitle!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.6, color: p.t2)),
                 ],
-                SizedBox(height: subtitle == null ? 6 : 18),
+                // 没有副标题时（保存确认），标题和按钮之间要留够呼吸：
+                // 原来 6 太挤，看起来像按钮粘在标题上。
+                SizedBox(height: subtitle == null ? 14 : 18),
                 Row(
                   children: [
                     if (showCancel) ...[
@@ -404,7 +406,10 @@ Future<Language?> showLangPicker(
   );
 }
 
-/// 未保存确认：true=保存并返回，false=不保存，null=放弃离开。
+/// 未保存确认：true=保存，false=不保存，null=放弃离开。
+///
+/// 不写副标题：用户实测那句「当前有未保存的翻译内容…」纯属复述标题，
+/// 弹窗上多两行小字只会让人多读一遍。标题「保存本次翻译？」已经把事说清了。
 Future<bool?> showSaveConfirm(BuildContext context) {
   return showDialog<bool>(
     context: context,
@@ -415,7 +420,6 @@ Future<bool?> showSaveConfirm(BuildContext context) {
       child: ProtoDialog(
         icon: 'doc',
         title: ctx.t('sv.title'),
-        subtitle: ctx.t('sv.sub'),
         cancelText: ctx.t('sv.discard'),
         okText: ctx.t('sv.save'),
         // 原型 L1503：点遮罩 = 放弃离开（null），与「不保存」false 区分。

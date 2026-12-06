@@ -13,6 +13,7 @@ import 'package:offline_translate/core/gallery_saver.dart';
 import 'package:offline_translate/core/network_probe.dart';
 import 'package:offline_translate/features/noise/noise_audio.dart';
 import 'package:offline_translate/features/noise/noise_page.dart';
+import 'package:offline_translate/features/shared/proto_dialogs.dart';
 import 'package:offline_translate/features/shared/proto_icon.dart';
 import 'package:offline_translate/features/shared/proto_scaffold.dart';
 import 'package:offline_translate/features/resources/resources_page.dart';
@@ -240,11 +241,11 @@ void main() {
     // 退回内置示例图），状态切换发生在 await 之后，需要等异步链路结算。
     await tester.pumpAndSettle();
     expect(find.byType(Image), findsOneWidget, reason: '拍摄后应显示照片');
-    await tester.tap(find.text('保存图片'));
+    await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(state.history.length, 1);
 
-    await tester.tap(find.text('保存图片'));
+    await tester.tap(find.text('保存'));
     await tester.pumpAndSettle();
     expect(state.history.length, 1, reason: '重复保存不应新增历史');
     // 等 toast 的 1600ms 定时器结束，避免 pending timer 断言。
@@ -368,7 +369,7 @@ void main() {
     // 落盘是 dart:io 真实异步，而 testWidgets 默认跑在 fake async 下 —— 不放进
     // runAsync 的话写文件那条 Future 永远不会推进，点保存看起来像「没反应」。
     await tester.runAsync(() async {
-      await tester.tap(find.text('保存图片'));
+      await tester.tap(find.text('保存'));
     });
     // 落盘是 dart:io 真实异步。原来用「60 次 × 25ms」的固定轮次，全量并发跑
     // （同时有 downloader_test 起 HttpServer 真下载）时 IO 排队，偶发 1.5s 内
@@ -390,7 +391,7 @@ void main() {
     // 连点保护：真机上曾经一次 tap 插出十条同名图（MediaStore 自动加「(1)」后缀）。
     // 已成功写过的，再点不能再往相册插。
     await tester.runAsync(() async {
-      await tester.tap(find.text('保存图片'));
+      await tester.tap(find.text('保存'));
       await Future<void>.delayed(const Duration(milliseconds: 200));
     });
     await tester.pump();
@@ -419,7 +420,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.runAsync(() async {
-      await tester.tap(find.text('保存图片'));
+      await tester.tap(find.text('保存'));
     });
     // 同 TC-CM-09：不赌固定 600ms，按「提示上树了没」轮询，上限 5s。
     for (var i = 0; i < 100; i++) {
@@ -458,7 +459,7 @@ void main() {
 
     // 先走一次「保存图片」：历史里应有一条。
     await tester.runAsync(() async {
-      await tester.tap(find.text('保存图片'));
+      await tester.tap(find.text('保存'));
       for (var i = 0; i < 60; i++) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
@@ -468,14 +469,23 @@ void main() {
         reason: '保存图片应写一条历史');
 
     // 返回：必须弹确认（哪怕已经保存过）。
+    //
+    // 不能用 pumpAndSettle：拍照页在识别期间有一条**无限循环**的扫描动效，
+    // 只要识别没结束就永远有下一帧，"静止"这个条件不可能达成。这里改固定
+    // 步进（800ms 足够弹窗 / 路由动画跑完），断言的仍是"弹没弹"。
     await tester.tap(find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'back'));
-    await tester.pumpAndSettle();
+    await _pumpFrames(tester);
     expect(find.text('保存本次翻译？'), findsOneWidget,
         reason: '拍过照就不能静默离开，保存过也一样');
 
-    // 选「保存并返回」：不能再插一条，也不能写桩内容。
-    await tester.tap(find.text('保存并返回'));
-    await tester.pumpAndSettle();
+    // 选「保存」：不能再插一条，也不能写桩内容。
+    // 弹窗主按钮现在就叫「保存」，和页面上那颗「保存」重名 —— 必须限定在
+    // 弹窗里点，否则 find.text('保存') 会命中底部按钮行。
+    await tester.tap(find.descendant(
+      of: find.byType(ProtoDialog),
+      matching: find.text('保存'),
+    ));
+    await _pumpFrames(tester);
     expect(find.byKey(const Key('camera-preview')), findsNothing, reason: '确认后应离开拍照页');
     expect(state.history.where((h) => h.type == '拍照翻译'), hasLength(1),
         reason: '已保存过的照片，返回时不得重复记一条');
@@ -536,7 +546,7 @@ void main() {
     }
 
     Future<void> save({required int until}) async {
-      await tester.tap(find.text('保存图片'));
+      await tester.tap(find.text('保存'));
       for (var i = 0; i < 60 && saved.length < until; i++) {
         await advanceReal(tester);
       }
@@ -743,5 +753,14 @@ extension _NavExt on WidgetTester {
     final navigator = navigatorElement.state as NavigatorState;
     navigator.pushNamed(route);
     await pumpAndSettle();
+  }
+}
+
+/// 固定步进等 UI 稳定（8×100ms）。
+///
+/// 拍照页的扫描动效是无限循环的，`pumpAndSettle` 在识别未结束时永不返回。
+Future<void> _pumpFrames(WidgetTester tester, [int frames = 8]) async {
+  for (var i = 0; i < frames; i++) {
+    await tester.pump(const Duration(milliseconds: 100));
   }
 }

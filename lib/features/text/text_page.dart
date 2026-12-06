@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
@@ -148,159 +150,177 @@ class _TextPageState extends State<TextPage> {
     return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
   }
 
+  /// 离开前收尾：先停掉正在朗读的译文，再交给 AppNav 弹保存确认。
+  ///
+  /// 不收尾的话，保存确认框浮上来时还在念；用户点「不保存」走后，声音仍会
+  /// 从已经离开的页面里继续飘出来。系统返回键 / 手势也走这里（PopScope）。
+  Future<void> _leavePage() async {
+    await TtsService.instance.stop();
+    if (!mounted) return;
+    await AppNav.go(context, AppRoutes.home, replacement: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
-      // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
-      body: SafeArea(top: false,
-        child: Column(
-          children: [
-            ProtoTopNav(title: context.t('text.title'), routeName: AppRoutes.home),
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
-                child: Column(
-                  children: [
-                    AnimatedBuilder(
-                      animation: AppScope.of(context),
-                      builder: (context, _) {
-                        final pair = AppScope.of(context).langPair(AppRoutes.text);
-                        return LangBar(
-                          src: _langName(pair.$1),
-                          tgt: _langName(pair.$2),
-                          swappable: false,
-                          onTapSrc: () => _pickLang(true),
-                          onTapTgt: () => _pickLang(false),
-                          onSwap: () =>
-                              AppScope.of(context).swapLangs(AppRoutes.text),
-                        );
-                      },
-                    ),
-                    // .text-input min-height 150 radius 18
-                    Container(
-                      width: double.infinity,
-                      constraints: const BoxConstraints(minHeight: 150),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: p.panel2,
-                        border: Border.all(color: p.line),
-                        borderRadius: BorderRadius.circular(18),
+    // 系统返回键 / 返回手势也必须过保存确认，不能绕过。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        unawaited(_leavePage());
+      },
+      child: Scaffold(
+        // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
+        body: SafeArea(top: false,
+          child: Column(
+            children: [
+              ProtoTopNav(title: context.t('text.title'), routeName: AppRoutes.home),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
+                  child: Column(
+                    children: [
+                      AnimatedBuilder(
+                        animation: AppScope.of(context),
+                        builder: (context, _) {
+                          final pair = AppScope.of(context).langPair(AppRoutes.text);
+                          return LangBar(
+                            src: _langName(pair.$1),
+                            tgt: _langName(pair.$2),
+                            swappable: false,
+                            onTapSrc: () => _pickLang(true),
+                            onTapTgt: () => _pickLang(false),
+                            onSwap: () =>
+                                AppScope.of(context).swapLangs(AppRoutes.text),
+                          );
+                        },
                       ),
-                      child: TextField(
-                        controller: _controller,
-                        maxLines: null,
-                        style: TextStyle(fontSize: 15, color: p.t1, height: 1.5),
-                        decoration: InputDecoration(
-                          hintText: context.t('text.placeholder'),
-                          hintStyle: TextStyle(fontSize: 15, color: p.t3),
-                          border: InputBorder.none,
-                          isDense: true,
-                          contentPadding: EdgeInsets.zero,
+                      // .text-input min-height 150 radius 18
+                      Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(minHeight: 150),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: p.panel2,
+                          border: Border.all(color: p.line),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: TextField(
+                          controller: _controller,
+                          maxLines: null,
+                          style: TextStyle(fontSize: 15, color: p.t1, height: 1.5),
+                          decoration: InputDecoration(
+                            hintText: context.t('text.placeholder'),
+                            hintStyle: TextStyle(fontSize: 15, color: p.t3),
+                            border: InputBorder.none,
+                            isDense: true,
+                            contentPadding: EdgeInsets.zero,
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        _SmallBtn(label: context.t('text.clear'), primary: false, p: p, onTap: () => setState(() { _controller.clear(); _result = ''; _saved = false; })),
-                        const SizedBox(width: 10),
-                        _SmallBtn(
-                          label: _busy ? context.t('mt.translating') : context.t('text.go'),
-                          // 两种文案都占位定宽，避免「翻译 → 翻译中…」把左边的
-                          // 「清空」挤得来回跳（真机反馈的整行抖动）。
-                          alsoFit: _busy ? context.t('text.go') : context.t('mt.translating'),
-                          primary: true,
-                          p: p,
-                          onTap: _busy ? () {} : _translate,
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 14),
-                    // .text-out min-height 96 radius 18
-                    Container(
-                      width: double.infinity,
-                      constraints: const BoxConstraints(minHeight: 96),
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: p.panel2,
-                        border: Border.all(color: p.line),
-                        borderRadius: BorderRadius.circular(18),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          _SmallBtn(label: context.t('text.clear'), primary: false, p: p, onTap: () => setState(() { _controller.clear(); _result = ''; _saved = false; })),
+                          const SizedBox(width: 10),
+                          _SmallBtn(
+                            label: _busy ? context.t('mt.translating') : context.t('text.go'),
+                            // 两种文案都占位定宽，避免「翻译 → 翻译中…」把左边的
+                            // 「清空」挤得来回跳（真机反馈的整行抖动）。
+                            alsoFit: _busy ? context.t('text.go') : context.t('mt.translating'),
+                            primary: true,
+                            p: p,
+                            onTap: _busy ? () {} : _translate,
+                          ),
+                        ],
                       ),
-                      child: _result.isEmpty
-                          ? Text(context.t('text.empty'), style: TextStyle(fontSize: 13, color: p.t3))
-                          : Row(
-                              children: [
-                                Expanded(child: Text(_result, style: TextStyle(fontSize: 15, height: 1.6, color: p.t1))),
-                                const SizedBox(width: 12),
-                                // 播报中换成跳动波形，和听译/面对面页的气泡保持一致：
-                                // 之前这里是个死图标，点了没有任何回馈，用户以为没播。
-                                AnimatedBuilder(
-                                  animation: Listenable.merge([
-                                    TtsService.instance.speaking,
-                                    TtsService.instance.preparing,
-                                  ]),
-                                  builder: (context, _) {
-                                    final playing = TtsService.matches(
-                                      TtsService.instance.speaking.value,
-                                      text: _result,
-                                    );
-                                    final preparing = TtsService.matches(
-                                      TtsService.instance.preparing.value,
-                                      text: _result,
-                                    );
-                                    return SpeakCircle(
-                                      size: 36,
-                                      iconSize: 18,
-                                      playing: playing,
-                                      preparing: preparing,
-                                      p: p,
-                                      onTap: playing || preparing
-                                          ? null
-                                          : () {
-                                              // 不 await：合成要 1~2s，界面不能卡在这儿。
-                                              speakText(
-                                                context,
-                                                _result,
-                                                lang: AppScope.of(context)
-                                                    .langPair(AppRoutes.text)
-                                                    .$2,
-                                              );
-                                            },
-                                    );
-                                  },
-                                ),
-                              ],
-                            ),
-                    ),
-                    const SizedBox(height: 10),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.end,
-                      children: [
-                        _SmallBtn(label: context.t('text.copy'), primary: false, p: p, onTap: () async {
-                          if (_result.isEmpty) {
-                            showProtoToast(context, context.t('text.emptyCopy'));
-                            return;
-                          }
-                          // 之前这里只弹了个「已复制」的提示，根本没写剪贴板 ——
-                          // 用户粘出来是空的。现在真写，写失败就如实说失败。
-                          try {
-                            await Clipboard.setData(ClipboardData(text: _result));
-                            if (!context.mounted) return;
-                            showProtoToast(context, context.t('toast.copied'));
-                          } catch (_) {
-                            if (!context.mounted) return;
-                            showProtoToast(context, context.t('toast.copyFail'));
-                          }
-                        }),
-                      ],
-                    ),
-                  ],
+                      const SizedBox(height: 14),
+                      // .text-out min-height 96 radius 18
+                      Container(
+                        width: double.infinity,
+                        constraints: const BoxConstraints(minHeight: 96),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: p.panel2,
+                          border: Border.all(color: p.line),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: _result.isEmpty
+                            ? Text(context.t('text.empty'), style: TextStyle(fontSize: 13, color: p.t3))
+                            : Row(
+                                children: [
+                                  Expanded(child: Text(_result, style: TextStyle(fontSize: 15, height: 1.6, color: p.t1))),
+                                  const SizedBox(width: 12),
+                                  // 播报中换成跳动波形，和听译/面对面页的气泡保持一致：
+                                  // 之前这里是个死图标，点了没有任何回馈，用户以为没播。
+                                  AnimatedBuilder(
+                                    animation: Listenable.merge([
+                                      TtsService.instance.speaking,
+                                      TtsService.instance.preparing,
+                                    ]),
+                                    builder: (context, _) {
+                                      final playing = TtsService.matches(
+                                        TtsService.instance.speaking.value,
+                                        text: _result,
+                                      );
+                                      final preparing = TtsService.matches(
+                                        TtsService.instance.preparing.value,
+                                        text: _result,
+                                      );
+                                      return SpeakCircle(
+                                        size: 36,
+                                        iconSize: 18,
+                                        playing: playing,
+                                        preparing: preparing,
+                                        p: p,
+                                        onTap: playing || preparing
+                                            ? null
+                                            : () {
+                                                // 不 await：合成要 1~2s，界面不能卡在这儿。
+                                                speakText(
+                                                  context,
+                                                  _result,
+                                                  lang: AppScope.of(context)
+                                                      .langPair(AppRoutes.text)
+                                                      .$2,
+                                                );
+                                              },
+                                      );
+                                    },
+                                  ),
+                                ],
+                              ),
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          _SmallBtn(label: context.t('text.copy'), primary: false, p: p, onTap: () async {
+                            if (_result.isEmpty) {
+                              showProtoToast(context, context.t('text.emptyCopy'));
+                              return;
+                            }
+                            // 之前这里只弹了个「已复制」的提示，根本没写剪贴板 ——
+                            // 用户粘出来是空的。现在真写，写失败就如实说失败。
+                            try {
+                              await Clipboard.setData(ClipboardData(text: _result));
+                              if (!context.mounted) return;
+                              showProtoToast(context, context.t('toast.copied'));
+                            } catch (_) {
+                              if (!context.mounted) return;
+                              showProtoToast(context, context.t('toast.copyFail'));
+                            }
+                          }),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
