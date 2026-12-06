@@ -56,3 +56,33 @@ android/key.properties
 tool/dev_source/out/
 # golden 失败产物
 test/failures/
+
+# 上线测试产物（app-release-test skill 生成，不进版本库）
+.访谈记录.json
+.release-test.json
+测试用例.md
+自定义用例.md
+testcases.md
+testcases.custom.md
+测试报告/
+.evidence_start
+
+# 构建产物与本地临时目录（易被误 add，统一挡掉）
+/android/build/
+output/
+.shots/
+.tmp_shots/
+/macos/Flutter/ephemeral/
+/macos/macos_bak/
+
+# 真实模型夹具：fetch.py 下载的原始权重，合包后约 3.7 GB（asr 924M / mt 1.9G / tts 889M）
+# 只留脚本与清单，二进制一律不进库 —— 误提交一次就是 3.7 GB，git 救不回来。
+/tool/dev_source/real/**
+!/tool/dev_source/real/tts/
+!/tool/dev_source/real/tts/fetch.py
+!/tool/dev_source/real/tts/mkbundle.py
+!/tool/dev_source/real/tts/manifest-tts.all.json
+!/tool/dev_source/real/tts/kokoro/
+!/tool/dev_source/real/tts/kokoro/manifest.json
+!/tool/dev_source/real/tts/supertonic/
+!/tool/dev_source/real/tts/supertonic/manifest.json
