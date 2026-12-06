@@ -77,7 +77,9 @@ void main() {
         ],
         tgtLang: 'zh',
       );
-      await File('.tmp_shots/page_after_zh.png').writeAsBytes(toZh!);
+      final zhPng = await encodeShotPng(toZh!);
+      toZh.dispose();
+      await File('.tmp_shots/page_after_zh.png').writeAsBytes(zhPng!);
 
       // 3) 中译英：英文行原样保留，中文行换成英文。
       final toEn = await renderTranslatedShot(
@@ -89,7 +91,9 @@ void main() {
         ],
         tgtLang: 'en',
       );
-      await File('.tmp_shots/page_after_en.png').writeAsBytes(toEn!);
+      final enPng = await encodeShotPng(toEn!);
+      toEn.dispose();
+      await File('.tmp_shots/page_after_en.png').writeAsBytes(enPng!);
 
       img.dispose();
       erased.dispose();

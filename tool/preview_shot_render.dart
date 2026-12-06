@@ -64,7 +64,9 @@ void main() {
         ],
         tgtLang: 'zh',
       );
-      await File('.tmp_shots/preview_after.png').writeAsBytes(rendered!);
+      final afterPng = await encodeShotPng(rendered!);
+      rendered.dispose();
+      await File('.tmp_shots/preview_after.png').writeAsBytes(afterPng!);
 
       // 不改动的原图，拼对比用。
       await File('.tmp_shots/preview_before.png').writeAsBytes(bytes);

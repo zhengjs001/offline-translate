@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show compute, visibleForTesting;
 
 import 'pipeline_a.dart' show ShotBlock;
 import 'shot_layout.dart' show ShotLayout;
@@ -22,7 +22,19 @@ String? debugRenderFontFamily;
 /// 走向按 cornerPoints 推出的角度决定（竖排逐字从上往下写）。
 ///
 /// 输出 PNG 字节；失败返回 null，调用方保留原图 + 旧胶囊作为降级。
-Future<Uint8List?> renderTranslatedShot({
+/// 把逐块译文**原地替换**回图片（W11 修订版）。
+///
+/// 旧实现是「深色胶囊浮在文字块上方」；这里改成抹掉原文、在原来的位置写上
+/// 译文：背景取邻近纹理（纯色兜底），字色从原图采样，字号按区域自适应，
+/// 走向按 cornerPoints 推出的角度决定（竖排逐字从上往下写）。
+///
+/// 返回值是一张 [ui.Image]，**由调用方负责 dispose**；失败返回 null，调用方
+/// 保留原图。
+///
+/// 不再在这里编码 PNG：编码占整条链路的 17%（2048×2896 实测 1.8 秒 JIT），
+/// 而显示只需要一张位图。PNG 交给 [encodeShotPng]，在真正落盘（保存 / 写历史）
+/// 时才算 —— 那一步用户本来就在等保存结果，不会把扫描动效卡住。
+Future<ui.Image?> renderTranslatedShot({
   required Uint8List bytes,
   required List<ShotBlock> blocks,
   String? tgtLang,
@@ -33,9 +45,11 @@ Future<Uint8List?> renderTranslatedShot({
   ui.Image? image;
   ui.Image? patchedImage;
   ui.Image? result;
+  var ok = false;
   try {
     final codec = await ui.instantiateImageCodec(bytes);
     final frame = await codec.getNextFrame();
+    codec.dispose();
     image = frame.image;
     final w = image.width;
     final h = image.height;
@@ -52,17 +66,29 @@ Future<Uint8List?> renderTranslatedShot({
     // 本来就没有字要擦）。
     final drawRects = _expandDown(allRects, [for (final b in paintable) b.mt!.trim()], h);
 
-    // 背景还原直接改像素，避开 ImageShader 的坐标系歧义；原文先被邻域纹理覆盖。
-    final patched = Uint8List.fromList(pixels);
-    for (var i = 0; i < paintable.length; i++) {
-      _restoreBackgroundPixels(
-        patched,
-        original: pixels,
-        rect: allRects[i],
-        imageW: w,
-        imageH: h,
-      );
-    }
+    // 字色先采完：进 isolate 之后就不需要再碰原始像素了。
+    final colors = [
+      for (final r in allRects) ShotLayout.textColorFromRgba(pixels, w, h, r),
+    ];
+
+    // 擦除 + 量字形画像一起丢到后台 isolate。
+    //
+    // 这一段占整条渲染链路的约 70%（24 块 / 2048×2896 实测 7.2 秒 JIT）。
+    // 留在 UI isolate 上就是「算一段、让出一帧、再算一段」，扫描动效于是
+    // 走走停停；搬走之后主线程只剩上传位图与画字（约 12%）。
+    final job = _EraseJob(
+      original: pixels,
+      imageW: w,
+      imageH: h,
+      rects: [
+        for (final r in allRects) ...[r.left, r.top, r.width, r.height],
+      ],
+    );
+    final out = debugEraseInline
+        ? _eraseAllBlocks(job)
+        : await compute(_eraseAllBlocks, job);
+    final patched = out.pixels;
+
     final decoded = Completer<ui.Image>();
     ui.decodeImageFromPixels(
       patched, w, h, ui.PixelFormat.rgba8888, decoded.complete,
@@ -76,7 +102,15 @@ Future<Uint8List?> renderTranslatedShot({
     for (var i = 0; i < paintable.length; i++) {
       final b = paintable[i];
       // 原图这一块的「字形画像」：字重、实际字形高度都从像素里量，不靠字号猜。
-      final ink = _inkProfile(pixels, w, h, allRects[i]);
+      // 擦除阶段已经算过一遍，这里直接取回，不再把整块扫第二次。
+      final ink = _InkProfile(
+        contrast: out.profiles[i][0],
+        bgLum: out.profiles[i][1],
+        inkLum: out.profiles[i][2],
+        glyphHeight: out.profiles[i][3],
+        ratio: out.profiles[i][4],
+        weight: _weightAt(out.profiles[i][5]),
+      );
       _drawTranslation(
         canvas,
         text: b.mt!.trim(),
@@ -84,7 +118,7 @@ Future<Uint8List?> renderTranslatedShot({
         anchor: allRects[i],
         angle: b.angle,
         rtl: b.rtl,
-        color: ShotLayout.textColorFromRgba(pixels, w, h, allRects[i]),
+        color: colors[i],
         maxSize: ink.glyphHeight * _scriptFactor(b.src, b.mt!.trim()),
         weight: ink.weight,
       );
@@ -92,16 +126,111 @@ Future<Uint8List?> renderTranslatedShot({
 
     final picture = recorder.endRecording();
     result = await picture.toImage(w, h);
-    final encoded = await result.toByteData(format: ui.ImageByteFormat.png);
-    if (encoded == null) return null;
-    return encoded.buffer.asUint8List(encoded.offsetInBytes, encoded.lengthInBytes);
+    ok = true;
+    return result;
   } catch (_) {
     return null;
   } finally {
     image?.dispose();
     patchedImage?.dispose();
-    result?.dispose();
+    // result 正常返回时归调用方所有，只有失败路径才需要在这里回收。
+    if (!ok) result?.dispose();
   }
+}
+
+/// 仅调试 / 测试用：把擦除改回当前 isolate 同步执行。
+///
+/// 只影响「在哪算」，像素结果必须与 isolate 路径逐字节一致（有回归用例）。
+/// 某些测试环境不允许 spawn isolate 时用它兜底。
+bool debugEraseInline = false;
+
+/// 把渲染结果编码成 PNG 字节。
+///
+/// 与 [renderTranslatedShot] 拆开的原因：显示只要位图，落盘才要字节。编码
+/// 一张 2048×2896 的图要 1.8 秒（JIT），放在显示链路上就是纯浪费。
+Future<Uint8List?> encodeShotPng(ui.Image image) async {
+  try {
+    final data = await image.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) return null;
+    return data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 擦除任务的跨 isolate 载荷。
+///
+/// 只放基本类型与 [Uint8List]：自定义对象能发，但字段越简单越不会在某次
+/// SDK 升级后突然变成「不可发送」。
+class _EraseJob {
+  _EraseJob({
+    required this.original,
+    required this.imageW,
+    required this.imageH,
+    required this.rects,
+  });
+
+  final Uint8List original;
+  final int imageW;
+  final int imageH;
+
+  /// 每块四个 double：left / top / width / height，按块顺序展平。
+  final List<double> rects;
+}
+
+/// 擦除结果。
+class _EraseOut {
+  _EraseOut(this.pixels, this.profiles);
+
+  /// 擦完的整图像素（RGBA）。主线程拿到后直接上传成 `ui.Image`。
+  final Uint8List pixels;
+
+  /// 每块六个 double：contrast / bgLum / inkLum / glyphHeight / ratio /
+  /// weightIndex。字重不直接发 [ui.FontWeight]，避免跨 isolate 发送非基本类型。
+  final List<List<double>> profiles;
+}
+
+int _weightIndex(ui.FontWeight w) =>
+    w == ui.FontWeight.w700 ? 2 : (w == ui.FontWeight.w600 ? 1 : 0);
+
+ui.FontWeight _weightAt(double i) => i >= 2
+    ? ui.FontWeight.w700
+    : (i >= 1 ? ui.FontWeight.w600 : ui.FontWeight.w500);
+
+/// 后台 isolate 的入口：逐块擦除，顺带把字形画像量出来回传。
+///
+/// [original] 只读，工作副本单独复制一份 —— 背景还原要拿「没被改过的像素」
+/// 当源，原地改会把前一块擦出来的纸色当成后一块的原文。
+_EraseOut _eraseAllBlocks(_EraseJob job) {
+  final patched = Uint8List.fromList(job.original);
+  final count = job.rects.length ~/ 4;
+  final profiles = <List<double>>[];
+  for (var i = 0; i < count; i++) {
+    final r = ui.Rect.fromLTWH(
+      job.rects[i * 4],
+      job.rects[i * 4 + 1],
+      job.rects[i * 4 + 2],
+      job.rects[i * 4 + 3],
+    );
+    final prof = _inkProfile(job.original, job.imageW, job.imageH, r);
+    _restoreBackgroundPixels(
+      patched,
+      original: job.original,
+      rect: r,
+      imageW: job.imageW,
+      imageH: job.imageH,
+      profile: prof,
+    );
+    profiles.add([
+      prof.contrast,
+      prof.bgLum,
+      prof.inkLum,
+      prof.glyphHeight,
+      prof.ratio,
+      _weightIndex(prof.weight).toDouble(),
+    ]);
+  }
+  return _EraseOut(patched, profiles);
 }
 
 /// 这一块要不要重画。
@@ -514,13 +643,17 @@ void _restoreBackgroundPixels(
   required ui.Rect rect,
   required int imageW,
   required int imageH,
+  /// 已经量好的字形画像。同一个块在整条链路里会被用到两次（擦除要阈值、
+  /// 画字要字高与字重），以前两处各算一遍，一张 24 块的书页白跑 24 次整块扫描。
+  /// 调用方算一次传进来；不给就自己量（`debugEraseBlock` 这类单点调用）。
+  _InkProfile? profile,
 }) {
-  final profile = _inkProfile(original, imageW, imageH, rect);
+  final prof = profile ?? _inkProfile(original, imageW, imageH, rect);
   var cover = rect.inflate((math.min(rect.width, rect.height) * 0.10).clamp(2.0, 10.0));
   // ML Kit 的包围盒经常比真实字形窄：落在盒外的那半个字母（真机上是孤零零
   // 一个 "W"）留在原地就是残影。逐边往外扩，只要新扩进来的一条里还有像字的
   // 像素就继续。
-  cover = _growToInk(original, imageW, imageH, cover, profile.thr, profile.bgLum);
+  cover = _growToInk(original, imageW, imageH, cover, prof.thr, prof.bgLum);
 
   final x0 = math.max(0, cover.left.floor());
   final y0 = math.max(0, cover.top.floor());
@@ -544,7 +677,7 @@ void _restoreBackgroundPixels(
   final span = horizontal ? (x1 - x0 + 1) : (y1 - y0 + 1);
   final lineCount = horizontal ? (y1 - y0 + 1) : (x1 - x0 + 1);
   // 「像背景」的容差：纸的颗粒、菱格纹、JPEG 块噪声都落在这一带里。
-  final bgLike = profile.contrast * 0.12;
+  final bgLike = prof.contrast * 0.12;
   // 「确定是纸」的严门槛。
   //
   // 只看「和纸色差得不多」是不够的：笔画外沿那一圈抗锯齿像素离纸色只差
@@ -552,7 +685,7 @@ void _restoreBackgroundPixels(
   // 淡边，放大 3 倍就能顺着这圈边把字认出来 —— 而整块统计量完全正常
   // （字区比纸面只暗 0.8，和字形掩码的相关系数 -0.12）。所以真正的问题不是
   // 「填错色」，是「该填的地方没填」。
-  final strictLike = math.max(3.5, profile.contrast * 0.05);
+  final strictLike = math.max(3.5, prof.contrast * 0.05);
 
   // 「这一块纸面安静不安静」只看**高频噪点**，不看有多少像素落在某个阈值里。
   //
@@ -567,7 +700,7 @@ void _restoreBackgroundPixels(
     for (var x = x0.toInt(); x + stepX <= x1; x += stepX) {
       final a0 = _lum3(at(x, y, 0), at(x, y, 1), at(x, y, 2));
       final a1 = _lum3(at(x + stepX, y, 0), at(x + stepX, y, 1), at(x + stepX, y, 2));
-      if ((a0 - profile.bgLum).abs() > bgLike || (a1 - profile.bgLum).abs() > bgLike) {
+      if ((a0 - prof.bgLum).abs() > bgLike || (a1 - prof.bgLum).abs() > bgLike) {
         continue;
       }
       grainDeltas.add((a1 - a0).abs());
@@ -594,8 +727,8 @@ void _restoreBackgroundPixels(
   // （纸 / 字）自己定纸色，天然跟着这一行的明暗走。
   final rowPaper = Float32List(lineCount);
   for (var line = 0; line < lineCount; line++) {
-    var paper = profile.bgLum;
-    var ink = profile.inkLum;
+    var paper = prof.bgLum;
+    var ink = prof.inkLum;
     for (var it = 0; it < 4; it++) {
       var s1 = 0.0, n1 = 0, s2 = 0.0, n2 = 0;
       for (var i = 0; i < span; i++) {
@@ -617,7 +750,7 @@ void _restoreBackgroundPixels(
     }
     // 哪一簇是纸：离整块的 bgLum 更近的那一簇（白字深底的反向招牌也认得出）。
     rowPaper[line] =
-        (paper - profile.bgLum).abs() <= (ink - profile.bgLum).abs()
+        (paper - prof.bgLum).abs() <= (ink - prof.bgLum).abs()
             ? paper
             : ink;
   }
@@ -666,7 +799,7 @@ void _restoreBackgroundPixels(
   //
   // 这一路现在是**兜底**：正常情况下第 3 步会按行逐像素插值，只有整行都是字
   // （密排粗体、细窄的框）时才退回这里的行间中位数。
-  final fallback = profile.bgLum.round().clamp(0, 255);
+  final fallback = prof.bgLum.round().clamp(0, 255);
   for (var k = 0; k < lineCount; k++) {
     if (colors[k] != null) continue;
     for (var d = 1; d < lineCount; d++) {
@@ -807,7 +940,7 @@ void _restoreBackgroundPixels(
     // 哪些位置可以原样用：本身像背景，且和邻域中位数差得不多。差得多的就是
     // 紧贴笔画的那条亮边/暗边，属于字的一部分，得一起换掉。
     final ok = Uint8List(span);
-    final tolClean = math.max(6.0, profile.contrast * 0.05);
+    final tolClean = math.max(6.0, prof.contrast * 0.05);
     for (var i = 0; i < span; i++) {
       if (known[i] != 1) continue;
       // 逐通道比，不能只比亮度：JPEG 的色度振铃能在亮度几乎不变的情况下把
@@ -951,7 +1084,7 @@ void _restoreBackgroundPixels(
       if (i < 1 || i > span - 2 || ok[i - 1] != 1 || ok[i + 1] != 1) continue;
       var big = false;
       for (var ch = 0; ch < 3; ch++) {
-        if ((v[i * 3 + ch] - clean[i * 3 + ch]).abs() > math.max(3.0, profile.contrast * 0.04)) {
+        if ((v[i * 3 + ch] - clean[i * 3 + ch]).abs() > math.max(3.0, prof.contrast * 0.04)) {
           big = true;
           break;
         }
@@ -968,7 +1101,7 @@ void _restoreBackgroundPixels(
       grainStd = math.sqrt(math.max(0.0, gSum2 / gN - mean * mean));
     }
     // 量不出来（这一行全是字）就借整块对比度估一个保守值。
-    if (grainStd < 1.0) grainStd = math.min(3.0, profile.contrast * 0.03);
+    if (grainStd < 1.0) grainStd = math.min(3.0, prof.contrast * 0.03);
     grainStd = grainStd.clamp(1.0, 6.0);
 
     lineGrain[line] = grainStd;

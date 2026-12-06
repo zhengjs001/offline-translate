@@ -1,10 +1,14 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:app_settings/app_settings.dart';
+import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'package:image/image.dart' as img;
 import 'package:image_picker/image_picker.dart';
 import 'package:path_provider/path_provider.dart';
 
@@ -16,7 +20,6 @@ import '../../core/gallery_saver.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../domain/pipeline_a.dart';
-import '../../domain/shot_layout.dart';
 import '../../domain/shot_render.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
@@ -25,12 +28,16 @@ import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 import '../shared/shot_overlay.dart';
+import 'camera_flip.dart';
+import 'camera_grid.dart';
+import 'scan_progress.dart';
 
 /// 高保真原型 s-camera：语种栏 + 拍照预览 + 译文胶囊叠加 + 重拍/保存，1:1 还原。
 ///
 /// W7：拍摄后走真实链路（OCR → 管线 A 翻译）。
-/// W11：接真实相机取景；按 `BoxFit.contain` 的**实际绘制矩形**把每块译文贴回
-/// 原位置；原图落盘并在历史详情里做「拍照前 / 拍照后」对比。
+/// W11：接真实相机取景；译文**画进图里**（原地替换），原图落盘并在历史详情里
+/// 做「拍照前 / 拍照后」对比。照片一律 `BoxFit.cover` 铺满框 —— 和取景看到的是
+/// 同一构图，不会拍完突然缩一圈露白边（`contain` 的旧行为）。
 ///
 /// 降级链（保证任何机型都能用，且不破坏原型 1:1）：
 ///   无相机 / 无权限 / 非 Android-iOS 环境 → 退回原型示例图；
@@ -42,26 +49,52 @@ class CameraPage extends StatefulWidget {
   State<CameraPage> createState() => _CameraPageState();
 }
 
-class _CameraPageState extends State<CameraPage> {
+class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   bool _shot = false;
   bool _saved = false;
 
-  /// 识别 / 翻译进行中：只用于防重入，不加任何原型没有的加载态。
+  /// 识别 / 翻译进行中：防重入，同时驱动扫描动效。
   bool _busy = false;
+
+  /// 识别「这一趟」的编号。
+  ///
+  /// OCR / 翻译都取消不掉（ML Kit 没有 abort），所以中断只能靠丢弃结果：
+  /// 每次进 [_recognizeShot] 取一个新的号，每个 await 之后都比一次，
+  /// 号变了说明用户已经点了重拍，这一趟的结果一律不许落到界面上。
+  int _runId = 0;
+
+  /// 取景中的相机；null 表示没有在取景。
+  ///
+  /// 生命周期跟着「取景」走，不跟页面走：进页面不碰相机（不弹权限、不耗电），
+  /// 点「拍摄」才 create，退出取景 / 拍完 / 页面销毁 / 切后台一律 dispose。
+  CameraController? _cam;
+
+  /// 正在申请权限 + 初始化相机。这段时间框里显示「正在启动相机」。
+  bool _camStarting = false;
+
+  /// 正在按下快门（takePicture + 编码），防连点出两张。
+  bool _capturing = false;
 
   /// 实拍图字节（相机成功时非空；退回示例图时为 null）。
   Uint8List? _shotBytes;
 
-  /// 实拍图解码后的像素尺寸，用于 contain 留白换算。
+  /// 实拍图解码后的像素尺寸。只用于写历史的 `imageW/imageH`（显示不再需要
+  /// 留白换算：照片是 cover 铺满的）。
   ui.Size? _imgSize;
 
-  /// 译文原地替换后的图片。非空时预览直接显示它，不再浮胶囊。
-  Uint8List? _renderedBytes;
+  /// 译文原地替换后的整图。非空时预览直接显示它，不再浮胶囊。
+  ///
+  /// 直接持有 `ui.Image` 而不是 PNG 字节：显示只要位图，编码一张 2048×2896
+  /// 要 1.8 秒（JIT，真机约三分之一），放在「出结果」那一刻就是纯卡顿。字节
+  /// 只在真正落盘时由 `encodeShotPng` 生成一次。
+  ///
+  /// 换图 / 重拍 / 页面销毁时必须 dispose，否则这张全分辨率位图会留在显存里。
+  ui.Image? _renderedImage;
 
   /// 是否正在看「原图」。
   ///
   /// 只影响显示，不影响任何落盘动作：保存图片和存历史永远用
-  /// [_renderedBytes]，否则用户在原文态点保存会拿到一张全英文的图，
+  /// [_renderedImage]，否则用户在原文态点保存会拿到一张全英文的图，
   /// 还以为翻译失败。
   bool _showOrigin = false;
 
@@ -105,6 +138,9 @@ class _CameraPageState extends State<CameraPage> {
   @override
   void initState() {
     super.initState();
+    // 切后台要主动放掉相机：不释放的话，回到前台预览是黑屏，而且相机会被
+    // 我们一直占着，别的 App 打不开。
+    WidgetsBinding.instance.addObserver(this);
     // 未保存判据 1:1 对齐原型：`hasUnsaved()` 对 camera 只判 `camShot===true`，
     // **不参考 camSaved**。所以点过「保存图片」之后再返回，仍然要弹
     // 「保存本次翻译？」—— 之前写成 `_shot && !_saved` 就把它吞掉了，
@@ -112,70 +148,216 @@ class _CameraPageState extends State<CameraPage> {
     AppNav.registerUnsaved(
       AppRoutes.camera,
       () => _shot,
-      // 弹窗里选「保存并返回」走这里的真实内容；已存过则空转，不重复记一条。
+      // 弹窗里选「保存」走这里的真实内容；已存过则空转，不重复记一条。
       onSave: _saveFromLeave,
       onSaved: () => _saved = true,
     );
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    // 取景中被打断（来电 / 切到别的 App / 锁屏）：直接退出取景。
+    // 只 pausePreview 是不够的 —— camerax 在后台会断流，回来 resume 常黑屏，
+    // 而且不少机型 resume 会抛异常。重建一次比修状态便宜。
+    if (state == AppLifecycleState.inactive || state == AppLifecycleState.paused) {
+      if (_cam != null) _stopFraming();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     AppNav.unregisterUnsaved(AppRoutes.camera);
+    // 相机必须在这里放掉：页面被 pop 掉时 dispose 先于任何路由回调，
+    // 漏了它下一次进拍照页会因为「相机被占用」初始化失败。
+    final cam = _cam;
+    _cam = null;
+    cam?.dispose();
+    // 全分辨率译文位图不归 GC 管，必须显式回收。
+    _renderedImage?.dispose();
+    _renderedImage = null;
     _engine.dispose();
     _ocr.dispose();
     super.dispose();
   }
 
-  /// 拍摄：先取真实相机，取不到再退回内置示例图。
+  /// 主按钮「拍摄」：没在取景就启动取景，已经在取景就是按下快门。
   ///
-  /// 三种情形要分开处理：
-  /// 1. 平台没有相机通道（桌面 / 测试环境）→ 直接用示例图走完整链路，保证可演示；
-  /// 2. 用户取消拍照（返回 null）→ 什么都不做，不能把预览切成已拍摄态；
-  /// 3. 相机异常 / 权限被拒 → 退回示例图，按钮不能点了没反应。
+  /// 两者共用一颗按钮（文案恒为「拍摄」、位置尺寸不变）—— 用户要求的
+  /// 「三个按钮固定」就是这么落的：进没进取景，按钮本身不挪也不改名。
+  ///
+  /// 已经拍过（含**识别中**）再点就是「再来一张」：识别中点它 = 中断本次，
+  /// 直接回到取景。加载中按拍摄却毫无反应，是用户明确要求改掉的那一处。
   Future<void> _shoot() async {
-    if (_shot || _busy) return;
-
-    Uint8List? bytes;
-    var cancelled = false;
-    var unavailable = false;
-    if (_hasCamera) {
-      // 相机 Intent 起不来（部分 OEM 相机要求带 output 才会响应）时，
-      // image_picker 也会**立刻**回 null —— 和用户取消长得一模一样。
-      // 用耗时区分：1 秒内返回的连相机都没打开，一定不是人手取消。
-      final sw = Stopwatch()..start();
-      try {
-        // imageQuality < 100 会让 image_picker 在平台侧重编码：EXIF 方向被**烘焙
-        // 进像素**并去掉 orientation 标记。这很关键 —— ML Kit 按 EXIF 旋转后的
-        // 坐标出包围盒，而 Flutter 解码位图不转方向，两者基准不一致时胶囊会整体
-        // 偏转 90°。重编码后两边都以「正立像素」为基准，才不会各说各话。
-        final x = await _picker.pickImage(
-          source: ImageSource.camera,
-          imageQuality: 90,
-          maxWidth: 2048,
-        );
-        if (x == null) {
-          if (sw.elapsedMilliseconds < _cancelFloorMs) {
-            unavailable = true; // 相机没打开：不是用户取消
-          } else {
-            cancelled = true; // 用户取消：保持拍摄前状态
-          }
-        } else {
-          bytes = await x.readAsBytes();
-        }
-      } catch (_) {
-        // 权限被拒 / 通道异常：退回示例图，按钮不能点了没反应。
-        unavailable = true;
-      }
+    if (_shot) {
+      _reshoot();
+      return;
     }
-    if (cancelled) return;
-
-    if (!mounted) return;
-    if (unavailable) {
-      showProtoToast(context, context.t('toast.camFallback'));
+    if (_busy || _capturing) return;
+    if (_framing) {
+      await _capture();
+      return;
     }
-    setState(() => _resetShot(shot: true, bytes: bytes));
-    await _recognizeShot(bytes);
+    await _startFraming();
   }
+
+  /// 是否正处于取景态（相机已初始化）。
+  bool get _framing {
+    final c = _cam;
+    return c != null && c.value.isInitialized;
+  }
+
+  /// 启动取景：申请权限 → 拿后摄 → 建预览。
+  ///
+  /// 失败分两类，处理方式不同：
+  /// - **权限类**（拒绝 / 受限）→ 弹「去设置」，用户去开了再回来；
+  /// - **其它**（无相机设备、被别的 App 占着、初始化炸了）→ 回退内置示例图，
+  ///   按钮不能点了没反应。
+  Future<void> _startFraming() async {
+    if (_camStarting || _framing) return;
+    // 桌面 / 测试环境根本没有相机通道：直接走示例图，不弹「相机不可用」，
+    // 那是正常降级不是故障。
+    if (!_hasCamera) {
+      await _demoShot();
+      return;
+    }
+
+    setState(() => _camStarting = true);
+    CameraController? opening;
+    try {
+      final cams = await availableCameras();
+      // 枚举期间用户可能已经返回上一页：这时不能再建 controller，
+      // 否则相机会被一个已销毁的页面占着，下次进来初始化失败。
+      if (!mounted) return;
+      if (cams.isEmpty) {
+        await _fallbackShot();
+        return;
+      }
+      final back = cams.firstWhere(
+        (d) => d.lensDirection == CameraLensDirection.back,
+        orElse: () => cams.first,
+      );
+      // enableAudio: false 是硬要求：听译/面对面在用麦克风，相机顺带开麦
+      // 会把它抢掉（表现为切回听译页 mic 打不开）。
+      // veryHigh = 1080p，拍照约 1920 宽，正好够 OCR、又不用解 4K 原图。
+      opening = CameraController(back, ResolutionPreset.veryHigh, enableAudio: false);
+      await opening.initialize();
+      if (!mounted) {
+        await opening.dispose();
+        return;
+      }
+      setState(() => _cam = opening);
+      opening = null; // 所有权交给 _cam
+    } on CameraException catch (e) {
+      await opening?.dispose();
+      if (!mounted) return;
+      if (_isPermissionError(e.code)) {
+        await _askCameraPermission();
+      } else {
+        await _fallbackShot();
+      }
+    } catch (_) {
+      await opening?.dispose();
+      if (mounted) await _fallbackShot();
+    } finally {
+      if (mounted) setState(() => _camStarting = false);
+    }
+  }
+
+  /// 快门：拍照 → 转正缩图 → 退出取景 → 识别。
+  ///
+  /// 拍完**立刻**退出取景（不等识别）：预览占着相机和一份 GPU 纹理，
+  /// 让它跟 OCR、译文渲染同时跑，2GB 机型很容易被系统杀掉。
+  Future<void> _capture() async {
+    final cam = _cam;
+    if (cam == null || _capturing || _busy) return;
+    setState(() => _capturing = true);
+    try {
+      final file = await cam.takePicture();
+      final raw = await file.readAsBytes();
+      // 解码 / 旋转 / 重编码放 isolate：4~8MB 的 1080p 原图在主 isolate 上
+      // 跑完要 1s 以上，界面会像卡死。
+      final bytes = await compute(shrinkShotForOcr, raw);
+      await _stopFraming();
+      if (!mounted) return;
+      setState(() => _resetShot(shot: true, bytes: bytes));
+      await _recognizeShot(bytes);
+    } catch (_) {
+      if (mounted) showProtoToast(context, context.t('toast.camShootFail'));
+    } finally {
+      if (mounted) setState(() => _capturing = false);
+    }
+  }
+
+  /// 退出取景并释放相机。重复调用安全（_cam 先置空再 dispose）。
+  Future<void> _stopFraming() async {
+    final cam = _cam;
+    if (cam == null) return;
+    _cam = null;
+    if (mounted) setState(() {});
+    try {
+      await cam.dispose();
+    } catch (_) {
+      // 已经断流 / 通道已销毁：dispose 抛异常不影响 UI。
+    }
+  }
+
+  /// 相机不可用时的降级：示例图 + 明确提示。
+  Future<void> _fallbackShot() async {
+    if (!mounted) return;
+    showProtoToast(context, context.t('toast.camFallback'));
+    await _demoShot();
+  }
+
+  /// 用内置示例图走完整链路（桌面 / 测试 / 无相机设备）。
+  Future<void> _demoShot() async {
+    if (!mounted) return;
+    setState(() => _resetShot(shot: true, bytes: null));
+    await _recognizeShot(null);
+  }
+
+  /// 这个 CameraException 是不是「权限」问题。
+  ///
+  /// camerax 报的是 `CameraAccessDenied` / `CameraAccessDeniedWithoutPrompt`，
+  /// iOS 偶发 `CameraAccessRestricted`。子串匹配一次全兜住。
+  static bool _isPermissionError(String code) {
+    const needles = ['AccessDenied', 'AccessRestricted'];
+    return needles.any(code.contains);
+  }
+
+  /// 权限被拒 → 引导去系统设置，而不是直接退回示例图。
+  ///
+  /// 退回示例图等于「这个功能在这台手机上废了」，用户根本不知道是权限问题；
+  /// 一句「去设置里打开」比一张假图有用得多。
+  Future<void> _askCameraPermission() async {
+    if (!mounted) return;
+    final go = await showDialog<bool>(
+      context: context,
+      barrierColor: Colors.transparent,
+      builder: (ctx) => Material(
+        color: Colors.transparent,
+        child: ProtoDialog(
+          icon: 'camera',
+          title: ctx.t('camera.permTitle'),
+          subtitle: ctx.t('camera.permBody'),
+          cancelText: ctx.t('res.cancel'),
+          okText: ctx.t('camera.permGo'),
+          onMaskTap: () => Navigator.of(ctx).pop(false),
+          onCancel: () => Navigator.of(ctx).pop(false),
+          onOk: () => Navigator.of(ctx).pop(true),
+        ),
+      ),
+    );
+    if (go != true) return;
+    try {
+      await AppSettings.openAppSettings(type: AppSettingsType.camera);
+    } catch (_) {
+      // 跳不过去（老系统 / 定制 ROM）：至少把路径说清楚。
+      if (mounted) showProtoToast(context, context.t('camera.permBody'));
+    }
+  }
+
 
   /// 换一张新图时，把「这张图」相关的状态全部清掉。
   ///
@@ -188,7 +370,8 @@ class _CameraPageState extends State<CameraPage> {
     _saved = false;
     _shotBytes = bytes;
     _imgSize = null;
-    _renderedBytes = null;
+    _renderedImage?.dispose();
+    _renderedImage = null;
     // 换一张图必须退回译文态：停在上一次的原图态，拍完新照片会看不到
     // 译文，看起来像「这次没翻译成功」。
     _showOrigin = false;
@@ -202,20 +385,9 @@ class _CameraPageState extends State<CameraPage> {
   ///
   /// 框高不能写死。屏宽从 360 到 430 差着 70，定值高会让照片在 `contain`
   /// 下露出白边（360 屏上下各 24、平板左右各 200）。交给 [AspectRatio]
-  /// 由比例推高度，再让外层 [Flexible] 兜住可用高度：任何屏、任何照片
-  /// 比例都铺满，不变形也不裁字。
-  ///
-  /// [_imgSize] 为空（相册图还没解码完、解码失败）时按 3:4 兜底，
-  /// 不能返回 0 或 NaN —— AspectRatio 会直接抛断言。
-  double get _frameRatio {
-    final s = _imgSize;
-    if (s == null || s.height <= 0 || s.width <= 0) return 3 / 4;
-    return s.width / s.height;
-  }
-
   /// 在原文态与译文态之间切换。没有译文就什么都不做（胶囊本身不渲染）。
   void _toggleOrigin() {
-    if (_renderedBytes == null) return;
+    if (_renderedImage == null) return;
     setState(() => _showOrigin = !_showOrigin);
   }
 
@@ -250,16 +422,26 @@ class _CameraPageState extends State<CameraPage> {
   /// 否则就是假数据。
   bool get _demoMode => _shot && _shotBytes == null;
 
-  /// 判定「不是用户取消」的耗时下限：低于这个时长连相机都没来得及打开。
-  static const int _cancelFloorMs = 900;
-
+  /// 重拍：丢掉上一张的一切，并**直接回到取景**。
+  ///
+  /// 识别中（OCR / 翻译还在跑）点它就是「中断重拍」：`_runId` 一变，
+  /// 在途那一趟的结果全部作废，不会晚一步盖到新画面上。旧任务不会被真正
+  /// 终止（ML Kit 没有 abort），只是结果没人收。
+  ///
+  /// 以前这里只清状态，用户还得再点一次「拍摄」才进相机 —— 点了拍摄却停在
+  /// 空态，看着像没反应。现在一次点击直达取景；没有相机通道的降级环境
+  /// （桌面 / 测试）保持原样，否则会立刻又走一遍示例图 + 弹 toast。
   void _reshoot() {
+    _runId++;
     setState(() {
       _resetShot(shot: false);
       _src = '';
       _mt = '';
       _blockCount = 0;
+      // 中断后没人会再把 _busy 收尾（那一趟已被判定作废），这里必须自己收。
+      _busy = false;
     });
+    if (_hasCamera) unawaited(_startFraming());
   }
 
   /// 解码图片像素尺寸；失败返回 null（后续退回 cover + 固定胶囊）。
@@ -276,8 +458,17 @@ class _CameraPageState extends State<CameraPage> {
     }
   }
 
-  /// 把译文原地写回原图；失败时保留原图 + 旧胶囊作为降级。
-  Future<void> _renderReplaced(Uint8List bytes, List<ShotBlock> blocks) async {
+  /// 把译文原地写回原图，**只返回位图、不上屏**。
+  ///
+  /// 上屏由调用方在拿到结果后一次性提交（`_blocks` + `_renderedImage` 同一个
+  /// setState）。以前这里自己 setState 过一次，而 `_blocks` 在调用**之前**就
+  /// 已经提交了 —— 于是「译文到了、图没画完」的那几百毫秒到几秒里，几十个
+  /// 深色胶囊会先糊在原图上（真机截图：书页标题被四个黑块压住，连原文都读
+  /// 不到）；渲染失败时这些胶囊更是永久留在画面上。
+  ///
+  /// [run] 是发起这一趟识别时的编号：渲染要几百毫秒，期间用户可能已经重拍，
+  /// 回来的图不能再往上盖 —— 而且必须自己回收，`ui.Image` 不受 GC 管。
+  Future<ui.Image?> _renderReplaced(Uint8List bytes, List<ShotBlock> blocks, int run) async {
     // 目标语要传进去：中英双语的书页上，中文那行本来就不用翻，靠它挡掉
     // 「擦掉重画一遍」的白工（真机上表现为一行印刷体被换成系统粗黑体）。
     final tgt = mounted ? AppScope.of(context).langPair(AppRoutes.camera).$2 : null;
@@ -286,29 +477,40 @@ class _CameraPageState extends State<CameraPage> {
       blocks: blocks,
       tgtLang: tgt,
     );
-    if (!mounted || rendered == null) return;
-    setState(() => _renderedBytes = rendered);
+    if (!mounted || run != _runId) {
+      // 这一趟作废：图已经画好了但没人要，就地回收，别让它留在显存里。
+      rendered?.dispose();
+      return null;
+    }
+    return rendered;
   }
 
   Future<void> _recognizeShot(Uint8List? shotBytes) async {
     if (_busy) return;
+    final run = ++_runId;
+    // 每个 await 之后都要重问一次：页面还在吗、这一趟还算数吗。
+    bool alive() => mounted && run == _runId;
     setState(() => _busy = true);
     try {
       final Uint8List bytes;
       if (shotBytes != null) {
         bytes = shotBytes;
         final size = await _decodeSize(bytes);
-        if (mounted) setState(() => _imgSize = size);
+        if (!alive()) return;
+        setState(() => _imgSize = size);
       } else {
         // 降级：用内置示例图，保证无相机设备也能演示完整链路。
         final data = await rootBundle.load('assets/images/cam-sign.jpg');
         bytes = data.buffer.asUint8List();
         final size = await _decodeSize(bytes);
-        if (mounted) setState(() => _imgSize = size);
+        if (!alive()) return;
+        setState(() => _imgSize = size);
       }
 
       final ocr = await _ocr.recognizeBytes(bytes);
-      if (!mounted) return;
+      // `!mounted` 单独写出来：lint 只认这一种守卫形式，`alive()` 里虽然也判了，
+      // 它看不出来。
+      if (!mounted || !alive()) return;
       final pair = AppScope.of(context).langPair(AppRoutes.camera);
       // 历史 meta 的「N 句」按 OCR 识别到的块数算（不是叠加的块数）。
       final totalBlocks = ocr.blocks.where((b) => b.text.trim().isNotEmpty).length;
@@ -319,7 +521,7 @@ class _CameraPageState extends State<CameraPage> {
         sourceLang: pair.$1,
         targetLang: pair.$2,
       );
-      if (!mounted) return;
+      if (!alive()) return;
 
       if (blocks.isNotEmpty) {
         // 首块译文顺带充当「主导文案」——不再单独调一次整段翻译，
@@ -332,13 +534,28 @@ class _CameraPageState extends State<CameraPage> {
           }
         }
         if (head != null) {
+          // 先渲染，再一次性提交。渲染期间扫描线继续跑（`_busy` 还没落），
+          // 用户看到的是「还在干活」，而不是一堆黑块先盖到书页上。
+          final rendered = await _renderReplaced(bytes, blocks, run);
+          if (!alive()) {
+            // 这一趟作废：图已经交给没人要的地方，得自己回收。
+            rendered?.dispose();
+            return;
+          }
           setState(() {
             _blocks = blocks;
             _src = head!.src;
             _mt = head.mt!;
             _blockCount = totalBlocks == 0 ? blocks.length : totalBlocks;
+            // 渲染失败就是 null：照片保持原样，绝不退回去画逐块气泡 ——
+            // 那正是「气囊挡住原文」的来源。这里给一句说明代替。
+            _renderedImage?.dispose();
+            _renderedImage = rendered;
+            _showOrigin = false;
           });
-          await _renderReplaced(bytes, blocks);
+          if (rendered == null && mounted) {
+            showProtoToast(context, context.t('toast.shotOverlayFail'));
+          }
           return;
         }
       }
@@ -350,7 +567,7 @@ class _CameraPageState extends State<CameraPage> {
         sourceLang: pair.$1,
         targetLang: pair.$2,
       );
-      if (!mounted) return;
+      if (!mounted || !alive()) return;
 
       if (r.src.isEmpty) {
         // 一个字都没识别到：不能拿示例文案顶替，清空并说明原因。
@@ -371,9 +588,9 @@ class _CameraPageState extends State<CameraPage> {
     } catch (_) {
       // 无 ML Kit 通道 / 无 GMS / 资源读取失败。
       // 演示态保留原型文案（示例图配示例字自洽），真实照片一律清空。
-      _clearRecognized(noText: false);
+      if (alive()) _clearRecognized(noText: false);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (alive()) setState(() => _busy = false);
     }
   }
 
@@ -454,9 +671,14 @@ class _CameraPageState extends State<CameraPage> {
   }
 
   /// 渲染后的图单独落盘：历史详情直接展示它，保证看到的与拍摄时一致。
-  Future<String?> _persistRendered(Uint8List? bytes, String stamp) async {
-    if (bytes == null) return null;
+  ///
+  /// PNG 编码就发生在这里（而不是渲染完成时）：只有真要落盘才需要字节，
+  /// 编码一张 2048×2896 要 1.8 秒（JIT），放在显示链路上纯粹是卡顿。
+  Future<String?> _persistRendered(ui.Image? image, String stamp) async {
+    if (image == null) return null;
     try {
+      final bytes = await encodeShotPng(image);
+      if (bytes == null) return null;
       final dir = await getApplicationSupportDirectory();
       final shots = Directory('${dir.path}/shots');
       if (!await shots.exists()) await shots.create(recursive: true);
@@ -490,7 +712,7 @@ class _CameraPageState extends State<CameraPage> {
     _toastAlbum(status);
   }
 
-  /// 返回弹窗里选「保存并返回」：只补写历史，不碰相册。
+  /// 返回弹窗里选「保存」：只补写历史，不碰相册。
   ///
   /// 已经存过就空转。原型里这一步走 `saveCurrentToHistory()`，camera 分支带
   /// `!camSaved` 判定，所以「保存图片」之后再来一次不会多出一条记录。
@@ -510,7 +732,7 @@ class _CameraPageState extends State<CameraPage> {
     final stamp = '${two(now.hour)}:${two(now.minute)}';
     final fileStamp = '${now.year}${two(now.month)}${two(now.day)}_${two(now.hour)}${two(now.minute)}${two(now.second)}';
     final imagePath = await _persistShot(_shotBytes, fileStamp);
-    final renderedPath = await _persistRendered(_renderedBytes, fileStamp);
+    final renderedPath = await _persistRendered(_renderedImage, fileStamp);
     // 相册里要看到的是「屏幕上这张」：有原地替换图就用它，否则用原图。
     _albumPath = renderedPath ?? imagePath;
 
@@ -596,101 +818,164 @@ class _CameraPageState extends State<CameraPage> {
     showProtoToast(context, context.t(key));
   }
 
+  /// 离开前收尾：作废在途识别 + 放掉相机，再交给 AppNav 弹保存确认。
+  ///
+  /// 顶部返回箭头与系统返回键/手势都走这里。收尾不是可选项：保存确认框
+  /// 会浮在相机预览上，这时相机还在采流；如果用户点「不保存」直接走，
+  /// 中间那几百毫秒相机仍被占着，下次进页面就可能初始化失败。
+  Future<void> _leavePage() async {
+    if (!mounted) return;
+    // 在途结果作废：渲染/OCR 回来时不能再往一个正在离开的页面上盖图。
+    _runId++;
+    await _stopFraming();
+    if (!mounted) return;
+    await AppNav.go(context, AppRoutes.home, replacement: true);
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
-      // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
-      body: SafeArea(top: false,
-        child: Column(
-          children: [
-            ProtoTopNav(title: context.t('camera.title'), routeName: AppRoutes.home),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
-                child: Column(
-                  children: [
-                    AnimatedBuilder(
-                      animation: AppScope.of(context),
-                      builder: (context, _) {
-                        final pair = AppScope.of(context).langPair(AppRoutes.camera);
-                        return LangBar(
-                          src: _langName(pair.$1),
-                          tgt: _langName(pair.$2),
-                          swappable: false,
-                          onTapSrc: () => _pickLang(true),
-                          onTapTgt: () => _pickLang(false),
-                          onSwap: () =>
-                              AppScope.of(context).swapLangs(AppRoutes.camera),
-                        );
-                      },
-                    ),
-                    // 原型高度 340，但横屏 390 高需可收缩，避免溢出。
-                    Flexible(child: _preview(p: p)),
-                    Padding(
-                      padding: const EdgeInsets.only(top: 20, bottom: 28),
-                      // 三个按钮都按内容自适应宽度，文案一长（英文 Save Image 比
-                      // 中文「保存图片」宽）整行就会顶出屏幕右缘被裁掉。
-                      // scaleDown 兜底：放得下时 1:1 不变形，放不下整体等比缩小，
-                      // 绝不溢出、也不换行（保持原型的一行三按钮）。
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _ActionBtn(
-                              // 文案恒为「拍摄」，不再在「拍摄 / 重拍」之间跳。
-                              // 用户拍完想再来一张时，图标、位置、文字全都没动过；
-                              // 之前变成「重拍」等于让按钮换了个身份，得重新找。
-                              // 行为仍按状态分流：没图就拍，有图就清空重拍。
-                              label: context.t('camera.shoot'),
-                              icon: 'camera',
-                              primary: false,
-                              p: p,
-                              onTap: _shot ? _reshoot : _shoot,
-                            ),
-                            const SizedBox(width: 8),
-                            _ActionBtn(label: context.t('camera.gallery'), icon: 'folder', primary: false, p: p, onTap: _pickFromGallery),
-                            const SizedBox(width: 8),
-                            _ActionBtn(label: context.t('camera.save'), icon: 'download', primary: true, p: p, onTap: _savePhoto),
-                          ],
+    // 系统返回键 / 返回手势也必须过保存确认：原来只有顶部箭头会弹框，
+    // 用手势就直接离开，未保存的翻译静默丢掉。
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        unawaited(_leavePage());
+      },
+      child: Scaffold(
+        // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
+        body: SafeArea(top: false,
+          child: Column(
+            children: [
+              ProtoTopNav(title: context.t('camera.title'), routeName: AppRoutes.home),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
+                  child: Column(
+                    children: [
+                      AnimatedBuilder(
+                        animation: AppScope.of(context),
+                        builder: (context, _) {
+                          final pair = AppScope.of(context).langPair(AppRoutes.camera);
+                          return LangBar(
+                            src: _langName(pair.$1),
+                            tgt: _langName(pair.$2),
+                            swappable: false,
+                            onTapSrc: () => _pickLang(true),
+                            onTapTgt: () => _pickLang(false),
+                            onSwap: () =>
+                                AppScope.of(context).swapLangs(AppRoutes.camera),
+                          );
+                        },
+                      ),
+                      // 预览区吃掉导航与按钮之间的所有剩余高度，框直接填满它；
+                      // 按钮行因此**钉死在屏幕底部**，不随图片高度上下浮动。
+                      //
+                      // 不用 Center 包：Center 给的是宽松约束，尺寸要靠 Container
+                      // 的 infinity 去顶，绕一层没必要；Expanded 直接给紧约束最稳。
+                      Expanded(child: _preview(p: p)),
+                      Padding(
+                        // 锚点：布局测试靠它量「按钮行底边离屏幕底多远」。
+                        key: const Key('camera-actions'),
+                        padding: const EdgeInsets.only(top: 20, bottom: 28),
+                        // 三个按钮都按内容自适应宽度，文案一长（英文 Semantics 之类
+                        // 的本地化长词）整行就会顶出屏幕右缘被裁掉。
+                        // scaleDown 兜底：放得下时 1:1 不变形，放不下整体等比缩小，
+                        // 绝不溢出、也不换行（保持原型的一行三按钮）。
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              _ActionBtn(
+                                label: context.t('camera.gallery'),
+                                icon: 'folder',
+                                primary: false,
+                                p: p,
+                                // 取景中不给进相册：相机正开着，跳过去再回来预览是黑的。
+                                enabled: !_framing && !_capturing,
+                                onTap: _pickFromGallery,
+                              ),
+                              const SizedBox(width: 8),
+                              // 拍摄放中间：单手竖持时这颗正好在拇指的落点上，
+                              // 左右两端反而要够。照片长边在上的时代，快门在
+                              // 中间也是相机类界面的固定语汇。
+                              //
+                              // 主色也从「保存图片」挪到这颗：整页唯一的绿色
+                              // 应该落在最高频、最想被点的动作上。保存是可选的
+                              // 收尾（多数人拍完看译文就走），给次级样式足够。
+                              _ActionBtn(
+                                // 文案恒为「拍摄」，不再在「拍摄 / 重拍」之间跳。
+                                // 用户拍完想再来一张时，图标、位置、文字全都没动过；
+                                // 之前变成「重拍」等于让按钮换了个身份，得重新找。
+                                // 行为仍按状态分流：没图就进/拍摄，有图就清空重拍。
+                                label: context.t('camera.shoot'),
+                                icon: 'camera',
+                                primary: true,
+                                p: p,
+                                onTap: _shot ? _reshoot : _shoot,
+                              ),
+                              const SizedBox(width: 8),
+                              _ActionBtn(
+                                label: context.t('camera.save'),
+                                icon: 'download',
+                                primary: false,
+                                p: p,
+                                // 没拍、或正在取景：都没有可存的图。之前空态照样绿底
+                                // 可点，点了只弹「请先拍摄」，等于骗一次点击。
+                                enabled: _shot && !_framing,
+                                onTap: _savePhoto,
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
 
   Widget _preview({required Palette p}) {
+    final framing = _framing;
     return GestureDetector(
       // 测试与自动化用稳定锚点：没图时点预览区 = 拍摄。
       key: const Key('camera-preview'),
-      // 有译图后点整张 = 切原图，不再是重拍。之前这里恒为 `_shoot`，
-      // 用户想看原图点一下图，译文直接被清空，等于误删。
-      onTap: _renderedBytes == null ? _shoot : _toggleOrigin,
-      child: AspectRatio(
-        aspectRatio: _frameRatio,
-        child: Container(
-          width: double.infinity,
-          height: double.infinity,
-          decoration: BoxDecoration(border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
+      // 三态分流：取景中点画面就是按快门（跟空态「点预览区拍摄」同一只手感）；
+      // 有译图再点整张 = 切原图；其余 = 启动取景 / 走降级拍摄。
+      onTap: framing ? _capture : (_renderedImage == null ? _shoot : _toggleOrigin),
+      child: Container(
+        // 框**吃满**导航、语言栏与按钮之间的全部空间：宽 = 可用宽，高 = 可用高。
+        //
+        // 不用 AspectRatio 固定比例，是因为「比例」和「照片尽量大」直接打架：
+        // 竖拍的图（3:4 甚至 9:16）尺寸主要受**高度**限制，框高多少图就多高。
+        // 锁 3:4 时框只有 432dp，长图被压成 259×432；放开后框高 586dp，
+        // 同一张图能显示到 324×576，面积大 55%。
+        //
+        // 三态一致性不靠固定比例，靠「三态都用同一个框」：空态、取景、已拍
+        // 共用这一个 Container，尺寸只由屏幕决定，所以永远是同一个矩形。
+        width: double.infinity,
+        height: double.infinity,
+        decoration: BoxDecoration(border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
         child: ClipRRect(
           borderRadius: BorderRadius.circular(22),
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 空态：浅色底 + 四角取景角标 + 图标与两行提示。
-              //
-              // 这里原本是 `#2A2620 → #171512` 的深褐渐变。那块占了大半屏，
-              // 在浅色页面里像一个挖空的洞，且和「拍照后是浅色书页」的实际
-              // 结果反差过大。改成与页面同色的白底，靠角标界定可点区域。
-              if (!_shot) ...[
+              if (framing)
+                ..._framingLayers()
+              else if (!_shot) ...[
+                // 空态：浅色底 + 四角取景角标 + 图标与两行提示。
+                //
+                // 这里原本是 `#2A2620 → #171512` 的深褐渐变。那块占了大半屏，
+                // 在浅色页面里像一个挖空的洞，且和「拍照后是浅色书页」的实际
+                // 结果反差过大。改成与页面同色的白底，靠角标界定可点区域。
                 ColoredBox(color: p.panel),
                 Positioned.fill(
                   child: CustomPaint(painter: _CornerMarksPainter(color: p.accent)),
@@ -709,23 +994,103 @@ class _CameraPageState extends State<CameraPage> {
                   ),
                 ),
               ],
+              // 已拍态底色：照片按 contain 摆进框里，非满框比例（长图、横图）
+              // 必然留下边。没有底色时那块会露出页面背景，看着像「照片缩小
+              // 悬空」；垫一层面板色，视觉上仍是「一个完整的框里放一张照片」。
+              if (_shot && !framing) ColoredBox(color: p.panel),
               if (_shot) ..._shotLayers(p),
+              // 识别中的「自上而下扫描」：盖在照片上，只画在照片实际绘制
+              // 矩形内（`contain` 的留白不扫）。
+              //
+              // 恒挂在树里、靠 active 控制显隐，而不是有结果就把 widget 摘掉：
+              // 摘掉就没法淡出，译图会硬切上来。不 active 时透明度 0、
+              // 动画也已停，留着不花算力。
+              if (_shot && !framing)
+                Positioned.fill(
+                  // 不再传 imageSize：照片现在 cover 铺满整框，没有留白可躲，
+                  // 扫描线就该横扫整个框（传了就只会扫中间那条 contain 矩形）。
+                  child: ScanProgress(active: _busy),
+                ),
+              // 启动相机期间盖住整个框：此刻既没有预览也没有空态提示，
+              // 不给个反馈就是一块白板，用户会以为按钮没反应。
+              if (_camStarting) _startingLayer(p),
               // 对比入口：压在图上层，不参与布局，出现/消失不会让框跳动。
               // 只在有译图时渲染 —— 空态和识别中没有可对比的对象。
-              if (_renderedBytes != null)
+              if (_renderedImage != null && !framing)
                 Positioned(top: 12, right: 12, child: _compareChip()),
             ],
           ),
         ),
       ),
+    );
+  }
+
+  /// 取景态图层：相机画面 + 九宫格 + 退出胶囊。
+  List<Widget> _framingLayers() {
+    return [
+      _CoverPreview(controller: _cam!),
+      const Positioned.fill(child: CameraGrid()),
+      Positioned(top: 12, right: 12, child: _exitFramingChip()),
+    ];
+  }
+
+  /// 右上角「退出取景」胶囊。位置与「看原图」胶囊一致，不占布局。
+  ///
+  /// 取景态**不画四角角标**：角标从框内 16dp 起、长 26dp，会和这颗胶囊打架；
+  /// 网格已经把取景范围说清楚了。
+  Widget _exitFramingChip() {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _stopFraming,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: const Color(0xCC1E1E20),
+          borderRadius: BorderRadius.circular(15),
+        ),
+        child: Text(
+          context.t('camera.exitFraming'),
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Colors.white),
+        ),
       ),
     );
   }
 
-  /// 空态中央的相机图标与两行提示。
+  /// 启动相机时的占位：转圈 + 一句「正在启动相机」。
+  Widget _startingLayer(Palette p) {
+    return Positioned.fill(
+      child: ColoredBox(
+        color: p.panel,
+        child: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 26,
+                height: 26,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.4,
+                  valueColor: AlwaysStoppedAnimation<Color>(p.accent),
+                ),
+              ),
+              const SizedBox(height: 14),
+              Text(
+                context.t('camera.starting'),
+                style: TextStyle(fontSize: 13, color: p.t3),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// 空态中央的相机图标与一行提示。
   ///
-  /// 副文案不是凑数：这个功能是「把原文替换成译文」，不是「另外给一段译文」。
-  /// 不说清的话，第一次用的人会以为拍完还要再点一下才能看译文。
+  /// 只用一行、且用小字：原来那行 14dp 主文案 + 11.5dp 副文案，副文案
+  /// 「拍摄后自动翻译，替换画面中的原文」其实在解释主文案，两行叠在一起
+  /// 反而读着费劲。用户要求「去掉第二行、第一行改成第二行的样式」——
+  /// 也就是只留一句话，用更轻的层级，让图标成为视觉主体。
   Widget _emptyHint(Palette p) {
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -739,12 +1104,6 @@ class _CameraPageState extends State<CameraPage> {
         const SizedBox(height: 22),
         Text(
           context.t('camera.empty'),
-          textAlign: TextAlign.center,
-          style: TextStyle(fontSize: 14, color: p.t2, height: 1.4),
-        ),
-        const SizedBox(height: 8),
-        Text(
-          context.t('camera.emptySub'),
           textAlign: TextAlign.center,
           style: TextStyle(fontSize: 11.5, color: p.t3, height: 1.4),
         ),
@@ -785,98 +1144,58 @@ class _CameraPageState extends State<CameraPage> {
   /// 再用同一矩形把每块译文换算回原位；拿不到尺寸就退回 cover + 两处固定胶囊。
   List<Widget> _shotLayers(Palette p) {
     final bytes = _shotBytes;
-    final imgSize = _imgSize;
-    final blocks = _blocks;
 
     // 原地替换成功：显示渲染后的整图，不再叠胶囊/遮罩。
-    // 用 contain 让 Flutter 按原图比例绘制，四周留白与替换用的像素坐标无关。
-    final rendered = _renderedBytes;
+    final rendered = _renderedImage;
     if (rendered != null) {
-      final shown = Image.memory(rendered, fit: BoxFit.contain, gaplessPlayback: true);
       final origin = _shotBytes;
       // 没有原图字节（示例图降级态）就没什么可切的，直接显示译文。
-      if (origin == null) return [shown];
-      // 两张图尺寸完全一致（原地替换的输出尺寸等于输入），叠着淡入不会错位。
-      // 硬切会像屏幕刷新出错，120ms 的交叉淡化才像一次「翻面」。
+      if (origin == null) {
+        return [
+          RawImage(
+            image: rendered,
+            fit: BoxFit.cover,
+            key: const Key('camera-translated'),
+          ),
+        ];
+      }
+      // 两张图同时常驻、只切透明度，见 [CameraFlip] 的说明。
       return [
-        AnimatedCrossFade(
-          duration: const Duration(milliseconds: 120),
-          firstChild: shown,
-          secondChild: Image.memory(origin, fit: BoxFit.contain, gaplessPlayback: true),
-          crossFadeState: _showOrigin ? CrossFadeState.showSecond : CrossFadeState.showFirst,
-        ),
+        CameraFlip(origin: origin, translated: rendered, showOrigin: _showOrigin),
       ];
     }
 
     final picture = bytes != null
-        ? Image.memory(bytes, fit: BoxFit.contain, gaplessPlayback: true)
+        ? Image.memory(bytes, fit: BoxFit.cover, gaplessPlayback: true)
         : Image.asset('assets/images/cam-sign.jpg', fit: BoxFit.cover);
 
-    // 原型 .scrim：rgba(0,0,0,.1) -> rgba(0,0,0,.45) 渐变遮罩
-    const scrim = DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0x1A000000), Color(0x73000000)],
+    // 实拍照片上**永远不叠任何气泡**，逐块译文胶囊也不例外。
+    //
+    // 译文在这页只有一种呈现方式：画进图里（原地替换）。渲染没跑完、或者
+    // 渲染失败时，宁可只给原图 + 一句说明，也不拿黑块把原文盖住 —— 用户
+    // 反馈的那张书页封面就是被四个黑块压住了标题，连"要翻的是哪一行"都
+    // 看不出来。历史详情里的旧记录仍按 blocks 叠加，那是另一条路径。
+    if (!_demoMode) return [picture];
+
+    // 演示态（无相机 / 桌面 / 测试，画面是内置示例图）才用原型的两处固定
+    // 胶囊：那是为了「没有相机也能演示」，不是把假数据当识别结果。内容为空
+    // 就不画，避免冒出与照片毫无关系的假气泡。
+    return [
+      picture,
+      // 原型 .scrim：rgba(0,0,0,.1) -> rgba(0,0,0,.45) 渐变遮罩
+      const DecoratedBox(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [Color(0x1A000000), Color(0x73000000)],
+          ),
         ),
       ),
-    );
-
-    // 判据用「有没有能贴回原位的译文」，而不是 blocks 是否为空：
-    // OCR 认出了原文但整段翻译失败时 blocks 非空、却一个胶囊都画不出来，
-    // 那种情况要退回固定胶囊显示原文，不能让画面变成「有图无字」。
-    final hasPlacedPill = blocks.any((b) => (b.mt ?? '').isNotEmpty);
-    if (imgSize == null || !hasPlacedPill) {
-      // 降级：原型两处固定胶囊（上原文 / 下译文）。
-      // 内容为空就不画 —— 空字符串不能再占位，否则真机上会看到两个与照片
-      // 毫无关系的假气泡。
-      return [
-        picture,
-        scrim,
-        if (_src.isNotEmpty)
-          Align(alignment: const Alignment(0, -0.4), child: ShotPill(text: _src)),
-        if (_mt.isNotEmpty)
-          Align(alignment: const Alignment(0.76, 0.48), child: ShotPill(text: _mt)),
-      ];
-    }
-
-    return [
-      LayoutBuilder(
-        builder: (context, c) {
-          final box = Size(c.maxWidth, c.maxHeight);
-          final imageRect = ShotLayout.containRect(image: imgSize, box: box);
-          if (imageRect.width <= 0 || imageRect.height <= 0) {
-            return picture;
-          }
-          // 图片与胶囊放在同一个「实际绘制矩形」里，两者共用一套坐标系：
-          // 图片 BoxFit.fill 铺满该矩形，等价于外层 contain 的效果。
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              Positioned.fromRect(
-                rect: imageRect,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    bytes != null
-                        ? Image.memory(bytes, fit: BoxFit.fill, gaplessPlayback: true)
-                        : Image.asset('assets/images/cam-sign.jpg', fit: BoxFit.fill),
-                    ShotPillLayer(
-                      spots: [
-                        for (final b in blocks)
-                          if ((b.mt ?? '').isNotEmpty)
-                            PillSpot(left: b.left, top: b.top, width: b.width, height: b.height, text: b.mt!),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-      scrim,
+      if (_src.isNotEmpty)
+        Align(alignment: const Alignment(0, -0.4), child: ShotPill(text: _src)),
+      if (_mt.isNotEmpty)
+        Align(alignment: const Alignment(0.76, 0.48), child: ShotPill(text: _mt)),
     ];
   }
 }
@@ -884,26 +1203,41 @@ class _CameraPageState extends State<CameraPage> {
 class _ActionBtn extends StatelessWidget {
   final String label, icon;
   final bool primary;
+
+  /// 不可点时置灰、并且真的不响应 —— 空态下「保存图片」原来照样是绿底可点，
+  /// 点完只弹一句「请先拍摄」，等于骗用户按一次。
+  final bool enabled;
   final Palette p;
   final VoidCallback onTap;
-  const _ActionBtn({required this.label, required this.icon, required this.primary, required this.p, required this.onTap});
+  const _ActionBtn({
+    required this.label,
+    required this.icon,
+    required this.primary,
+    required this.p,
+    required this.onTap,
+    this.enabled = true,
+  });
 
   @override
   Widget build(BuildContext context) {
+    final solid = enabled && primary;
+    final fg = !enabled
+        ? p.t3.withValues(alpha: 0.5)
+        : (primary ? Colors.white : p.t1);
     return GestureDetector(
-      onTap: onTap,
+      onTap: enabled ? onTap : null,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
         decoration: BoxDecoration(
-          color: primary ? p.accent : p.t3.withValues(alpha: 0.06),
-          border: primary ? null : Border.all(color: p.line),
+          color: solid ? p.accent : p.t3.withValues(alpha: 0.06),
+          border: solid ? null : Border.all(color: p.line),
           borderRadius: BorderRadius.circular(14),
         ),
         child: Row(
           children: [
-            ProtoIconWidget(icon, size: 18, color: primary ? Colors.white : p.t1),
+            ProtoIconWidget(icon, size: 18, color: fg),
             const SizedBox(width: 8),
-            Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: primary ? Colors.white : p.t1)),
+            Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: fg)),
           ],
         ),
       ),
@@ -979,4 +1313,65 @@ class _CornerMarksPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_CornerMarksPainter old) => old.color != color;
+}
+
+/// 让相机预览按 cover 铺满取景框。
+///
+/// [CameraController.value.previewSize] 是**横向**尺寸（宽 > 高）。竖屏下
+/// 直接把 `CameraPreview` 塞进 3:4 的框，会得到 90° 旋转或横向压扁的画面 ——
+/// 必须先把宽高对调，再交给 `FittedBox` 做 cover 裁切。
+///
+/// 用 cover 而不是 contain：传感器比例（4:3）和取景框（3:4）只在竖拍时相等，
+/// contain 会在两侧留黑边，取景框里出现黑边比裁掉一点边缘难看得多。
+class _CoverPreview extends StatelessWidget {
+  const _CoverPreview({required this.controller});
+
+  final CameraController controller;
+
+  @override
+  Widget build(BuildContext context) {
+    final size = controller.value.previewSize;
+    if (size == null || size.width <= 0 || size.height <= 0) {
+      return CameraPreview(controller);
+    }
+    return ClipRect(
+      child: SizedBox.expand(
+        child: FittedBox(
+          fit: BoxFit.cover,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: size.height,
+            height: size.width,
+            child: CameraPreview(controller),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// OCR 用的最大边长。和原来 `image_picker.maxWidth: 2048` 同一个口径：
+/// 再大对识别没有增益，只换来解码耗时和内存峰值。
+const int _maxShotWidth = 2048;
+
+/// 快门后的「转正 + 缩图 + 重编码」。由 [compute] 扔到 isolate 里跑。
+///
+/// 三件事缺一不可：
+/// 1. `bakeOrientation`：相机给的是**带 EXIF** 的原图，而 Flutter 解码位图
+///    不转方向、ML Kit 会按 EXIF 转 —— 不把方向烘进像素，胶囊会整体偏转 90°。
+///    这是以前 `imageQuality: 90` 顺带帮我们做掉的事，自建相机后要自己补。
+/// 2. 缩到 2048：4~8MB 的原图解码 + 识别，2GB 机型会直接被系统杀掉。
+/// 3. 重新编码 JPEG 90：与旧链路压缩率一致，历史里的对比图看起来不会突然变糊。
+Uint8List shrinkShotForOcr(Uint8List raw) {
+  final decoded = img.decodeImage(raw);
+  if (decoded == null) return raw;
+  var out = img.bakeOrientation(decoded);
+  if (out.width > _maxShotWidth) {
+    out = img.copyResize(
+      out,
+      width: _maxShotWidth,
+      interpolation: img.Interpolation.average,
+    );
+  }
+  return img.encodeJpg(out, quality: 90);
 }

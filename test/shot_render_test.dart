@@ -1,6 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
-import 'dart:ui' as ui show ImageByteFormat, instantiateImageCodec;
+import 'dart:ui' as ui show Image, ImageByteFormat, instantiateImageCodec;
 import 'dart:ui' show Rect, Size;
 
 import 'package:flutter_test/flutter_test.dart';
@@ -196,15 +196,19 @@ void main() {
       );
     });
     expect(rendered, isNotNull);
+    addTearDown(() => rendered!.dispose());
+    // 渲染层不再自己编码 PNG，这里显式编码一次再和基线比字节：编码时机变了，
+    // 像素必须没变。
+    final png = await tester.runAsync(() => encodeShotPng(rendered!));
     // golden 匹配器内部的文件 I/O 在 FakeAsync 里会挂住，放到 runAsync 比对。
     final expected = await tester.runAsync(
       () => File('test/goldens/shot_replace.png').readAsBytes(),
     );
-    expect(rendered, orderedEquals(expected!));
+    expect(png, orderedEquals(expected!));
   });
 
   testWidgets('宽扁块被判成竖排时，渲染结果与横排完全一致', (tester) async {
-    Future<Uint8List?> render(int angle) async {
+    Future<ui.Image?> render(int angle) async {
       final bytes = await File('assets/images/cam-sign.jpg').readAsBytes();
       return renderTranslatedShot(
         bytes: bytes,
@@ -225,7 +229,14 @@ void main() {
     final horizontal = await tester.runAsync(() => render(0));
     final misread = await tester.runAsync(() => render(90));
     expect(horizontal, isNotNull);
-    expect(misread, orderedEquals(horizontal!));
+    expect(misread, isNotNull);
+    addTearDown(() {
+      horizontal?.dispose();
+      misread?.dispose();
+    });
+    final a = await tester.runAsync(() => _rgbaOf(horizontal!));
+    final b = await tester.runAsync(() => _rgbaOf(misread!));
+    expect(b!.px, orderedEquals(a!.px));
   });
 
   testWidgets('译文与原文相同（电话号码/日期）就完全不重绘', (tester) async {
@@ -282,9 +293,10 @@ void main() {
       ]),
     );
     expect(rendered, isNotNull);
+    addTearDown(() => rendered!.dispose());
 
     final before = await tester.runAsync(() => _rgba(raw));
-    final after = await tester.runAsync(() => _rgba(rendered!));
+    final after = await tester.runAsync(() => _rgbaOf(rendered!));
     expect(before!.width, after!.width);
 
     // _expandDown 允许一个块向下借最多「1 倍原高」的空白（翻译比原文长时的
@@ -327,4 +339,11 @@ Future<_Rgba> _rgba(Uint8List bytes) async {
   img.dispose();
   codec.dispose();
   return out;
+}
+
+/// 直接从已合成的位图取 RGBA（不再经过 PNG 编解码）。
+Future<_Rgba> _rgbaOf(ui.Image img) async {
+  final data = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+  final px = data!.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+  return _Rgba(px, img.width, img.height);
 }

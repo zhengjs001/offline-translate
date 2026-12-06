@@ -51,7 +51,10 @@ class ShotPill extends StatelessWidget {
 /// 调用方只需保证本组件铺满**图片实际绘制区域**（`BoxFit.contain` 之后的矩形，
 /// 不是外层容器）—— 拿容器尺寸直接铺，四周留白会让胶囊整体偏移。
 ///
-/// 拍照页与历史详情共用这一份实现，避免两处定位逻辑漂移。
+/// ⚠️ **拍照页已不再使用本组件**：实测它会把书页标题整片盖住（四个黑块压在
+/// 原文上，用户看不到要翻的是哪一行）。拍照页的译文现在只有「画进图里」一条
+/// 路（`renderTranslatedShot`）。这里保留给需要「图上标注」形态的页面，
+/// 往照片上叠字之前先想清楚会不会挡住原文。
 class ShotPillLayer extends StatelessWidget {
   final List<PillSpot> spots;
   final bool dense;
