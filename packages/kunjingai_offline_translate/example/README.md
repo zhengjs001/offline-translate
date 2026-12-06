@@ -2,8 +2,12 @@
 
 这个目录不是 Demo App，也**不是**给人看的样例。它是一个**可执行的证据**：
 
-> 一个只有一条 `path:` 依赖 + 38 行 `main.dart` 的空壳 Flutter 工程，
+> 一个只有一条 `path:` 依赖 + 一个 70 行 `main.dart` 的空壳 Flutter 工程，
 > 能不能编过、能不能跑起来。
+>
+> （`main.dart` 比最初多了几行：多了个 AppBar 按钮，进 `demo_panel.dart` 的
+> **品牌调节面板 / 自检页**。那部分是 demo 附加件，客户的 App **不需要**它 ——
+> 集成必需的仍然只有「加依赖 + initialize + wrap + 摆六宫格」那四步。）
 
 能，就说明 SDK 的「零配置集成」不是嘴上说的。它替客户提前踩了这些坑：
 
@@ -15,6 +19,18 @@
 | 声明 `text-recognition-chinese` / sherpa jar | 没写，`dependencies {}` 是空的 |
 | 配 R8 keep 规则 | 没配，`consumer-rules.pro` 随 AAR 下发 |
 | 注入 `AppScope` | 没用 `wrap()` 也验证过（回落全局运行时，不崩） |
+
+## 右上角那个 tune 按钮是什么
+
+`lib/demo_panel.dart`（demo 附加件，客户不需要）：
+
+- **品牌调节**：主色 6 个候选 / 字号刻度 0.8~1.5 / 六宫格列数 2~4、单卡高 64~180、
+  间距 0~32、圆角 0~24。每拖一下都真的写进 SDK 的全局配置，下面的预览与真实页面同步
+  —— 不是另画一个假预览。
+- **自检**：一键调 `KunjingAiTranslateKit.diagnostics()`，JSON 原样展示 + 复制。
+  报障时客户截这一屏就能定位大半问题。
+
+谈外观、排障都靠它；想验证「零配置集成」则完全不需要打开它。
 
 ## 怎么跑
 

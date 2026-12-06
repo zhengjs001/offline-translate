@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 
+import 'demo_panel.dart';
+
 /// 客户视角的集成 demo —— 整个文件就是客户需要写的东西。
 ///
 /// 刻意做到三件事都不用客户操心：
@@ -34,7 +36,19 @@ class DemoApp extends StatelessWidget {
       theme: ThemeData(colorSchemeSeed: const Color(0xFF2F6BE4)),
       // 注意：这里没有 onGenerateRoute —— 客户不需要配，SDK 自带页面表
       home: Scaffold(
-        appBar: AppBar(title: const Text('客户 App（空壳集成）')),
+        appBar: AppBar(
+          title: const Text('客户 App（空壳集成）'),
+          actions: [
+            // demo 附加件，不是集成必需：调品牌色 / 字号 / 宫格，看自检 JSON
+            IconButton(
+              tooltip: '品牌调节 · 自检',
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => const DemoPanelPage()),
+              ),
+              icon: const Icon(Icons.tune),
+            ),
+          ],
+        ),
         body: ListView(
           padding: const EdgeInsets.all(16),
           children: const [
@@ -44,7 +58,8 @@ class DemoApp extends StatelessWidget {
             SizedBox(height: 24),
             Text(
               '点任意一格会直接进入 SDK 的页面；\n'
-              'Android 权限、前台服务、通道、资源、路由全部由 SDK 自带。',
+              'Android 权限、前台服务、通道、资源、路由全部由 SDK 自带。\n\n'
+              '右上角 tune 是 demo 附加件（品牌调节 / 自检），客户 App 不需要它。',
               style: TextStyle(fontSize: 12, color: Colors.black54),
             ),
           ],
