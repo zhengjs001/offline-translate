@@ -77,7 +77,9 @@ class MyApp extends StatelessWidget {
 > Navigator.of(context).push(MaterialPageRoute(builder: (_) => const KunjingAiListenPage()));
 > ```
 > 13 个页面都以 `KunjingAi*Page` 别名导出（`KunjingAiTextPage`、`KunjingAiFacePage`、
-> `KunjingAiResourcesPage`……），另有 `KunjingAiHistoryDetailPage` 需要传历史记录 id。
+> `KunjingAiResourcesPage`……），全部是无参 `const` 构造。唯一例外是
+> `KunjingAiHistoryDetailPage`：它读 `AppState.selectedHistory`，正常路径是从历史页
+> 点进去；单独 push 会显示上一次缓存的记录。
 
 ---
 
