@@ -109,7 +109,7 @@ void main() {
 
   test('幂等：标记在就直接返回，不会把用户删掉的包再"搬"回来', () async {
     await put('tts.all/model.onnx', 'new');
-    await put('${LegacyMigration.doneMarker}', '2026-12-06T00:00:00Z');
+    await put(LegacyMigration.doneMarker, '2026-12-06T00:00:00Z');
     await put('tts.kokoro-zh/model.onnx', 'old');
 
     await LegacyMigration.run(root);
