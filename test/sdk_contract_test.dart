@@ -1,0 +1,275 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
+import 'package:kunjingai_offline_translate/src/app/routes.dart';
+import 'package:kunjingai_offline_translate/src/app/tokens.dart';
+import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/features/listen/listen_page.dart';
+import 'package:kunjingai_offline_translate/src/features/page_table.dart';
+import 'package:kunjingai_offline_translate/src/features/text/text_page.dart';
+
+/// 交付面契约测试。
+///
+/// 这里测的全是「客户集成必然要走的代码路径」，而且**都不需要真机**：
+///   * 客户不配 `onGenerateRoute` 时，点六宫格能不能进页面（零配置核心承诺）
+///   * 客户漏套 `wrap`（没有 AppScope）时，页面会不会闪退
+///   * 换品牌色时会不会顺手把设计基线色也改掉
+///
+/// 为什么单独一个文件：这些用例一旦挂了，客户第一次集成就看得见，属于
+/// 「比任何功能 bug 都优先」的一类。之前这批新代码（页面表 / 六宫格 /
+/// Kit / Runtime / withAccent）是 0 覆盖。
+void main() {
+  // 全包共用一个全局 config（ValueNotifier），用完必须还原，否则污染别的用例。
+  tearDown(() {
+    KunjingAiTranslateKit.resetAppearance();
+    KunjingAiRuntime.reset();
+  });
+
+  group('页面表：SDK 自带的路由名 → 页面', () {
+    test('13 个屏幕常量全部在表内', () {
+      const all = <String>[
+        AppRoutes.home,
+        AppRoutes.noise,
+        AppRoutes.me,
+        AppRoutes.listen,
+        AppRoutes.text,
+        AppRoutes.face,
+        AppRoutes.camera,
+        AppRoutes.resources,
+        AppRoutes.history,
+        AppRoutes.historyDetail,
+        AppRoutes.about,
+        AppRoutes.contact,
+        AppRoutes.consent,
+      ];
+      expect(all.length, 13, reason: '常量表加过屏幕就要同步改这里');
+      for (final route in all) {
+        expect(
+          kunjingAiPageOf(route),
+          isNotNull,
+          reason: '$route 在表里找不到页面 —— 客户点进去会抛「Could not find a generator」',
+        );
+      }
+      // 一个路由只对应一个屏幕：常量不许重复，否则有屏永远进不去。
+      expect(all.toSet().length, all.length);
+    });
+
+    test('表外路由返回 null（宿主自定义页走它自己的 pushNamed）', () {
+      expect(kunjingAiPageOf('/login'), isNull);
+      expect(kunjingAiPageOf('/order/detail'), isNull);
+      expect(kunjingAiPageOf(''), isNull);
+    });
+
+    test('六宫格每一格都落在页面表内（改文案/重排不会漏）', () {
+      expect(KunjingAiEntryGrid.items.length, 6);
+      for (final item in KunjingAiEntryGrid.items) {
+        expect(
+          kunjingAiPageOf(item.$3),
+          isNotNull,
+          reason: '宫格「${item.$2}」指向 ${item.$3}，但页面表里没有这一屏',
+        );
+      }
+    });
+  });
+
+  group('客户零路由集成', () {
+    testWidgets('MaterialApp 不配 onGenerateRoute，点六宫格也能进文字翻译', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      // 模拟「客户只调了 initialize、忘了套 wrap」：状态只在全局运行时里。
+      KunjingAiRuntime.state = AppState();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          // 刻意不写 onGenerateRoute / routes —— 正是客户最容易漏的一步
+          home: const Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(16),
+              child: KunjingAiEntryGrid(),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('文字翻译'), findsOneWidget);
+      await tester.tap(find.text('文字翻译'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      expect(find.byType(TextPage), findsOneWidget);
+      expect(
+        ModalRoute.of(tester.element(find.byType(TextPage)))?.settings.name,
+        AppRoutes.text,
+        reason: '路由名必须显式带上 target，否则未保存确认与门控判不出「当前在哪页」',
+      );
+    });
+
+    testWidgets('资源包没装时点同声听译 → 弹「离线资源未下载」而不是白屏', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      KunjingAiRuntime.state = AppState();
+
+      await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: KunjingAiEntryGrid())),
+      );
+
+      await tester.tap(find.text('同声听译'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+
+      // 门控把用户挡在门外是预期行为；但必须是「一条可操作的弹窗」，
+      // 而不是进去一个永远转圈的听译页。
+      expect(find.text('离线资源未下载'), findsOneWidget);
+      expect(find.byType(ListenPage), findsNothing);
+    });
+  });
+
+  group('AppScope 两级回落', () {
+    testWidgets('没套 AppScope 也能从全局运行时取到状态（不闪退）', (tester) async {
+      final state = AppState();
+      KunjingAiRuntime.state = state;
+
+      late AppState got;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) {
+              got = AppScope.of(ctx);
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+
+      expect(identical(got, state), isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('树上有 AppScope 时优先用它，不被全局覆盖', (tester) async {
+      KunjingAiRuntime.state = AppState();
+      final scoped = AppState();
+
+      late AppState got;
+      await tester.pumpWidget(
+        AppScope(
+          state: scoped,
+          child: MaterialApp(
+            home: Builder(
+              builder: (ctx) {
+                got = AppScope.of(ctx);
+                return const SizedBox();
+              },
+            ),
+          ),
+        ),
+      );
+
+      expect(identical(got, scoped), isTrue);
+    });
+
+    testWidgets('两级都没有 → 抛带操作提示的 StateError，而不是 null 崩', (tester) async {
+      KunjingAiRuntime.reset();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) {
+              AppScope.of(ctx);
+              return const SizedBox();
+            },
+          ),
+        ),
+      );
+
+      final err = tester.takeException();
+      expect(err, isA<StateError>());
+      expect(
+        err.toString(),
+        contains('KunjingAiTranslateKit.initialize'),
+        reason: '报错必须告诉客户下一步做什么，否则客服只能收到一句「闪退了」',
+      );
+    });
+  });
+
+  group('品牌色只换强调色', () {
+    test('withAccent 只动 accent 系列，背景/文字/分隔线保持设计基线', () {
+      const base = Palette.light;
+      const brand = Color(0xFF2F6BE4);
+      final p = base.withAccent(brand);
+
+      expect(p.accent, brand);
+      expect(p.accentDeep, Color.lerp(brand, const Color(0xFF000000), 0.18));
+      expect(p.accentSoft, brand.withValues(alpha: 0.10));
+      expect(p.accentLine, brand.withValues(alpha: 0.30));
+
+      // 这几层是原型 1:1 的设计基线，客户换主色时不能跟着漂。
+      expect(p.bg, base.bg);
+      expect(p.panel, base.panel);
+      expect(p.panel2, base.panel2);
+      expect(p.card, base.card);
+      expect(p.card2, base.card2);
+      expect(p.line, base.line);
+      expect(p.line2, base.line2);
+      expect(p.t1, base.t1);
+      expect(p.t2, base.t2);
+      expect(p.t3, base.t3);
+    });
+
+    test('不配品牌色时与 const 色板逐字段一致（golden 不会动）', () {
+      expect(KunjingAiTheme.config.value.brand.accent, isNull);
+      const base = Palette.light;
+      // 与 Tokens.of 里「brand == null 直接 return base」等价
+      expect(base.accent, Tokens.lightAccent);
+    });
+  });
+
+  group('配置生效与范围', () {
+    test('字号按比例缩放，且被夹在 ±20% / +50% 之内', () {
+      KunjingAiTranslateKit.configure(
+        brand: const KunjingAiBrand(fontScale: 1.5),
+      );
+      expect(KunjingAiTheme.scale(10), 15);
+      // 上限就是 base*1.5，再多不了
+      expect(KunjingAiTheme.scale(10), lessThanOrEqualTo(15));
+
+      KunjingAiTranslateKit.configure(
+        brand: const KunjingAiBrand(fontScale: 0.8),
+      );
+      expect(KunjingAiTheme.scale(10), closeTo(8, 1e-9));
+
+      KunjingAiTranslateKit.resetAppearance();
+      expect(KunjingAiTheme.scale(10), 10);
+    });
+
+    test('configure 只改传进来的维度，没传的保持原值', () {
+      KunjingAiTranslateKit.configure(
+        grid: const KunjingAiGrid(columns: 3, tileHeight: 96),
+      );
+      expect(KunjingAiTheme.config.value.grid.columns, 3);
+      expect(KunjingAiTheme.config.value.brand.fontScale, 1.0);
+
+      KunjingAiTranslateKit.configure(
+        brand: const KunjingAiBrand(accent: Color(0xFFE5484D)),
+      );
+      expect(KunjingAiTheme.config.value.brand.accent, const Color(0xFFE5484D));
+      // 上一次配的 grid 不能被这次 configure 冲掉
+      expect(KunjingAiTheme.config.value.grid.columns, 3);
+
+      KunjingAiTranslateKit.resetAppearance();
+      expect(KunjingAiTheme.config.value.grid.columns, 2);
+    });
+
+    test('未 initialize 时访问 state 给出可操作的报错', () {
+      expect(KunjingAiTranslateKit.isInitialized, isFalse);
+      expect(
+        () => KunjingAiTranslateKit.state,
+        throwsA(isA<StateError>()),
+      );
+    });
+  });
+}

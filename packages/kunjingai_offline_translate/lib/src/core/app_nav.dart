@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../app/routes.dart';
+import '../features/page_table.dart';
 import '../features/shared/proto_dialogs.dart';
 import '../features/shared/proto_widgets.dart';
 import 'app_state.dart';
@@ -106,7 +107,7 @@ class AppNav {
         state.markEnteredResViaGate();
         state.batchDownload();
         showProtoToast(context, context.t('toast.downloading'));
-        await navigator.pushReplacementNamed(AppRoutes.resources);
+        await _push(navigator, AppRoutes.resources, replacement: true);
       }
       return false;
     }
@@ -128,12 +129,65 @@ class AppNav {
       }
     }
 
-    if (replacement) {
-      await navigator.pushReplacementNamed(target);
-    } else {
-      await navigator.pushNamed(target);
-    }
+    await _push(navigator, target, replacement: replacement);
     return true;
+  }
+
+  /// 替换当前页（同意页 → 首页、完成弹窗 → 首页）。
+  ///
+  /// 走 [_push] 而不是 `pushReplacementNamed`：客户没配路由表时后者直接抛异常。
+  static Future<void> replace(BuildContext context, String target) =>
+      _push(Navigator.of(context), target, replacement: true);
+
+  /// 清栈并落到指定页（清空数据后回到同意页）。
+  ///
+  /// 与 [replace] 的区别：这里要**丢掉整条栈**，否则首页 / 资源页还留着刚才的
+  /// 内存状态，用户看到的不是「重新打开 App」。
+  static Future<void> resetTo(BuildContext context, String target) async {
+    final navigator = Navigator.of(context);
+    final page = kunjingAiPageOf(target);
+    if (page == null) {
+      await navigator.pushNamedAndRemoveUntil(target, (route) => false);
+      return;
+    }
+    await navigator.pushAndRemoveUntil(
+      InstantPageRoute<void>(page: page, settings: RouteSettings(name: target)),
+      (route) => false,
+    );
+  }
+
+  /// 实际推页：优先用 SDK 自带的页面表直接构造，表里没有才走宿主的命名路由。
+  ///
+  /// 为什么不是一律 `pushNamed`：那样客户必须自己在 MaterialApp 上配
+  /// `onGenerateRoute`，漏配就会在点第一个格子时抛
+  /// 「Could not find a generator for route」—— 又一个「漏了才崩」的坑。
+  ///
+  /// settings.name 必须显式带上 target：`ModalRoute.of(context).settings.name`
+  /// 是上面「当前在哪一页」的判据，缺了它未保存确认和门控全都会失灵。
+  static Future<void> _push(
+    NavigatorState navigator,
+    String target, {
+    bool replacement = false,
+  }) async {
+    final page = kunjingAiPageOf(target);
+    if (page == null) {
+      // 宿主自定义页（带参数的详情、登录墙等）走它自己的命名路由。
+      if (replacement) {
+        await navigator.pushReplacementNamed(target);
+      } else {
+        await navigator.pushNamed(target);
+      }
+      return;
+    }
+    final route = InstantPageRoute<void>(
+      page: page,
+      settings: RouteSettings(name: target),
+    );
+    if (replacement) {
+      await navigator.pushReplacement(route);
+    } else {
+      await navigator.push(route);
+    }
   }
 
   /// 保存当前翻译页内容到历史（桩：按路由生成对应条目）。

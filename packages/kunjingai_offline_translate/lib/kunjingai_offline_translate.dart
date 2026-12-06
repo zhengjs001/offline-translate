@@ -16,3 +16,5 @@ library;
 export 'src/api/kunjingai_config.dart';
 export 'src/api/kunjingai_theme.dart';
 export 'src/api/kunjingai_translate_kit.dart';
+// 入口组件：客户 App 里唯一需要摆的 UI（六宫格）
+export 'src/features/home/entry_grid.dart' show KunjingAiEntryGrid;

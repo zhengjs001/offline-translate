@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../app/routes.dart';
+import '../../core/app_nav.dart';
 import '../../app/tokens.dart';
 import '../../core/app_links.dart';
 import '../../core/app_state.dart';
@@ -55,10 +56,9 @@ class _ConsentPageState extends State<ConsentPage> {
     if (_busy) return;
     setState(() => _busy = true);
     final state = AppScope.of(context);
-    final nav = Navigator.of(context);
     await state.acceptConsent();
     if (!mounted) return;
-    nav.pushReplacementNamed(AppRoutes.home);
+    await AppNav.replace(context, AppRoutes.home);
   }
 
   Future<void> _decline() async {

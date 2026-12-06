@@ -2,13 +2,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
+import 'entry_grid.dart';
 
 /// 高保真原型 s-home：设备 Hero 卡 + 六宫格，1:1 还原。
 class HomePage extends StatelessWidget {
@@ -337,15 +337,9 @@ class _Dock extends StatelessWidget {
   final Palette p;
   const _Dock({required this.p});
 
-  // 第二项存 i18n key，渲染时由 context.t() 取当前界面语言。
-  static const items = [
-    ('interpret', 'dock.listen', AppRoutes.listen),
-    ('chat', 'dock.face', AppRoutes.face),
-    ('keyboard', 'dock.text', AppRoutes.text),
-    ('camera', 'dock.camera', AppRoutes.camera),
-    ('folder', 'dock.resources', AppRoutes.resources),
-    ('clock', 'dock.history', AppRoutes.history),
-  ];
+  // 清单只有一份，定义在公开的 KunjingAiEntryGrid.items 里 —— 首页和客户
+  // 拿到的宫格必须是同样六项同样顺序，两边各写一份迟早漂移。
+  static const items = KunjingAiEntryGrid.items;
 
   @override
   Widget build(BuildContext context) {

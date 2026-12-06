@@ -209,7 +209,6 @@ class _MePageState extends State<MePage> {
   /// 顺序不能乱：先停播报（播放器握着音频文件，后台删掉会被它重新写出来），
   /// 再删文件，最后清偏好与内存状态。
   Future<void> _wipeAll(AppState state) async {
-    final nav = Navigator.of(context);
     await TtsService.instance.stop();
     // 1.1 GB 的模型可能要删好几秒；通道异常时也不能把用户永久挂在这一页。
     await AppWipe.wipeFiles().timeout(
@@ -220,7 +219,7 @@ class _MePageState extends State<MePage> {
     if (!mounted) return;
     // 回到同意页：栈里其他页面全部丢弃，否则首页 / 资源页还留着刚才的内存状态。
     // 用户看到的就是「重新打开 App」——协议要重新同意、模型要重新下载。
-    nav.pushNamedAndRemoveUntil(AppRoutes.consent, (route) => false);
+    await AppNav.resetTo(context, AppRoutes.consent);
   }
 }
 

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/routes.dart';
+import '../../core/app_nav.dart';
 import '../../app/tokens.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
@@ -474,7 +475,7 @@ Future<void> showAllDoneDialog(BuildContext context) {
         okText: ctx.t('done.ok'),
         onOk: () {
           navigator.pop();
-          navigator.pushReplacementNamed(AppRoutes.home);
+          AppNav.replace(ctx, AppRoutes.home);
         },
       ),
     ),

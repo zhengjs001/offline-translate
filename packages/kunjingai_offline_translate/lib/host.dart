@@ -15,6 +15,9 @@
 /// `kunjingai_offline_translate.dart`。
 library;
 
+// 门面（宿主 main() 装配用）
+export 'src/api/kunjingai_translate_kit.dart';
+
 // 路由与瞬时转场（宿主 router 装配用）
 export 'src/app/routes.dart' show AppRoutes, InstantPageRoute;
 // 主题基线（宿主 MaterialApp 用）

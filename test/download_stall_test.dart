@@ -91,7 +91,17 @@ void main() {
     if (!hang.isCompleted) hang.complete();
     await dl.dispose();
     await server.close(force: true);
-    await dir.delete(recursive: true);
+    // Windows 上刚 dispose 的下载器可能还攥着 .part 文件句柄，删目录会报
+    // “目录不是空的”（errno 145）。重试几次即可 —— 这是清理时序问题，
+    // 不是被测逻辑的问题，别让它随机把全量回归打红。
+    for (var i = 0; i < 5; i++) {
+      try {
+        await dir.delete(recursive: true);
+        break;
+      } on FileSystemException {
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
   });
 
   test('连接静默挂住时不会永久卡死：超时后自动续传完成', () async {

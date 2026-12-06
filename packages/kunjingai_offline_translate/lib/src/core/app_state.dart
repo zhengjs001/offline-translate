@@ -1254,10 +1254,28 @@ class AppScope extends InheritedNotifier<AppState> {
   const AppScope({super.key, required AppState state, required super.child})
       : super(notifier: state);
 
+  /// 取当前状态。
+  ///
+  /// 两级回落，顺序不能反：
+  ///   1. 树上的 [AppScope]（宿主套了 `KunjingAiTranslateKit.wrap`，或自己套了
+  ///      这个 widget）——走 `dependOnInheritedWidgetOfExactType`，状态变了自己重建；
+  ///   2. 全局 [KunjingAiRuntime.state]（`initialize()` 装配的那个）——**不建立依赖**，
+  ///      页面不会因为状态变化自动重画。
+  ///
+  /// 第 2 级是为了**不崩**：以前这里是 `assert(scope != null)` 再 `scope!.notifier!`，
+  /// debug 下断言拦得住，release 下 null 断言直接崩。客户只要漏套一层 scope，
+  /// 点进任何一页就是闪退 —— 这种崩法我们没设备根本测不出来，只能从代码上封死。
   static AppState of(BuildContext context) {
     final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
-    assert(scope != null, 'AppScope 未找到：页面必须在 OfflineTranslateApp 内');
-    return scope!.notifier!;
+    final state = scope?.notifier ?? KunjingAiRuntime.state;
+    if (state == null) {
+      throw StateError(
+        'AppScope 未找到，全局运行时也没初始化：'
+        '请先 `await KunjingAiTranslateKit.initialize()`，'
+        '再用 `KunjingAiTranslateKit.wrap(child: ...)` 包住 MaterialApp。',
+      );
+    }
+    return state;
   }
 
   /// 只读一次，不建立依赖。给 onTap / 异步回调用。
@@ -1266,5 +1284,24 @@ class AppScope extends InheritedNotifier<AppState> {
   /// 当前 Element 挂上一个依赖 —— 回调里根本不会重建，这个依赖纯属噪音；
   /// 而且回调可能跑在页面已 dispose 之后，那时再 dependOn 会直接抛。
   static AppState? read(BuildContext context) =>
-      context.getInheritedWidgetOfExactType<AppScope>()?.notifier;
+      context.getInheritedWidgetOfExactType<AppScope>()?.notifier ??
+      KunjingAiRuntime.state;
+}
+
+/// SDK 全局运行时。
+///
+/// 只存一个字段：`initialize()` 装配好的那份 [AppState]。它让「客户没套
+/// [AppScope] 也能跑」成立 —— 页面拿得到状态，只是不会自动重建。
+///
+/// 为什么不让 `KunjingAiTranslateKit` 直接持有、再让 [AppScope] 反过来读它：
+/// 那个方向会形成 core → api → core 的循环依赖。这里放一个中立的持有者，
+/// 两边都只依赖它。
+class KunjingAiRuntime {
+  const KunjingAiRuntime._();
+
+  /// 由 `KunjingAiTranslateKit.initialize()` 赋值；测试可以自己塞一份。
+  static AppState? state;
+
+  /// 清空（测试 tearDown 用，避免用例之间互相污染）。
+  static void reset() => state = null;
 }

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../api/kunjingai_theme.dart';
+
 /// 1:1 对齐 高保真原型.html 的 CSS 变量（:root 深色 / html[data-theme="light"] 浅色）。
 /// 所有色值、圆角、间距均取自原型内联 CSS，勿随意改动。
 class Tokens {
@@ -69,9 +71,17 @@ class Tokens {
   static const secMarginBottom = 12.0;
 
   /// 从 BuildContext 读取当前主题下的原型色板。
+  ///
+  /// 客户用 `KunjingAiBrand(accent: …)` 换过主色的话，这里**当场派生**整套强调色：
+  /// accentDeep 压暗 18%、accentSoft 10% 透明、accentLine 30% 透明。
+  /// 三个派生值直接对齐设计基线里的默认色（#2AA88F → #1F8A73 / 10% / 30%），
+  /// 所以不配品牌色时结果与 const 色板逐像素一致，golden 不会动。
   static Palette of(BuildContext context) {
     final dark = Theme.of(context).brightness == Brightness.dark;
-    return dark ? Palette.dark : Palette.light;
+    final base = dark ? Palette.dark : Palette.light;
+    final brand = KunjingAiTheme.config.value.brand.accent;
+    if (brand == null) return base;
+    return base.withAccent(brand);
   }
 }
 
@@ -96,6 +106,29 @@ class Palette {
     required this.t2,
     required this.t3,
   });
+
+  /// 换主色，派生出与之匹配的 deep / soft / line。
+  ///
+  /// 只换强调色，不动背景 / 文字 / 分隔线 —— 那几层是原型 1:1 的设计基线，
+  /// 客户换主色是想让自己的品牌色出现在按钮和进度条上，不是想把整个界面重刷。
+  Palette withAccent(Color accent) {
+    return Palette(
+      accent: accent,
+      accentDeep: Color.lerp(accent, const Color(0xFF000000), 0.18)!,
+      accentSoft: accent.withValues(alpha: 0.10),
+      accentLine: accent.withValues(alpha: 0.30),
+      bg: bg,
+      panel: panel,
+      panel2: panel2,
+      card: card,
+      card2: card2,
+      line: line,
+      line2: line2,
+      t1: t1,
+      t2: t2,
+      t3: t3,
+    );
+  }
 
   static const light = Palette(
     accent: Tokens.lightAccent,
