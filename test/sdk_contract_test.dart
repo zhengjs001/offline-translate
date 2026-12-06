@@ -524,4 +524,76 @@ void main() {
       );
     });
   });
+
+  group('硬件端口注入（决策 20）', () {
+    test('DevicePort 从主入口导出；装配前注入不炸、也不提前挂监听', () {
+      final port = _FakePort();
+      // 宿主的 main() 常常先建蓝牙再 initialize：这条路径以前会静默丢掉
+      // （端口只存在于 state 里，而 state 还没建）。现在暂存进待注入槽，
+      // 由 `_doInitialize` 补挂 —— 装配前不挂监听，避免持有一条悬空监听。
+      expect(() => KunjingAiTranslateKit.attachDevice(port), returnsNormally);
+      expect(port.listeners, 0, reason: '装配前不该挂监听');
+      expect(() => KunjingAiTranslateKit.attachDevice(null), returnsNormally);
+    });
+
+    test('不注入端口 = 没有外接设备，六页照常（不是错误态）', () {
+      final state = AppState();
+      expect(state.device, isNull);
+      // 空端口不该把「有没有外设」当成态门控：听译依旧可进，只是不外放。
+      final port = _FakePort();
+      state.attachDevice(port);
+      expect(state.device, same(port));
+      expect(port.listeners, 1);
+      state.attachDevice(null);
+      expect(state.device, isNull);
+      expect(port.listeners, 0, reason: '摘端口要连带摘监听，否则换端口时留着旧引用');
+    });
+  });
+}
+
+/// 最小可用的假端口：只关心监听计数，其余字段给中性值。
+class _FakePort extends ChangeNotifier implements DevicePort {
+  int listeners = 0;
+
+  @override
+  void addListener(VoidCallback listener) {
+    listeners++;
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    listeners--;
+    super.removeListener(listener);
+  }
+
+  @override
+  bool get connected => true;
+
+  @override
+  String? get deviceName => 'Fake Buds';
+
+  @override
+  String? get deviceMac => 'C2:C2:ED:E2:AD:0B';
+
+  @override
+  int get battery => 88;
+
+  @override
+  bool get supported => true;
+
+  @override
+  bool get permission => true;
+
+  @override
+  Future<void> refresh() async {}
+
+  @override
+  Future<bool> hasExternalAudio() async => true;
+
+  @override
+  Future<bool> openSettings() async => true;
+
+  @override
+  Future<bool> ensurePermission({Duration? timeout}) async => true;
 }

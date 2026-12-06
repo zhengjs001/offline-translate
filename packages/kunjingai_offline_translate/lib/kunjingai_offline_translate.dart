@@ -20,6 +20,10 @@ export 'src/api/kunjingai_config.dart';
 export 'src/api/kunjingai_platform.dart';
 export 'src/api/kunjingai_theme.dart';
 export 'src/api/kunjingai_translate_kit.dart';
+// 硬件解耦端口（决策 20）：客户要接耳机/眼镜就实现它，不接则六页按「无外设」跑。
+// 这是「内部实现不导出」的唯一例外 —— 端口本身就是对外契约，不导出等于
+// 「文档说能注入、代码里做不到」。
+export 'src/core/device_port.dart' show DevicePort;
 // 13 屏页面别名：客户「自己画首页、只 push 页面」时要用（写法三）
 export 'src/api/pages.dart';
 // 入口组件：客户 App 里最省事的那条路（六宫格，自带跳转）

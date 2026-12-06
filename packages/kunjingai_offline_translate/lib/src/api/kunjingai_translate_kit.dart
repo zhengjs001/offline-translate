@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../core/app_state.dart';
+import '../core/device_port.dart';
 import '../core/device_tier.dart';
 import '../core/prefs.dart';
 import '../engine/legacy_migration.dart';
@@ -89,6 +90,12 @@ class KunjingAiTranslateKit {
     final state = AppState();
     _state = state;
     KunjingAiRuntime.state = state;
+
+    // 宿主可能在 initialize() 之前就注入了外设端口，这里补挂。
+    if (_pendingDevice != null) {
+      state.attachDevice(_pendingDevice);
+      _pendingDevice = null;
+    }
 
     // 恢复上次退出时的界面偏好与翻译历史（失败不阻塞启动）。
     try {
@@ -255,6 +262,26 @@ class KunjingAiTranslateKit {
   static void resetAppearance() {
     KunjingAiTheme.apply(const KunjingAiConfig());
   }
+
+  /// 注入宿主的外设状态端口（见 [DevicePort]）；传 null 表示摘掉。
+  ///
+  /// SDK 不带蓝牙实现：客户 App 没有外设就别调，六页一律按「没有外接设备」处理，
+  /// 功能不受影响（首页设备卡自动降级）。接了硬件才需要实现 [DevicePort]：
+  ///
+  /// ```dart
+  /// KunjingAiTranslateKit.attachDevice(MyBlePort());   // MyBlePort extends ChangeNotifier implements DevicePort
+  /// ```
+  ///
+  /// 装配之前调用也不会丢：先存进待注入槽，`initialize()` 完成后自动挂上。
+  static void attachDevice(DevicePort? port) {
+    if (_state != null) {
+      _state!.attachDevice(port);
+      return;
+    }
+    _pendingDevice = port;
+  }
+
+  static DevicePort? _pendingDevice;
 
   /// 释放 SDK（宿主 App 退出 / 测试 tearDown 用）。
   ///

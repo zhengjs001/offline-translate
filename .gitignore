@@ -98,3 +98,6 @@ output/
 /packages/*/example/pubspec.lock
 /packages/*/example/android/local.properties
 /packages/*/example/android/.gradle/
+
+# SDK 交付 zip（tool/pack_sdk.py 产物）：从 tag 生成，不入库
+/dist/
