@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../app/router.dart';
 import '../engine/tts/tts_router.dart';
 import '../engine/tts/tts_service.dart';
+import 'languages.dart';
 import '../features/shared/proto_dialogs.dart';
 import '../features/shared/proto_widgets.dart';
 import 'app_state.dart';
@@ -19,6 +20,19 @@ import 'l10n/app_strings.dart';
 /// [tag] 是这条内容的身份，透传给 [TtsService.speak] 用于点亮「哪一条在播」。
 /// 同一屏可能出现两段一模一样的译文（同传里用户常把同一句说两遍），
 /// 不传就会两条一起亮、一起禁点。
+
+/// 该语种在端侧能不能播报。
+///
+/// 语音场景收窄到 28 种后，其中 4 种（th/ms/tl/fa）只出文字、没有合成引擎。
+/// 这些语种走 [TtsService.speak] 会先加载 1~2s 再静默失败 —— 自动播报不该
+/// 付这段无谓的等待，手动点则给明确文案。统一走这里判，别在各页各写一遍。
+bool canSpeakLang(String? lang) {
+  if (lang == null || lang.isEmpty) return false;
+  final primary = lang.contains('-') ? lang.split('-').first : lang.toLowerCase();
+  if (Languages.voiceTextOnly.contains(primary)) return false;
+  return ttsRouteFor(primary) != TtsRoute.unsupported;
+}
+
 Future<TtsOutcome> speakText(
   BuildContext context,
   String text, {
@@ -32,9 +46,14 @@ Future<TtsOutcome> speakText(
   }
   final l = lang ?? TtsService.detectLang(content);
 
-  // 语种本身就不支持（27 种）：合成一定失败，没必要让用户等一次加载。
-  if (ttsRouteFor(l) == TtsRoute.unsupported) {
-    showProtoToast(context, context.t('toast.ttsUnsupported'));
+  // 语种本身就不支持：合成一定失败，没必要让用户等一次加载。
+  // 24+4 里那 4 种是「仅文字」的产品设定，给专门文案，别和 27 种表外语种
+  // 混成一句「暂不支持语音播报」——用户会觉得是 bug。
+  if (!canSpeakLang(l)) {
+    final textOnly = Languages.voiceTextOnly.contains(
+      l.contains('-') ? l.split('-').first : l.toLowerCase(),
+    );
+    showProtoToast(context, context.t(textOnly ? 'toast.ttsTextOnly' : 'toast.ttsUnsupported'));
     return TtsOutcome.unsupported;
   }
 

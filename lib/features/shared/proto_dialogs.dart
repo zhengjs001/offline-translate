@@ -214,11 +214,19 @@ class LangPicker extends StatefulWidget {
   final String currentCode;
   final ValueChanged<Language> onSelected;
 
+  /// 可选列表。null = 全量 59 种（文字/拍照翻译）；语音场景传 28 种。
+  final List<Language>? languages;
+
+  /// 需要标注「仅文字」的语种码集合；语音场景传 [Languages.voiceTextOnly]。
+  final Set<String> textOnlyCodes;
+
   const LangPicker({
     super.key,
     required this.title,
     required this.currentCode,
     required this.onSelected,
+    this.languages,
+    this.textOnlyCodes = const {},
   });
 
   @override
@@ -237,7 +245,7 @@ class _LangPickerState extends State<LangPicker> {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    final all = Languages.available();
+    final all = widget.languages ?? Languages.available();
     final filter = _controller.text.trim().toLowerCase();
     final matched = filter.isEmpty
         ? all
@@ -320,6 +328,10 @@ class _LangPickerState extends State<LangPicker> {
                                 child: Row(
                                   children: [
                                     Text(AppStrings.of(context).isEn ? l.en : l.zh, style: TextStyle(fontSize: 14, fontWeight: on ? FontWeight.w600 : FontWeight.w400, color: on ? p.accent : p.t1)),
+                                    if (widget.textOnlyCodes.contains(l.code)) ...[
+                                      const SizedBox(width: 8),
+                                      Text(context.t('picker.textOnly'), style: TextStyle(fontSize: 11, color: p.t3)),
+                                    ],
                                     const Spacer(),
                                     if (on) ProtoIconWidget('check', size: 13, color: p.accent),
                                   ],
@@ -368,7 +380,13 @@ Future<String?> showGateDialog(
 }
 
 /// 语种选择：返回选中语种。
-Future<Language?> showLangPicker(BuildContext context, {required String title, required String currentCode}) {
+Future<Language?> showLangPicker(
+  BuildContext context, {
+  required String title,
+  required String currentCode,
+  List<Language>? languages,
+  Set<String> textOnlyCodes = const {},
+}) {
   return showDialog<Language>(
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
@@ -379,6 +397,8 @@ Future<Language?> showLangPicker(BuildContext context, {required String title, r
         title: title,
         currentCode: currentCode,
         onSelected: (l) => Navigator.of(context).pop(l),
+        languages: languages,
+        textOnlyCodes: textOnlyCodes,
       ),
     ),
   );

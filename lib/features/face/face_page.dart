@@ -458,6 +458,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   Future<void> _autoSpeak(String text, String lang, Object tag) async {
     if (text.isEmpty || text == '—') return;
     if (!mounted) return;
+    // 4 种仅文字语种（th/ms/tl/fa）没有合成引擎：直接跳过，不进 TtsService
+    // 白等 1~2s。文字已经落在屏幕上，对话成立；喇叭禁用态在气泡旁标出来。
+    if (!canSpeakLang(lang)) return;
     try {
       await TtsService.instance.speak(text, lang: lang, tag: tag);
     } catch (_) {
@@ -574,6 +577,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       context,
       title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: isSrc ? pair.$1 : pair.$2,
+      // 面对面同样 28 种，其中 4 种只出文字不播报。
+      languages: Languages.voiceAvailable(),
+      textOnlyCodes: Languages.voiceTextOnly,
     );
     if (picked != null && mounted) {
       state.setLang(AppRoutes.face, src: isSrc ? picked.code : null, tgt: isSrc ? null : picked.code);
@@ -866,6 +872,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     // 对方能懂的那一句）。识别中的临时行没有译文，不给喇叭。
     // 播报语言跟着行走：右侧那行的译文是**我的语言**，统一按目标语播会拿错
     // 音素表（中文配英文音素 = 空，界面报「没有可播报的内容」）。
+    // 仅文字语种：喇叭置灰、点了给明确文案；不再是一个点了没反应的亮喇叭。
+    final speakable = canSpeakLang(row.lang);
     void speak() => speakText(context, row.mt, lang: row.lang, tag: tag);
     // TtsService 把「合成中」和「出声」拆成两个独立状态：合成要 1~2s，这段
     // 时间只转圈、没声音。两个都得监听 —— 只听 speaking 的话，从点下去到
@@ -888,6 +896,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
           preparing: preparing,
           p: p,
           onTap: row.mt.isEmpty ? null : speak,
+          textOnly: !speakable,
         );
         // 播报/合成中整块不可点：和外侧喇叭圆点保持同一套规则，避免念到一半
         // 手指一碰就把这句话从头再念一遍。

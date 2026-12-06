@@ -26,6 +26,25 @@ class Languages {
   /// 没有把多语种包覆盖的 31 种全部前置：全置顶等于没有主次。
   static const List<String> ttsFirst = ['zh', 'en', 'ja', 'fr', 'es', 'pt', 'it', 'hi'];
 
+  /// 语音场景（同传听译 / 面对面）可支持的 28 种：24 种全语音 + 4 种仅文字。
+  ///
+  /// 集合严格等于 `onnx_asr_engine.dart` 的 `_langToken`（ASR 能强制出字的语种），
+  /// 顺序沿用 [fallback]，所以前 8 条仍是 [ttsFirst]。
+  /// 界面选择器只给这 28 种：表外语种没有 ASR 强制提示，识别质量不可控；
+  /// 其中 4 种只出文字、不播报（见 [voiceTextOnly]），不会静默失败。
+  static const Set<String> voiceCodes = {
+    'zh', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'ar',
+    'th', 'vi', 'id', 'hi', 'tr', 'nl', 'ms', 'sv', 'da', 'fi', 'pl',
+    'cs', 'tl', 'fa', 'el', 'ro', 'hu',
+  };
+
+  /// 能听懂、能翻，但端侧没有对应合成引擎的 4 种：只显示文字，不播报。
+  static const Set<String> voiceTextOnly = {'th', 'ms', 'tl', 'fa'};
+
+  /// 语音场景的 28 种，按 [fallback] 的顺序返回。
+  static List<Language> voiceAvailable() =>
+      List.unmodifiable(fallback.where((l) => voiceCodes.contains(l.code)));
+
   static const List<Language> fallback = [
     // —— 端侧播报覆盖内的 8 种常用语言置顶（顺序同 ttsFirst） ——
     Language('zh', '中文', 'Chinese'),

@@ -873,9 +873,19 @@ class AppState extends ChangeNotifier {
   static const String _fbEn = 'en';
   static const String _fbZh = 'zh';
 
+  /// 语音场景的两屏：只认 [Languages.voiceCodes] 里的 28 种。
+  /// 用路由字符串而不是 AppRoutes 常量 —— router 反向依赖各页面，导入会成环。
+  static const Set<String> _voiceRoutes = {'/s-listen', '/s-face'};
+
   /// 取一个不等于 [avoid] 的兜底语种。
   String _fallbackOther(String avoid) =>
       avoid.toLowerCase() == _fbEn ? _fbZh : _fbEn;
+
+  /// 归一到主语言码：历史存档出现过 `zh-CN` / `zh-Hans` 这类带地区的写法。
+  static String _primaryCode(String code) {
+    final c = code.trim().toLowerCase();
+    return c.contains('-') ? c.split('-').first : c;
+  }
 
   /// 各屏语种对。
   ///
@@ -884,8 +894,24 @@ class AppState extends ChangeNotifier {
   /// 不在这里落盘 —— 这是 getter，build 期间会被反复调用，写盘只会添乱；
   /// 真正落盘交给 [setLang]。
   (String src, String tgt) langPair(String route) {
-    final p = _langPairs[route] ?? (_fbZh, _fbEn);
-    if (p.$1.toLowerCase() != p.$2.toLowerCase()) return p;
+    var p = _langPairs[route] ?? (_fbZh, _fbEn);
+    var changed = false;
+    // 语音场景只留 28 种：老存档可能有表外语种（如 bg/uk/th 之外那批），
+    // 选择器里根本不存在，会变成「选不中 + 静默不识别」。读到就纠正到默认值。
+    if (_voiceRoutes.contains(route)) {
+      if (!Languages.voiceCodes.contains(_primaryCode(p.$1))) {
+        p = (_fbZh, p.$2);
+        changed = true;
+      }
+      if (!Languages.voiceCodes.contains(_primaryCode(p.$2))) {
+        p = (p.$1, _fbEn);
+        changed = true;
+      }
+    }
+    if (p.$1.toLowerCase() != p.$2.toLowerCase()) {
+      if (changed) _langPairs[route] = p;
+      return p;
+    }
     final fixed = (p.$1, _fallbackOther(p.$1));
     _langPairs[route] = fixed;
     return fixed;

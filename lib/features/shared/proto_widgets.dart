@@ -275,6 +275,9 @@ class ChatBubble extends StatelessWidget {
   /// 按文本匹配会让两条同时变成波形、同时被禁点。听译页给每条气泡一个 id。
   final Object? speakTag;
 
+  /// 这条译文的语种只出文字、不能播报：喇叭置灰（仍可点，点了给说明）。
+  final bool textOnly;
+
   const ChatBubble({
     super.key,
     required this.src,
@@ -282,6 +285,7 @@ class ChatBubble extends StatelessWidget {
     this.onSpeak,
     this.tapAnywhere = false,
     this.speakTag,
+    this.textOnly = false,
   });
 
   @override
@@ -333,6 +337,7 @@ class ChatBubble extends StatelessWidget {
                 // tapAnywhere 时手势提到外层，内部不能再挂一份，否则一次点击会
                 // 触发两遍（连续播报同一句）。
                 onTap: tapAnywhere ? null : (canTap ? onSpeak : null),
+                textOnly: textOnly,
                 p: p,
               ),
             ],
@@ -361,6 +366,10 @@ class SpeakCircle extends StatelessWidget {
   final VoidCallback? onTap;
   final Palette p;
 
+  /// 语种只出文字、没有合成引擎：喇叭置灰，but 仍可点（点了给「仅文字」文案）。
+  /// 视觉上和亮色喇叭区分开，用户不必点一次才知道念不出来。
+  final bool textOnly;
+
   /// 触摸热区的边长。
   ///
   /// 视觉是 [size]，热区固定 56：原来热区等于圆的 40，比 Material 建议的
@@ -381,6 +390,7 @@ class SpeakCircle extends StatelessWidget {
     required this.p,
     this.preparing = false,
     this.onTap,
+    this.textOnly = false,
   });
 
   @override
@@ -391,8 +401,8 @@ class SpeakCircle extends StatelessWidget {
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: p.accentSoft,
-        border: Border.all(color: p.accentLine),
+        color: textOnly ? p.panel2 : p.accentSoft,
+        border: Border.all(color: textOnly ? p.line : p.accentLine),
       ),
       child: playing
           ? Center(child: SpeakingWaves(color: p.accent, height: iconSize))
@@ -408,7 +418,7 @@ class SpeakCircle extends StatelessWidget {
                     ),
                   ),
                 )
-              : ProtoIconWidget('speaker', size: iconSize, color: p.accent),
+              : ProtoIconWidget('speaker', size: iconSize, color: textOnly ? p.t3 : p.accent),
     );
 
     // 注意尺寸**必须与状态无关**：播放中若缩回 40，波形出现的一瞬间周围

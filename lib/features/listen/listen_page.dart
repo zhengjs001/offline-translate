@@ -463,6 +463,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       context,
       title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: isSrc ? pair.$1 : pair.$2,
+      // 语音场景只给 28 种（24 全语音 + 4 仅文字），跟听译的实际能力对齐。
+      languages: Languages.voiceAvailable(),
+      textOnlyCodes: Languages.voiceTextOnly,
     );
     if (picked != null && mounted) {
       state.setLang(AppRoutes.listen, src: isSrc ? picked.code : null, tgt: isSrc ? null : picked.code);
@@ -707,6 +710,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   void _autoSpeak(String text, String lang, Object tag) {
     if (!mounted) return;
     if (text.isEmpty || text == '—') return;
+    // 仅文字语种跳过自动播报：字幕已经出来了，不必白等合成再静默失败。
+    if (!canSpeakLang(lang)) return;
     final st = AppScope.of(context);
     if (st.deviceConnected) {
       _speaker.submit(text, lang, tag);
@@ -1135,9 +1140,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                                 // 先取出这条：手势回调是延迟执行的，直接闭包
                                 // `_bubbles[i]` 在列表被裁剪后会指向别的一条。
                                 final b = _bubbles[i];
+                                // 目标语是「仅文字」那 4 种时喇叭置灰，点击仍弹说明。
+                                final tgtLang = AppScope.of(context).langPair(AppRoutes.listen).$2;
                                 return ChatBubble(
                                   src: b.src,
                                   mt: b.mt,
+                                  textOnly: !canSpeakLang(tgtLang),
                                   // 按 id 匹配播报状态：同一句出现两条时，
                                   // 只有真正在念的那条会变成波形。
                                   speakTag: b.id,
@@ -1145,7 +1153,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                                     context,
                                     b.mt,
                                     // 译文是目标语言，拉丁系靠这个提示才分得出 en/es/fr/it/pt。
-                                    lang: AppScope.of(context).langPair(AppRoutes.listen).$2,
+                                    lang: tgtLang,
                                     tag: b.id,
                                   ),
                                 );
