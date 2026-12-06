@@ -36,6 +36,20 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
+
+    // 客户工程必须做的唯一一处 Gradle 改动（07 §10.1）：
+    // `.so` 压缩进 APK，安装时解压。同一份代码实测 **101.8 MB → 42.0 MB**。
+    //
+    // 为什么这行写在示例工程里而不是让客户自己加：这是「照抄就能用」的样板，
+    // 漏了它客户第一句话就是「你们的 SDK 让我的包翻倍」。
+    //
+    // 想复现「客户按 Flutter 模板默认值构建」的 101.8 MB：把这四行注释掉再 build，
+    // 交付说明里两个数都有，别只报小的那个。
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {

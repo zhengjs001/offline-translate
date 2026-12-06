@@ -53,11 +53,15 @@ aapt2 dump xmltree --file AndroidManifest.xml build/app/outputs/flutter-apk/app-
 
 ## 体积
 
-同一份代码：
+同一份代码、只差 `android/app/build.gradle.kts` 里 `packaging { jniLibs { useLegacyPackaging = true } }` 一处：
 
 | 配置 | arm64 体积 |
 |---|---|
-| 模板默认（未配 `useLegacyPackaging`） | **101.8 MB** |
-| 配 `packaging.jniLibs.useLegacyPackaging = true` | **42.0 MB** |
+| 模板默认（**未**配 `useLegacyPackaging`） | **101.8 MB** |
+| 配了（**本工程现在的默认状态**） | **43.0 MB**（45,125,326 字节，2026-12-06 实测） |
 
-后者会让 `.so` 按 STORED 打包：**包体变小、安装后占用变大**。谈客户时要讲清利弊。
+本工程**默认就是开着的**：这是「照抄就能用」的样板，漏了它客户第一句话就是
+「你们的 SDK 让我的包翻倍」。想复现 101.8 MB 那个数，把 `app/build.gradle.kts` 里
+那四行 `packaging { … }` 注释掉再 build —— 交付说明里两个数都写了，别只报小的那个。
+
+开了之后 `.so` 压缩进 APK、安装时解压：**APK 变小、安装后占用略增**。谈客户要讲清利弊。
