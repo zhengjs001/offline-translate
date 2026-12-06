@@ -91,18 +91,38 @@ class PackageUnpacker {
     }
   }
 
+  /// `root` 下的相对路径，分隔符统一成 `/`。
+  ///
+  /// 清单键必须是**相对包根的路经**而不是裸文件名：合包之后 `onnx/tts.json.xz`
+  /// 与包根任何同名文件会撞在同一个键上（先解的覆盖后解的，校验时一路报缺失）。
+  static String _relPath(String root, String filePath) {
+    var rel = filePath.startsWith(root) ? filePath.substring(root.length) : filePath;
+    while (rel.startsWith('/') || rel.startsWith('\\')) {
+      rel = rel.substring(1);
+    }
+    return rel.replaceAll('\\', '/');
+  }
+
   static Future<int> _ensureInner(
     Directory dir, {
     List<String> only = const [],
   }) async {
     if (!await dir.exists()) return 0;
-    final pending = <File>[];
-    await for (final e in dir.list(followLinks: false)) {
+    final root = dir.path;
+    final pending = <({String rel, File file})>[];
+    // `recursive: true`：合包后多语种那批 onnx 落在 `onnx/` 子目录里，
+    // 只扫一层会把它们当「没有压缩包」直接放过，下载完成却永远解不出来。
+    await for (final e in dir.list(followLinks: false, recursive: true)) {
       if (e is! File) continue;
-      final name = e.uri.pathSegments.last;
-      if (!name.endsWith(xzSuffix)) continue;
-      if (only.isNotEmpty && !only.contains(name)) continue;
-      pending.add(e);
+      final rel = _relPath(root, e.path);
+      if (!rel.endsWith(xzSuffix)) continue;
+      // `only` 老调用点传的是裸文件名，这里两种写法都认，避免调用方跟着改。
+      if (only.isNotEmpty &&
+          !only.contains(rel) &&
+          !only.contains(rel.split('/').last)) {
+        continue;
+      }
+      pending.add((rel: rel, file: e));
     }
     if (pending.isEmpty) return 0;
 
@@ -110,15 +130,18 @@ class PackageUnpacker {
     try {
       final marker = Map<String, UnpackedEntry>.of(await readMarker(dir));
       var done = 0;
-      for (final src in pending) {
-        final name = src.uri.pathSegments.last;
-        final outName = name.substring(0, name.length - xzSuffix.length);
-        final out = File('${dir.path}/$outName');
+      for (final item in pending) {
+        final rel = item.rel;
+        final src = item.file;
+        final outRel = rel.substring(0, rel.length - xzSuffix.length);
+        final out = File('$root/$outRel');
+        // 子目录要先建出来，否则解码器写 .part 时 ENOENT。
+        await out.parent.create(recursive: true);
 
         // 已经解过（清单有记录且产物在、大小对得上）：只补删压缩包。
-        final known = marker[name];
+        final known = marker[rel];
         if (known != null &&
-            known.path == outName &&
+            known.path == outRel &&
             await out.exists() &&
             (known.size <= 0 || await out.length() == known.size)) {
           await _tryDelete(src);
@@ -133,8 +156,8 @@ class PackageUnpacker {
         if (size <= 0) {
           throw const FileSystemException('xz 解压失败');
         }
-        marker[name] = UnpackedEntry(
-          path: outName,
+        marker[rel] = UnpackedEntry(
+          path: outRel,
           size: size,
           // xz 容器自带 CRC64，解码通过即内容正确，不需要在这里再算一遍
           // 91 MB 的 SHA256（手机上要多花好几秒）。

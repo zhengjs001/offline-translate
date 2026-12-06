@@ -62,9 +62,34 @@ void main() {
     expect(find.text('Qwen3-ASR 0.6B'), findsOneWidget);
     expect(find.text('Qwen3-ASR 0...'), findsNothing);
     final title = tester.widget<Text>(find.text('语音识别 ASR'));
-    expect(title.overflow, isNull);
+    expect(title.overflow, isNull, reason: '标题永远不省略，宁可让型号让位');
     final model = tester.widget<Text>(find.text('Qwen3-ASR 0.6B'));
-    expect(model.overflow, isNull);
+    // 型号改成可收缩：这一版放得下，省略号只是「型号太长时」的兜底。
+    // 不加它的话，合包后的「Kokoro+Supertonic」会把 360dp 的整行撑破 37px。
+    expect(model.overflow, TextOverflow.ellipsis);
+    expect(model.maxLines, 1);
+  });
+
+  testWidgets('SecHeader：型号过长时自己省略，绝不撑破标题', (tester) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: SecHeader(
+            title: '语音合成 TTS',
+            fixedTag: '固定引擎',
+            model: 'Kokoro+Supertonic-With-A-Very-Long-Suffix',
+          ),
+        ),
+      ),
+    );
+
+    // 溢出会被测试框架记成异常；这里主要验证「标题完整 + 不抛异常」。
+    expect(tester.takeException(), isNull, reason: '长型号必须自己收窄，不能撑破整行');
+    expect(find.text('语音合成 TTS'), findsOneWidget);
+    expect(find.text('语音合成 ...'), findsNothing);
   });
 
   testWidgets('二级页顶部不被 SafeArea 二次加高（模拟 40px 状态栏）', (tester) async {

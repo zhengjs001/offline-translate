@@ -1,0 +1,21 @@
+{
+  "packageId": "tts.kokoro-zh",
+  "version": "1.0.1",
+  "files": [
+    {
+      "path": "model.onnx.xz",
+      "size": 78226972,
+      "sha256": "b506429f63bd0eee82d58725bb5656e9c98db602193d0bb7367f15222f0fd15c"
+    },
+    {
+      "path": "zh_g2p.json.xz",
+      "size": 523564,
+      "sha256": "e323cff35005ddfbf1c66f4667f959210b488e577c0aa12b55e2fb05944e83d4"
+    },
+    {
+      "path": "voice.npy",
+      "size": 522368,
+      "sha256": "7d02569f38b012fca22ab9af2e99fc7f8a0876a7d729d58a81c1666815143313"
+    }
+  ]
+}

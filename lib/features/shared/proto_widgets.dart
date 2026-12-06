@@ -62,10 +62,18 @@ class SecHeader extends StatelessWidget {
             const SizedBox(width: 6),
             // 360dp 真机上 Android 中文字体比浏览器宽，收紧间距 + 8.5px
             // 才能让「Qwen3-ASR 0.6B」整行显示，同时标题保持完整。
-            Text(
-              model!,
-              textAlign: TextAlign.right,
-              style: TextStyle(fontSize: 8.5, color: p.t3),
+            //
+            // 但型号也可能长到放不下（合包后是「Kokoro+Supertonic」）：给它
+            // Flexible，空间不够时自己收窄并打省略号，而不是把整行撑破 ——
+            // 标题和标签是不压缩的，横线已被 Expanded 压到 0 之后就只能靠这里。
+            Flexible(
+              child: Text(
+                model!,
+                textAlign: TextAlign.right,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 8.5, color: p.t3),
+              ),
             ),
           ],
         ],
@@ -154,20 +162,29 @@ class LangBar extends StatelessWidget {
     return Padding(
       // 原型 L163：padding:14px 0 18px
       padding: const EdgeInsets.only(top: 14, bottom: 18),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
-        children: [
-          _LangPill(label: src, color: p, onTap: onTapSrc),
-          // 4 + 44 + 4 = 原来的 16 + 20 + 16：热区放大到 44 宽，视觉间距不变。
-          const SizedBox(width: 4),
-          _SwapArrow(
-            icon: swappable ? 'swap' : 'arrowR',
-            color: p.t2,
-            onTap: onSwap,
-          ),
-          const SizedBox(width: 4),
-          _LangPill(label: tgt, color: p, onTap: onTapTgt),
-        ],
+      // 窄屏兜底：整行按内容排，放不下就整体等比缩小，绝不溢出、也不换行。
+      //
+      // 语言栏是全站共用的，两个胶囊的宽度由语种名长度决定。320 宽的老机型
+      // （iPhone SE 一代 / 早年安卓）装「中文 → English」就已经顶到右边界，
+      // 换成「Español → Bahasa Indonesia」这类长名字直接溢出被裁。
+      // 放得下时 scaleDown 不缩放，视觉与原来 1:1 一致。
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _LangPill(label: src, color: p, onTap: onTapSrc),
+            // 4 + 44 + 4 = 原来的 16 + 20 + 16：热区放大到 44 宽，视觉间距不变。
+            const SizedBox(width: 4),
+            _SwapArrow(
+              icon: swappable ? 'swap' : 'arrowR',
+              color: p.t2,
+              onTap: onSwap,
+            ),
+            const SizedBox(width: 4),
+            _LangPill(label: tgt, color: p, onTap: onTapTgt),
+          ],
+        ),
       ),
     );
   }

@@ -9,7 +9,7 @@
       "variant": "int8",
       "version": "1.0.0",
       "versionCode": 100,
-      "totalBytes": 961070992,
+      "totalBytes": 953226151,
       "minDeviceRamMb": 4500,
       "default": true,
       "priority": 1,
@@ -26,48 +26,26 @@
       "manifest": "packages/asr/qwen3-asr-0.6b-int8/1.0.0/manifest.json"
     },
     {
-      "id": "tts.kokoro-zh",
+      "id": "tts.all",
       "kind": "tts",
-      "variant": "int8",
-      "version": "1.0.1",
-      "versionCode": 101,
-      "totalBytes": 79272904,
+      "variant": "mixed",
+      "version": "2.0.0",
+      "versionCode": 200,
+      "totalBytes": 450848695,
       "minDeviceRamMb": 5000,
       "default": true,
       "priority": 1,
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-tts",
-          "tag": "tts-v1.3.0"
+          "tag": "tts-v2.0.0"
         },
         "overseas": {
           "repo": "PENDING_HF_REPO",
-          "tag": "tts-v1.3.0"
+          "tag": "tts-v2.0.0"
         }
       },
-      "manifest": "packages/tts/tts.kokoro-zh/1.0.1/manifest.json"
-    },
-    {
-      "id": "tts.supertonic-3",
-      "kind": "tts",
-      "variant": "fp32",
-      "version": "1.0.0",
-      "versionCode": 100,
-      "totalBytes": 401276744,
-      "minDeviceRamMb": 5000,
-      "default": false,
-      "priority": 2,
-      "sources": {
-        "cn": {
-          "repo": "zhengjs008/yileme-tts",
-          "tag": "tts-v1.0.0"
-        },
-        "overseas": {
-          "repo": "PENDING_HF_REPO",
-          "tag": "tts-v1.0.0"
-        }
-      },
-      "manifest": "packages/tts/supertonic-3/1.0.0/manifest.json"
+      "manifest": "packages/tts/tts.all/2.0.0/manifest.json"
     },
     {
       "id": "mt.qwen3-0.6b",

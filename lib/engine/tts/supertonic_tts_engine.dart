@@ -65,8 +65,12 @@ class SupertonicPcm {
 ///
 /// 与 MeloTTS 的分工：`zh` 走 MeloTTS，其余 31 种走这里。两者**不共存**（合计 550 MB
 /// 权重），[unload] 必须在切换语种前调用。
+///
+/// 资源包是 [kMultiTtsPkgId]（`tts.all`，与中文 Kokoro 共用一个包）：四张图 +
+/// `tts.json` + `unicode_indexer.json` 全在包的 `onnx/` 子目录下，`voice_styles/`
+/// 在包根。中文那三个文件躺在包根，靠目录分层隔开，见 `kokoro_tts_engine.dart`。
 class SupertonicTtsEngine {
-  static const String packageId = 'tts.supertonic-3';
+  static const String packageId = 'tts.all';
 
   /// 模型输出固定 44.1 kHz（`tts.json` 的 `ae.sample_rate`）。
   static const int sampleRate = 44100;

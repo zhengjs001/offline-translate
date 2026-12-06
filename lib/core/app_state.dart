@@ -408,14 +408,16 @@ class AppState extends ChangeNotifier {
 
   /// 某语种要出声，需要哪些 UI 包就绪（方案 B §2.1：按语种自动路由，用户不选引擎）。
   ///
-  /// - `zh` → 中文播报包（沿用别名 `tts`，具体指向哪个包由 index 的
-  ///   `default: true` 决定，调用方不需要知道）；
-  /// - 其余可播的 31 种 → 多语种包 [kMultiTtsPkgId]；
+  /// 中文与 31 语种**已经合包**成 `tts.all`，UI 上只有一个包 `tts`，所以两条
+  /// 路由返回同一个集合 —— 装好这一个包，32 种语种全部可播。
+  /// 返回的是 **UI id** 而不是包 id：`_pkgs` 的键来自 `buildUiIdMap` 的 key，
+  /// 合包后那里只有 `tts`（`default: true` 那条接管别名），写 `tts.all` 会永远
+  /// 查不到、导致外语播报被静默判成「未就绪」。
   /// - 不支持的 27 种 → 空集。空集**不等于**「可以播」，所以 [canSpeakLang] 会
   ///   单独把「不支持」判成 false，避免调用方只看到「依赖已满足」就放行。
   Set<String> requiredForLang(String lang) => switch (ttsRouteFor(lang)) {
         TtsRoute.zh => const {'tts'},
-        TtsRoute.multi => const {kMultiTtsPkgId},
+        TtsRoute.multi => const {'tts'},
         TtsRoute.unsupported => const {},
       };
 
@@ -652,9 +654,9 @@ class AppState extends ChangeNotifier {
   /// manifest 拉到后 totalBytes 才是真值）；一期桩模式 / golden / 测试没有引擎，
   /// 则按下面的桩值乘百分比推算。
   ///
-  /// ASR 桩值取 **1100 MB**（真机读到的实际占用 ≈ 1.07 GB，卡片上按 fmtMB 显示
-  /// 成「1.1 GB」），不再是原型里的 512 MB——原型是早期估算。917 那一版是
-  /// 只算了主干权重、漏了配套文件，真机对账后才看到完整包是 1100 MB。
+  /// ASR 桩值取 **909 MB**：去掉那份永远不加载的 fixed encoder 之后的真实下载量
+  /// （旧版是 1100 MB —— 那时清单里两个 encoder 都下，白占 191 MB）。
+  /// 真机上「已下载 / 总量」优先读任务本身的 totalBytes，这里只是拿不到任务时的兜底。
   ({int done, int total}) downloadSizeMB(String uiId) {
     const mb = 1024 * 1024;
     final t = _downloader?.task(_taskId(uiId));
@@ -665,13 +667,14 @@ class AppState extends ChangeNotifier {
       );
     }
     final total = switch (uiId) {
-      'asr' => 1100,
-      'tts' => 76,
-      'tts.kokoro-zh' => 76,
-      'tts.supertonic-3' => 383,
+      // ASR 去掉那份永不加载的 fixed encoder 后，下载量从 1100 落到 909。
+      'asr' => 909,
+      // 语音合成已合包成 tts.all（中文 + 31 语），一次下载 430 MB。
+      'tts' => 430,
+      'tts.all' => 430,
       'mt1' => 470,  // 原型 mt2：Qwen3-0.6B
       'mt2' => 1150, // 原型 mt3：Qwen3-1.7B
-      _ => 1100,
+      _ => 909,
     };
     final pct = (_progress[uiId] ?? 0).clamp(0.0, 100.0);
     return (done: (total * pct / 100).round(), total: total);

@@ -8,8 +8,12 @@
 /// 加上中文共 32 种可播，剩余 27 种不可播。
 library;
 
-/// 多语种播报包的 index id（同时用作资源页的 UI id）。
-const String kMultiTtsPkgId = 'tts.supertonic-3';
+/// 语音合成资源包的 index id（同时用作资源页的 UI id）。
+///
+/// 中文引擎（Kokoro）与 31 语种引擎（Supertonic-3）已经**合包**成一个 `tts.all`：
+/// 一次下载、一张卡片、一条进度。两个引擎在同目录下按子目录分层
+/// （中文在包根、多语种在 `onnx/`），互不干扰。
+const String kMultiTtsPkgId = 'tts.all';
 
 /// Supertonic 3 覆盖的 31 种语言（BCP-47）。
 ///

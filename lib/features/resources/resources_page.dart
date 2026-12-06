@@ -227,20 +227,21 @@ class _ResourcesPageState extends State<ResourcesPage> {
   /// MT 选项 → AppState 的包 id（index 里 qwen 包按档位选变体，UI 侧用 mt1/mt2）。
   static String _mtPkgId(int i) => i == 1 ? 'mt1' : 'mt2';
 
-  /// 多语种 TTS 包的 UI id 见 [kMultiTtsPkgId]（与路由表同源，不在这里再写一份）。
+  /// 语音合成只有一个包：中文（Kokoro）与 31 语种（Supertonic-3）已经合包成
+  /// [kMultiTtsPkgId]（`tts.all`），一张卡一次下载。路由仍是自动的 —— 中文走
+  /// Kokoro、其余走 Supertonic，用户不选引擎。
   /// 中文包沿用旧别名 `tts`，由 index 里 `default: true` 的那条决定是谁 ——
   /// 所以以后换中文引擎时，这里和 UI 都不用改，只翻 index。
 
-  /// 中文 TTS 卡片上显示的引擎名。中文引擎换过一次（MeloTTS → Kokoro），
-  /// 以前这张卡的标题右边和正文里的「Kokoro·INT8」对不上，用户一眼看出矛盾。
-  /// 收成一个常量，标题与 Toast 共用，换引擎时只改这一处。
-  static const String _kZhTtsModel = 'Kokoro';
+  /// 语音合成卡片上显示的引擎名。两个引擎合包后标题右边要同时体现，
+  /// 否则用户在「设置 → 播报语种」里选到外语时，会以为要另下什么。
+  static const String _kTtsModel = 'Kokoro+Supertonic';
 
   /// 卡片上显示的模型名（Toast 与体积兜底共用）。
   static String _pkgName(String id) => switch (id) {
         'asr' => 'Qwen3-ASR 0.6B',
-        'tts' => _kZhTtsModel,
-        kMultiTtsPkgId => 'Supertonic-3',
+        'tts' => _kTtsModel,
+        kMultiTtsPkgId => _kTtsModel,
         _ => id,
       };
 
@@ -394,16 +395,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         _fixedCard(p: p, id: 'asr', meta: [
                           ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
-                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kZhTtsModel),
+                        // 中文（Kokoro）与 31 语种（Supertonic-3）已合包成一个 `tts.all`：
+                        // 一次下载、一张卡、一条进度。路由仍是自动的（中文走 Kokoro、其余
+                        // 走 Supertonic，用户不选引擎），所以不该再摆两张卡各下一次。
+                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kTtsModel),
                         _fixedCard(p: p, id: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
-                        ]),
-                        // 多语种播报：中文走上面那张卡，其余语种走这张（自动路由，用户不选引擎）。
-                        SecHeader(title: context.t('res.ttsMulti'), fixedTag: context.t('res.fixed'), model: 'Supertonic-3'),
-                        _fixedCard(p: p, id: kMultiTtsPkgId, meta: [
-                          ('res.ttsMulti.m1', 'res.ttsMulti.m1s'),
-                          ('res.ttsMulti.m2', 'res.ttsMulti.m2s'),
-                          ('res.ttsMulti.m3', 'res.ttsMulti.m3s'),
                         ]),
                         SecHeader(title: context.t('res.mt'), chipTag: context.t('res.three')),
                         _mtSelect(p: p),
@@ -554,9 +551,10 @@ class _ResourcesPageState extends State<ResourcesPage> {
     // 与卡片规格文案保持一致（原型早期估的 512 / 170 已过时）。
     final usedMb = _state.usedMB(id) ??
         switch (id) {
-          'asr' => 1100,
-          'tts' => 59,
-          kMultiTtsPkgId => 383,
+          'asr' => 909,
+          // 合包后的语音合成：一次下载 430 MB（解压后占 459）。
+          'tts' => 430,
+          kMultiTtsPkgId => 430,
           _ => 0,
         };
     final verifying = _verifyingPkgs.contains(id);

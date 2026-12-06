@@ -65,10 +65,12 @@ void main() {
     setUp(() => state = AppState());
     tearDown(() => state.dispose());
 
-    test('中文只需中文播报包；其他可播语种只需多语种包', () {
+    test('中文与其余可播语种都只依赖同一个合包', () {
+      // 合包后 `requiredForLang` 返回的是 **UI id**（`tts`）而不是包 id：
+      // `_pkgs` 的键来自 buildUiIdMap，那里只留 `tts` 一个。
       expect(state.requiredForLang('zh'), {'tts'});
-      expect(state.requiredForLang('en'), {kMultiTtsPkgId});
-      expect(state.requiredForLang('de'), {kMultiTtsPkgId});
+      expect(state.requiredForLang('en'), {'tts'});
+      expect(state.requiredForLang('de'), {'tts'});
     });
 
     test('不支持的语种返回空集，且空集不得被当成「可以播」', () {
@@ -81,7 +83,7 @@ void main() {
       // 初始态所有包都是 idle：中文包与多语种包都不算就绪。
       expect(state.canSpeakLang('zh'), isFalse);
       expect(state.missingPkgForLang('zh'), 'tts');
-      expect(state.missingPkgForLang('en'), kMultiTtsPkgId);
+      expect(state.missingPkgForLang('en'), 'tts');
     });
 
     test('不支持的语种不该报「缺包」，否则会误导用户去下载', () {

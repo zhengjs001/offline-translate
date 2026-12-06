@@ -76,48 +76,32 @@ void main() {
           .toList();
     });
 
-    test('两个 tts 包都在，且指向自有魔搭固定 tag', () {
+    test('语音合成只剩一个合包，指向自有魔搭固定 tag', () {
       final tts = specs.where((s) => s.kind == 'tts').toList();
-      expect(tts.length, 2, reason: 'MeloTTS 已下线，只剩 Kokoro 中文与多语种两个包');
+      expect(tts.length, 1, reason: '中文与 31 语种已合包成 tts.all，不该再摆两张卡');
 
-      // 中文包必须接管旧别名 `tts`：AppState.requiredPkgIds 里的 'tts' 靠它解析，
+      // 必须接管旧别名 `tts`：AppState.requiredPkgIds 里的 'tts' 靠它解析，
       // 没有 default 的话首启必装门控会指向一个不存在的包。
-      expect(tts.firstWhere((s) => s.id == 'tts.kokoro-zh').isDefault, isTrue,
-          reason: '中文是必装包，必须接管 tts 别名');
-      expect(tts.firstWhere((s) => s.id == 'tts.supertonic-3').isDefault, isFalse,
-          reason: '多语种包按语种按需下载，不能抢默认');
-
-      // 两个包各自钉在自己的 tag 上：kokoro 是 tts-v1.3.0（1.0.1，只换音色向量
-      // zf_xiaoyi，模型与音素表字节未变），supertonic 仍是 tts-v1.0.0
-      // （文件没动，不跟着换，避免无谓地重下一遍）。
-      const tags = {
-        'tts.kokoro-zh': 'tts-v1.3.0',
-        'tts.supertonic-3': 'tts-v1.0.0',
-      };
-      for (final e in tags.entries) {
-        final spec = tts.firstWhere((s) => s.id == e.key);
-        expect(spec.sources['cn']!.repo, 'zhengjs008/yileme-tts');
-        expect(spec.sources['cn']!.tag, e.value, reason: '必须用不可变 tag，不能引 master');
-        expect(spec.sources['cn']!.isPlaceholder, isFalse);
-      }
+      final spec = tts.single;
+      expect(spec.id, 'tts.all');
+      expect(spec.isDefault, isTrue, reason: '语音合成是必装包，必须接管 tts 别名');
+      expect(spec.sources['cn']!.repo, 'zhengjs008/yileme-tts');
+      // 合包是换包不是换 tag：内容变了就必须钉新 tag，否则拿到的还是旧清单。
+      expect(spec.sources['cn']!.tag, 'tts-v2.0.0', reason: '必须用不可变 tag，不能引 master');
+      expect(spec.sources['cn']!.isPlaceholder, isFalse);
     });
 
     test('totalBytes 与镜像清单一致（逐字节）', () {
-      // 数字来自 tool/mirror_models.py 的 verify 结果，改包必须同步改这两处。
-      // 79272904 = model.onnx.xz 78226972 + zh_g2p.json.xz 523564 + voice.npy 522368
-      expect(specs.firstWhere((s) => s.id == 'tts.kokoro-zh').totalBytes, 79272904);
-      expect(specs.firstWhere((s) => s.id == 'tts.supertonic-3').totalBytes, 401276744);
+      // 数字来自 tool/dev_source/real/tts/mkbundle.py 输出的一行 total。
+      // 4 张 onnx 压 xz 后只降到 92~93%（fp32 权重熵高），整套 450 MB；
+      // 改包必须同步改 index 与这里两处。
+      expect(specs.firstWhere((s) => s.id == 'tts.all').totalBytes, 450848695);
     });
 
-    test('解析成 idMap 后 4 个 UI 包都在', () {
+    test('解析成 idMap 后 UI 包只剩 asr / tts / mt1', () {
       final map = buildUiIdMap(resolveVariants(specs, ramMb: 6000));
-      expect(map.keys.toSet(), {
-        'asr',
-        'tts',
-        'tts.supertonic-3',
-        'mt1',
-      });
-      expect(map['tts'], 'tts.kokoro-zh', reason: '中文包接管旧别名 tts');
+      expect(map.keys.toSet(), {'asr', 'tts', 'mt1'});
+      expect(map['tts'], 'tts.all', reason: '合包后 tts 别名指向 tts.all');
     });
   });
 }

@@ -40,16 +40,19 @@ class KokoroPcm {
 /// 属于模型代差，任何后处理都改不掉。Matcha 虽然 6–8k 稍好，但 2–6k 更差
 /// （听感是「杂音」）且数据集仅限非商用，已否决。
 ///
-/// 资源包 `tts.kokoro-zh` 里三个文件（xz 压缩，下载后由 [PackageUnpacker] 解开）：
+/// 资源包 `tts.all` 里三个文件（xz 压缩，下载后由 [PackageUnpacker] 解开）：
 /// - `model.onnx`      input_ids[int64] + style[1,256] + speed[1] → waveform（24 kHz）
 /// - `zh_g2p.json`     中文音素表（见 [ZhG2p]）
 /// - `voice.npy`       单音色风格表 `[510, 1, 256]` float32，第 i 行 =「i 个 token」时的向量
+///
+/// **包根**就是这三个文件，而多语种的 [SupertonicTtsEngine] 整批落在 `onnx/`
+/// 子目录里 —— 这也是两个引擎能共用 `tts.all` 一个包、却互不干扰的原因。
 ///
 /// int8 量化后 91 MB（fp32 是 310 MB）。**解码器尾部 28 个卷积与 atan2 分支保留 fp32**：
 /// 尾部直接产波形，量化噪声没机会被后续层平滑；atan2 的分母量化后会出现精确 0，
 /// `0/0` 会把整条输出打成 NaN（第一版量化就栽在这）。
 class KokoroTtsEngine {
-  static const String packageId = 'tts.kokoro-zh';
+  static const String packageId = 'tts.all';
 
   static const int sampleRate = 24000;
 

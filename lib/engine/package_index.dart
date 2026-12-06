@@ -151,12 +151,12 @@ DlTask? buildTask(PackageSpec spec, RepositoryResolver resolver, {String? sha256
 
 /// UI id → index 包 id。
 ///
-/// 同一个 kind 可能有多条定义（TTS 拆成 melo 中文 / supertonic 多语种），
-/// 所以不能一律写 `map[kind] = spec.id` —— 那是覆盖写，先遍历到的会被后一条静默
-/// 吃掉，资源页永远只剩最后一行。规则：
+/// 同一个 kind 可能有多条定义（同一逻辑包的档位变体，或历史上 TTS 曾拆成
+/// 中文 / 多语种两个包），所以不能一律写 `map[kind] = spec.id` —— 那是覆盖写，
+/// 先遍历到的会被后一条静默吃掉，资源页永远只剩最后一行。规则：
 /// - `asr` 只有一个包，沿用旧别名 `asr`；
 /// - `tts` 里 `default: true` 的那条接管旧别名 `tts`（保持既有页面对 `tts` 的引用
-///   与 [requiredPkgIds] 不变），其余各自用完整包 id 作为 UI id；
+///   与 [requiredPkgIds] 不变）。现在中文与多语种已经合包成 `tts.all`，只剩这一条；
 /// - `mt` 按 1.7b / 其余分成 `mt1` / `mt2`（三选一的两个选项）。
 Map<String, String> buildUiIdMap(List<PackageSpec> specs) {
   final out = <String, String>{};

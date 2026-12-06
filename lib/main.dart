@@ -8,6 +8,7 @@ import 'app/app.dart';
 import 'core/app_state.dart';
 import 'core/device_tier.dart';
 import 'core/prefs.dart';
+import 'engine/legacy_migration.dart';
 import 'engine/model_downloader.dart';
 import 'engine/package_index.dart';
 
@@ -31,6 +32,13 @@ Future<void> main() async {
   try {
     final support = await getApplicationSupportDirectory();
     final modelsDir = Directory('${support.path}/models');
+    // 合包迁移（tts.kokoro-zh + tts.supertonic-3 → tts.all）必须在 downloader
+    // 构造 / restore 之前跑完：`_tasks.json` 里那两个老 id 一旦被 restore，
+    // 资源页就会多出两个永远停在 0% 的僵尸条目。
+    await LegacyMigration.run(modelsDir);
+    // 顺手回收 ASR 包里那份永不加载的 fixed encoder（约 191 MB）。只删不掉
+    // 数据：动态长度版在就删固定版，不在就原样留着。
+    LegacyMigration.reclaimAsrEncoder(modelsDir).ignore();
     // 通知走 AppState 的统一出口：大包和语种下载共用一条通知，谁在跑显示谁。
     final downloader = ModelDownloader(
       rootDir: modelsDir,
