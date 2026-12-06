@@ -44,6 +44,17 @@ jobs:
         run: |
           set -euo pipefail
           APP="build/ios/iphoneos/Runner.app"
+
+          echo "--- 仓库里的 pbxproj 到底有没有登记 ---"
+          grep -c "PrivacyInfo" ios/Runner.xcodeproj/project.pbxproj || true
+          echo "--- 构建产物目录 ---"
+          ls -la build/ios 2>/dev/null || true
+          echo "--- Runner.app 根目录 ---"
+          ls -la "$APP" | head -40
+          echo "--- 全盘找 .xcprivacy ---"
+          find build/ios -name "*.xcprivacy" 2>/dev/null || true
+          find . -name "*.xcprivacy" -not -path "./Pods/*" 2>/dev/null | head -20 || true
+
           echo "--- PrivacyInfo.xcprivacy ---"
           if [ ! -f "$APP/PrivacyInfo.xcprivacy" ]; then
             echo "::error::$APP/PrivacyInfo.xcprivacy 没进 bundle（pbxproj 的 Resources 段被改过？）"
