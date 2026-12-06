@@ -19,7 +19,12 @@ import UIKit
 ///
 /// 另加三个**只有 iOS 用**的诊断方法（`readDiagLog` / `clearDiagLog` /
 /// `diagPath`），因为这条线看不到控制台日志。
-public class SystemBridge: NSObject, FlutterPlugin {
+///
+/// **不实现 `FlutterPlugin` 协议**：`FlutterPlugin` 要求
+/// `static func register(with registrar:)`，而这里需要的是「拿 messenger 自己
+/// 建通道」——注册时机由 `KunjingAiPlugin` 统一控制（先 `DiagLog.bootstrap()`，
+/// 再挂通道），四路桥共用一个入口。硬套协议反而要多写一个没人调的 register。
+public class SystemBridge: NSObject {
   private static let channelName = "kunjingai/system"
 
   public static func register(messenger: FlutterBinaryMessenger) {
@@ -74,7 +79,7 @@ public class SystemBridge: NSObject, FlutterPlugin {
       result(nil)
 
     case "diagPath":
-      result(DiagLog.path ?? "")
+      result(DiagLog.shared.path ?? "")
 
     // 机型 / 系统版本。Dart 侧没有 device_info_plus，且为了一个字段加依赖
     // 不值得（也多一个需要向审核解释的 SDK）。`machine` 是 Apple 的内部
