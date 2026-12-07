@@ -7,6 +7,7 @@ import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsVitsModelConfig
+import com.k2fsa.sherpa.onnx.VersionInfo
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
@@ -61,6 +62,16 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
 
     fun attach() {
         channel.setMethodCallHandler { call, result -> handle(call, result) }
+        // 启动即把版本打进 logcat：jar/so 是手拆进仓库的，没人记得住跑的是哪版，
+        // 而自检页要连点七次才进得去。放线程池异步跑，别在主线程 loadLibrary。
+        worker.execute {
+            val v = sherpaVersion()
+            Log.i(
+                TAG,
+                "sherpa-onnx ${v["version"] ?: "?"} ort=${v["onnxruntime"] ?: "?"} " +
+                    "sha=${v["gitSha1"] ?: "?"} err=${v["error"] ?: "-"}",
+            )
+        }
     }
 
     fun detach() {
@@ -111,6 +122,10 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
                 result.success(null)
             }
 
+            // 版本自证。仓库里的 jar/so 是从官方 release **手拆**进 jniLibs 的，
+            // 没有任何构建元数据记录版本号；TTS 出怪音时先看这一行，别猜。
+            "version" -> result.success(sherpaVersion())
+
             "unload" -> worker.execute {
                 release()
                 post { result.success(true) }
@@ -118,6 +133,28 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
 
             else -> result.notImplemented()
         }
+    }
+
+    /**
+     * sherpa-onnx 运行时版本，供自检页显示。
+     *
+     * 兜 `Throwable` 而不是 `Exception`：`VersionInfo` 的 companion init 里会
+     * `System.loadLibrary("sherpa-onnx-jni")`，第一次读属性就可能抛
+     * `UnsatisfiedLinkError`（so 没打进包、或某个 ABI 缺）。那是 Error 不是
+     * Exception，但同样得兜住 —— 自检页的全部价值就是「出事时还能打开」。
+     *
+     * 方法名带 `2` 后缀是这个库的现状（`getVersionStr2` / `getGitSha12` /
+     * `getOnnxruntimeVersionStr2`），照 1.x 文档写会 UnsatisfiedLinkError。
+     */
+    private fun sherpaVersion(): Map<String, Any?> = try {
+        mapOf(
+            "version" to VersionInfo.version,
+            "gitSha1" to VersionInfo.gitSha1,
+            "gitDate" to VersionInfo.gitDate,
+            "onnxruntime" to VersionInfo.onnxruntimeVersion,
+        )
+    } catch (e: Throwable) {
+        mapOf("error" to (e.message ?: e.javaClass.simpleName))
     }
 
     private fun post(block: () -> Unit) = main.post(block)
@@ -135,6 +172,10 @@ class MeloTtsBridge(private val messenger: BinaryMessenger) {
         if (loadedDir == dir && tts != null) return true
         release()
 
+        // 全部用**命名参数**，不要改成位置参数：sherpa 2.0 在
+        // `OfflineTtsModelConfig` 的 kokoro 与 kitten **之间**插了 zipvoice /
+        // pocket / supertonic 三个字段，位置传参会静默错位（vits 被当成 matcha），
+        // 表现是「能装上、能出声、但音色/语种全错」。
         val config = OfflineTtsConfig(
             model = OfflineTtsModelConfig(
                 vits = OfflineTtsVitsModelConfig(
