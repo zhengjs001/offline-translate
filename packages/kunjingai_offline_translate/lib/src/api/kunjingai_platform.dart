@@ -26,14 +26,19 @@ class KunjingAiPlatform {
 
   /// iOS 语音能力（同传 / 面对面）是否已就绪。
   ///
-  /// iOS 的**文字**翻译与**拍照**翻译走的是 ML Kit 的 iOS pod，与安卓同一套
-  /// Dart 管线，属于「原生通道之外」的能力 —— 一旦 [isSupported] 放开就能用。
-  /// 但语音两屏还依赖 `kunjingai/mic`（录音路由）与 `kunjingai/melo`（TTS 引擎），
-  /// 这两个通道的 Swift 实现完成前，进去只会抛 `MissingPluginException`。
+  /// **2026-12-07 置为 `true`**，依据是原来挡路的两件事都不成立了：
   ///
-  /// 所以单独留这个开关：M3/M4 完成后改成 `true`，语音两屏随之在 iOS 开放。
-  /// **不要为了方便把它和 [isSupported] 合并** —— 那会让 iOS 用户点进去闪退。
-  static const bool iosVoiceReady = false;
+  /// * TTS 不再依赖 sherpa 原生桥。`kunjingai/melo` 已退役（MeloTTS 换成
+  ///   `KokoroTtsEngine`，纯 Dart + `flutter_onnxruntime`），而 ORT 在 iOS 上
+  ///   早就通了 —— ASR 用的就是同一个包、同一套链接，20 轮实测跑过。
+  /// * 录音**不需要** `kunjingai/mic`。`record_darwin` 2.0.0 已经接管
+  ///   `AVAudioSession`（setCategory / setActive / 打断通知 / 采样率），自己再
+  ///   实现一份只会把会话互相置 inactive，表现是「录着录着没声音」。所以 iOS 上
+  ///   这个通道**故意不注册**，是设计而不是欠账 —— 别拿「通道没注册」当没做完。
+  ///
+  /// 进入后仍会按机型内存（`KokoroTtsEngine.minRamMb`）与模型是否已下载给提示，
+  /// 不会硬跑。
+  static const bool iosVoiceReady = true;
 
   /// 当前宿主平台是否在支持范围内（有原生实现）。
   ///

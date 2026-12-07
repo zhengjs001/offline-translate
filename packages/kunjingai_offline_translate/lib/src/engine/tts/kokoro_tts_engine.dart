@@ -84,13 +84,28 @@ class KokoroTtsEngine {
   bool get isBusy => _busy;
   bool get isLoaded => _loadedDir != null;
 
-  /// 当前只有 Android 接了 ONNX Runtime 的原生库（iOS 需要另配 xcframework）。
+  /// 安卓与 iOS 都走同一套 Dart 推理。
+  ///
+  /// 早前这里只放 Android，注释写的是「iOS 需要另配 xcframework」—— 那个前提
+  /// **已经不成立**：底层 `flutter_onnxruntime` 的 podspec 自己 `dependency
+  /// 'onnxruntime-objc'`（SPM 则由 Package.swift 拉 ORT 1.28），而 ASR 在 iOS 上
+  /// 就是用同一个包跑的（20 轮实测、常驻 1.05 GB），说明 iOS 链接早通了。
   static bool get isPlatformSupported =>
-      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
 
-  /// 开启门槛：物理内存 5000 MB。int8 权重 91 MB，比 MeloTTS 的 177 MB 还小，
-  /// 沿用同一档即可。
-  static const int minRamMb = 5000;
+  /// 开启门槛（按平台分，原因不同）。
+  ///
+  /// Android 5000：`MemTotal` 比标称少 300~500 MB，写 6000 会把标称 6 GB 的
+  /// 机型全部误杀。
+  ///
+  /// iOS 3000：`totalRamMb` 取的是 `ProcessInfo.physicalMemory`（真实物理内存，
+  /// 不打折），iPhone XS Max 报 3779。iOS 的杀手是 jetsam 而不是「内存用满」，
+  /// ASR 1.05 GB + Kokoro 约 0.3 GB 在 3 GB 机型上仍有余量；2 GB 的 iPhone 8
+  /// 留在门槛外 —— 那台单跑 ASR 就已经贴到 jetsam 边缘。
+  static int get minRamMb =>
+      defaultTargetPlatform == TargetPlatform.iOS ? 3000 : 5000;
 
   /// 测试用强制开关：`flutter run --dart-define=KOKORO_FORCE=true`。
   static const bool forceEnabled = bool.fromEnvironment('KOKORO_FORCE');
@@ -120,11 +135,18 @@ class KokoroTtsEngine {
     final inner = Directory('${support.path}/models/$packageId');
     await PackageUnpacker.ensure(inner);
     if (await _looksComplete(inner)) return inner;
-    final ext = await getExternalStorageDirectory();
-    if (ext != null) {
-      final dev = Directory('${ext.path}/models/$packageId');
-      await PackageUnpacker.ensure(dev);
-      if (await _looksComplete(dev)) return dev;
+    // 外部私有目录只有 Android 有；iOS / 桌面调它直接抛 UnsupportedError。
+    // 不能因为「取不到退路」就把整件事判成失败 —— iOS 上包就在主目录里好端端的，
+    // 让它抛出去会表现成「资源包不完整，请删除后重新下载」。
+    try {
+      final ext = await getExternalStorageDirectory();
+      if (ext != null) {
+        final dev = Directory('${ext.path}/models/$packageId');
+        await PackageUnpacker.ensure(dev);
+        if (await _looksComplete(dev)) return dev;
+      }
+    } catch (_) {
+      // 没有外部目录，就当没有这条退路。
     }
     return null;
   }

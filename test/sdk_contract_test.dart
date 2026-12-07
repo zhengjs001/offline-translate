@@ -13,6 +13,7 @@ import 'package:kunjingai_offline_translate/src/core/app_nav.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/features/listen/listen_page.dart';
 import 'package:kunjingai_offline_translate/src/features/page_table.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
 import 'package:kunjingai_offline_translate/src/features/text/text_page.dart';
 import 'support/zh_app.dart';
 
@@ -380,14 +381,15 @@ void main() {
         expect(KunjingAiPlatform.name, 'ios');
         expect(KunjingAiTranslateKit.isPlatformSupported, isTrue,
             reason: 'M1 起 iOS 有 kunjingai/system 的原生实现');
-        expect(KunjingAiPlatform.voiceSupported, isFalse,
-            reason: 'mic / melo 通道未就绪前，语音两屏必须挡住，否则一进页就闪退');
+        expect(KunjingAiPlatform.voiceSupported, isTrue,
+            reason: '2026-12-07 起 iOS 语音也开放：TTS 走纯 Dart 的 Kokoro / Supertonic，'
+                '录音交给 record_darwin，两者都不依赖 kunjingai/mic 与 kunjingai/melo');
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }
     });
 
-    testWidgets('iOS 上语音两屏被挡、文字翻译可用', (tester) async {
+    testWidgets('iOS 上语音两屏可进、文字翻译可用', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
         tester.view.physicalSize = const Size(390, 900);
@@ -408,19 +410,25 @@ void main() {
       );
       await tester.pump();
 
-      // 同声听译：拦下并说明是「适配中」而不是「仅支持 Android」
+      // 同声听译：平台门控自 2026-12-07 起放行，门控位置下移到**资源门控** ——
+      // 新 AppState 里 asr / tts 还是 idle，所以这里应当弹「去下载」，
+      // 而不是以前那句「适配中」。
       await tester.tap(find.text('同声听译'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
-      expect(find.byType(ListenPage), findsNothing, reason: 'iOS 上不许进语音页');
-      expect(find.textContaining('适配中'), findsOneWidget);
+      expect(find.byType(ProtoDialog), findsOneWidget,
+          reason: '平台已放行，应走到资源门控并弹出下载提示');
+      expect(find.byType(ListenPage), findsNothing, reason: '资源没下载，不该直接进页');
+      expect(find.textContaining('适配中'), findsNothing,
+          reason: '放行以后不该再出现「适配中」');
       expect(find.textContaining('仅支持 Android'), findsNothing,
           reason: 'iOS 包上出现「仅支持 Android」会被审核质疑');
 
-      // toast 用 Future.delayed(1800ms) 自己移除；不把这颗定时器放完，
-      // 测试收尾会报「A Timer is still pending」。
-      await tester.pump(const Duration(seconds: 2));
+      // 关掉下载对话框，否则它会盖住下面的文字翻译入口。
+      Navigator.of(tester.element(find.byType(ProtoDialog))).pop();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
 
       // 文字翻译：走的是 ML Kit 的 iOS pod，应当放行
       await tester.tap(find.text('文字翻译'));
@@ -432,28 +440,29 @@ void main() {
       }
     });
 
-    testWidgets('iOS 上 AppNav.go：语音页挡、文字页放行（客户自己 push 也挡得住）', (tester) async {
+    testWidgets('iOS 上 AppNav.go：语音页与文字页都放行', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
         KunjingAiRuntime.state = AppState();
 
-        late bool voiceResult;
+        // 放行那一路**不能 await 返回值**：`AppNav.go` 内部是
+        // `await navigator.push(...)`，这个 Future 要等页面被 pop 才完成
+        // （见 `history_detail_page.dart` 的说明，全仓库的调用点都写 `unawaited`）。
+        // 所以这里先只记结果，验「有没有真的推上去」，pop 之后再回看返回值。
+        bool? voiceResult;
         await tester.pumpWidget(
           MaterialApp(
             home: Builder(
               builder: (ctx) => Column(
                 children: [
                   ElevatedButton(
-                    onPressed: () async {
-                      voiceResult = await AppNav.go(ctx, AppRoutes.listen);
+                    onPressed: () {
+                      unawaited(AppNav.go(ctx, AppRoutes.listen)
+                          .then((v) => voiceResult = v));
                     },
                     child: const Text('go-listen'),
                   ),
                   ElevatedButton(
-                    // 放行那一路**不能 await 返回值**：`AppNav.go` 内部是
-                    // `await navigator.push(...)`，这个 Future 要等页面被 pop
-                    // 才完成（见 `history_detail_page.dart` 的说明，全仓库的
-                    // 调用点都写 `unawaited`）。这里只验「有没有真的推上去」。
                     onPressed: () {
                       unawaited(AppNav.go(ctx, AppRoutes.text));
                     },
@@ -469,15 +478,23 @@ void main() {
         await tester.pump();
         await tester.pump(const Duration(milliseconds: 300));
 
-        expect(voiceResult, isFalse);
+        // 平台门控放行后停在资源门控：新 AppState 的 asr / tts 都是 idle，
+        // 所以弹的是「去下载」，不是以前那句「适配中」。
+        expect(find.byType(ProtoDialog), findsOneWidget,
+            reason: '平台已放行，应走到资源门控并弹下载提示');
         expect(find.byType(ListenPage), findsNothing);
         // 这个 MaterialApp 没挂 AppStringsDelegate，文案会跟宿主 locale 走
         // （测试默认 en）——所以中英两种说法都认，不断言死某一种。
         final hasHint = find.textContaining('适配中').evaluate().isNotEmpty ||
             find.textContaining('adapted').evaluate().isNotEmpty;
-        expect(hasHint, isTrue, reason: '挡下语音页时必须告诉用户为什么');
+        expect(hasHint, isFalse, reason: '放行以后不该再出现「适配中」');
 
-        await tester.pump(const Duration(seconds: 2));  // 放完 toast 的定时器
+        // 关掉对话框 → `go` 在 await 之后返回：false 是被资源门控拦的，
+        // 不再是被平台门控拦的。
+        Navigator.of(tester.element(find.byType(ProtoDialog))).pop();
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 300));
+        expect(voiceResult, isFalse, reason: '资源没下载，资源门控会拦');
 
         await tester.tap(find.text('go-text'));
         await tester.pump();

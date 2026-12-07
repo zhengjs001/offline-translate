@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/device_tier.dart';
 import 'supertonic_text.dart';
 
 /// 一次合成的结果。[samples] 是 44.1 kHz 单声道浮点波形（-1..1）。
@@ -97,15 +98,17 @@ class SupertonicTtsEngine {
   /// `Invalid language`，UI 看不出原因。
   static const Set<String> langs = SupertonicText.langs;
 
-  /// 开启门槛：物理内存 5000 MB。
+  /// 开启门槛（按平台分，与 `KokoroTtsEngine.minRamMb` 同一口径）。
   ///
-  /// 与 `MeloTtsEngine.minRamMb` 取同一个值，原因也一样：`MemTotal` 比标称
-  /// 少 300~500 MB，写 6000 会把标称 6 GB 的机器全部误杀。
+  /// Android 5000：`MemTotal` 比标称少 300~500 MB，写 6000 会把标称 6 GB 的
+  /// 机器全部误杀。iOS 3000：`totalRamMb` 是真实 `physicalMemory`，XF Max 报
+  /// 3779，而 2 GB 机型（iPhone 8）连 ASR 都贴到 jetsam 边缘。
   ///
   /// 380 MB 权重是四张图里最大那张的 2.4 倍，ORT 建会话还会额外占权重页的
   /// 表结构，常驻明显高于 380 MB。真正建不起来时 `ensureLoaded` 返回 false，
   /// 调用方给「未下载」提示，不会闪退。
-  static const int minRamMb = 5000;
+  static int get minRamMb =>
+      defaultTargetPlatform == TargetPlatform.iOS ? 3000 : 5000;
 
   /// 测试用强制开关：`--dart-define=SUPERTONIC_FORCE=true`。
   static const bool forceEnabled = bool.fromEnvironment('SUPERTONIC_FORCE');
@@ -127,8 +130,12 @@ class SupertonicTtsEngine {
   }
 
   /// 探测失败返回 null（调用方按放行处理）。
+  ///
+  /// iOS 没有 `/proc/meminfo`，改走 `system` 通道的 `physicalMemory` —— 原来这里
+  /// 对非 Android 直接返回 null，等于 iOS 上**没有门槛**，2 GB 机型也会去下
+  /// 380 MB 的包。
   static Future<int?> _totalRamMb() async {
-    if (!Platform.isAndroid) return null;
+    if (!Platform.isAndroid) return DeviceProbe.totalRamMb();
     try {
       final s = await File('/proc/meminfo').readAsString();
       final m = RegExp(r'MemTotal:\s*(\d+)\s*kB').firstMatch(s);

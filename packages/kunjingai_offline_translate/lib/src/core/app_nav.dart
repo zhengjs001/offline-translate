@@ -137,16 +137,19 @@ class AppNav {
     String? from,
   }) async {
     // 平台门控：一期仅 Android（见 `KunjingAiPlatform` 的说明）。
-    // 客户把包加进 iOS 工程时，这里挡住所有 SDK 内跳转 —— 否则一进页面就是
-    // `MissingPluginException`（四个原生通道 iOS 侧一个都没有）。
+    // 客户把包加进 iOS 工程时，这里挡住所有 SDK 内跳转 —— 否则一进页面就抛
+    // `MissingPluginException`。iOS 侧现有 `system` / `bg` 两个通道；`mic` 与
+    // `melo` 是**故意不注册**的（录音交给 record_darwin 自己管 AVAudioSession，
+    // 中文 TTS 走纯 Dart 的 Kokoro），见 KunjingAiPlatform.iosVoiceReady 的注释。
     if (!KunjingAiPlatform.isSupported) {
       showProtoToast(context, context.t('toast.androidOnly'));
       return false;
     }
 
-    // 语音两屏在 iOS 上要等 `kunjingai/mic` / `kunjingai/melo` 就绪。
-    // 拦在导航层而不是页面里：宿主自己 `Navigator.push` 推页时拦不住，
-    // 但进去以后第一个按钮（麦克风）就会踩到未实现的通道并闪退。
+    // 语音两屏的准入留在导航层，而不是靠页面自己兜：宿主自己
+    // `Navigator.push` 推页时拦不住，进去以后第一个按钮（麦克风）就会踩空。
+    // iOS 自 2026-12-07 起 `voiceSupported` 为 true（TTS 与录音都不依赖原生桥），
+    // 这个分支现在只在宿主显式关闭语音能力时触发。
     if (devRequired.contains(target) && !KunjingAiPlatform.voiceSupported) {
       showProtoToast(context, context.t('toast.iosAdapting'));
       return false;
