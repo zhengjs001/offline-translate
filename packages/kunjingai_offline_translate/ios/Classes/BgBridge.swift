@@ -36,6 +36,8 @@ public class BgBridge {
 
   /// 通知标识。用前缀而不是固定 id：以后要发别的通知时能按前缀批量撤。
   static let notifId = "kunjingai.download.done"
+  /// 「正在后台下载」。与完成态分开两个 id：完成时只撤掉这一条，完成态留下。
+  static let runningNotifId = "kunjingai.download.running"
 
   /// 通知携带的路由键。带 `kunjingai.` 前缀，宿主自己的通知绝不会撞。
   static let routeKey = "kunjingai.route"
@@ -52,7 +54,7 @@ public class BgBridge {
 
   private var bgTask: UIBackgroundTaskIdentifier = .invalid
   private var pendingRoute: String?
-  private var askedAuth = false
+  private static var askedAuthOnce = false
   private var lastPush = Date.distantPast
   private var lastPct = -1
 
@@ -84,7 +86,7 @@ public class BgBridge {
     switch call.method {
     case "start":
       let args = call.arguments as? [String: Any] ?? [:]
-      ensureAuth()
+      Self.ensureAuthOnce()
       let ok = beginTask()
       DiagLog.Info("bg.start ok=\(ok) 宽限=\(Int(UIApplication.shared.backgroundTimeRemaining))s "
         + "text=\(args["text"] as? String ?? "-")")
@@ -101,10 +103,20 @@ public class BgBridge {
       DiagLog.Info("bg.stop")
       result(nil)
 
+    // M2b：把「按文件下载」交给系统守护进程。参数是文件数组，不是单个文件 ——
+    // 一次交一批，原生按队列串行/小并发下，Dart 侧只在回前台时对账。
+    case "bgEnqueue":
+      let files = (call.arguments as? [String: Any])?["files"] as? [[String: Any]] ?? []
+      result(BgSession.shared.enqueue(files))
+
+    case "bgCancel":
+      BgSession.shared.cancelAll()
+      result(nil)
+
     case "finish":
       let text = (call.arguments as? [String: Any])?["text"] as? String ?? "资源已下载完成"
       endTask()
-      postDone(text)
+      BgBridge.postDone(text)
       result(nil)
 
     case "takePendingRoute":
@@ -116,11 +128,15 @@ public class BgBridge {
     // 只有 iOS 有：自检页用来读「保活还剩多少秒 / 通知有没有被拒」。
     // 安卓那边没有这个方法，Dart 侧探不到就用默认值，不影响功能。
     case "bgState":
-      result([
+      var state: [String: Any] = [
         "running": bgTask != .invalid,
         "remaining": Double(UIApplication.shared.backgroundTimeRemaining),
         "notifications": Self.authText(),
-      ])
+      ]
+      // M2b：把后台会话的队列与每文件进度一起吐给 Dart —— 回前台 / 冷启动对账用。
+      // 合并而不是换一套返回结构，安卓侧没有这些键，Dart 判空即可。
+      state.merge(BgSession.shared.snapshot()) { _, new in new }
+      result(state)
 
     default:
       result(FlutterMethodNotImplemented)
@@ -168,9 +184,9 @@ public class BgBridge {
   /// 每进程只问一次（系统自己也会记住）。被用户在设置里关掉的话，
   /// `requestAuthorization` 会回 false，后面 `add` 也投不出去 —— 只记日志，不报错：
   /// 通知只是锦上添花，不能因为它让下载失败。
-  private func ensureAuth() {
-    guard !askedAuth else { return }
-    askedAuth = true
+  static func ensureAuthOnce() {
+    guard !askedAuthOnce else { return }
+    askedAuthOnce = true
     UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .provisional]) { ok, err in
       DiagLog.Info("bg: 通知授权 provisional ok=\(ok) err=\(err?.localizedDescription ?? "-")")
     }
@@ -194,13 +210,18 @@ public class BgBridge {
     DiagLog.Info("bg.update \(pct >= 0 ? "\(pct)%" : "?") done=\(done)/\(total) 宽限剩=\(left)s")
   }
 
-  private func postDone(_ text: String) {
-    let content = UNMutableNotificationContent()
-    // 标题用宿主自己的显示名（`CFBundleDisplayName`），不写死「译了么」——
-    // SDK 装进客户 App 时，通知里必须是客户的名字。
-    content.title = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+  /// 标题用宿主自己的显示名（`CFBundleDisplayName`），不写死「译了么」——
+  /// SDK 装进客户 App 时，通知里必须是客户的名字。
+  private static func hostName() -> String {
+    (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
       ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
       ?? ""
+  }
+
+  /// 完成态通知：点它回资源页。
+  static func postDone(_ text: String) {
+    let content = UNMutableNotificationContent()
+    content.title = hostName()
     content.body = text
     // 不响：用户可能在开会 / 半夜。安卓那边的渠道也是 IMPORTANCE_LOW（不发声）。
     content.userInfo = [Self.routeKey: Self.routeResources]
@@ -215,10 +236,35 @@ public class BgBridge {
     }
   }
 
+  /// 「正在后台下载」：切后台开始续下时发一条（决策 5：开始 + 完成各一条）。
+  ///
+  /// 与完成态用**不同 identifier**：完成时只撤这一条，完成态留着——
+  /// 同一个 id 的话「撤掉下载中」会把「已完成」一起抹了。
+  static func postStart(_ text: String) {
+    let content = UNMutableNotificationContent()
+    content.title = hostName()
+    content.body = text
+    content.userInfo = [Self.routeKey: Self.routeResources]
+    let req = UNNotificationRequest(identifier: Self.runningNotifId, content: content, trigger: nil)
+    UNUserNotificationCenter.current().add(req) { err in
+      if let e = err {
+        DiagLog.Warn("bg: 下载中通知投递失败 \(e.localizedDescription)")
+      } else {
+        DiagLog.Info("bg: 下载中通知已投递")
+      }
+    }
+  }
+
+  static func removeRunningNotification() {
+    let center = UNUserNotificationCenter.current()
+    center.removeDeliveredNotifications(withIdentifiers: [Self.runningNotifId])
+    center.removePendingNotificationRequests(withIdentifiers: [Self.runningNotifId])
+  }
+
   private func removeNotifications() {
     let center = UNUserNotificationCenter.current()
-    center.removeDeliveredNotifications(withIdentifiers: [Self.notifId])
-    center.removePendingNotificationRequests(withIdentifiers: [Self.notifId])
+    center.removeDeliveredNotifications(withIdentifiers: [Self.notifId, Self.runningNotifId])
+    center.removePendingNotificationRequests(withIdentifiers: [Self.notifId, Self.runningNotifId])
   }
 
   private static func authText() -> String {

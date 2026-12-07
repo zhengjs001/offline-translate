@@ -8,7 +8,7 @@ import UIKit
 /// | 通道 | 安卓实现 | iOS 实现 | 状态 |
 /// |---|---|---|---|
 /// | `kunjingai/system` | `KunjingAiPlugin.onMethodCall` | `SystemBridge` | M1 已实现 |
-/// | `kunjingai/bg` | `ModelDownloadService` | `BgBridge` | M2 已实现（见下） |
+/// | `kunjingai/bg` | `ModelDownloadService` | `BgBridge` + `BgSession` | M2 / M2b 已实现（见下） |
 /// | `kunjingai/mic` | `MicCaptureService` | `MicBridge` | 待 M3 |
 /// | `kunjingai/melo` | `MeloTtsBridge` | `MeloBridge` | 待 M4 |
 ///
@@ -24,5 +24,10 @@ public class KunjingAiPlugin: NSObject, FlutterPlugin {
     DiagLog.bootstrap()
     SystemBridge.register(messenger: messenger)
     BgBridge.register(messenger: messenger)
+
+    // M2b：后台下载会话必须在启动早期就建好 —— 系统把事件交还 App 时（冷启动），
+    // 只会找「用同一个 identifier 建过的会话」，建晚了这次事件就丢了。
+    _ = BgSession.shared
+    BgAppDelegateHook.install()
   }
 }
