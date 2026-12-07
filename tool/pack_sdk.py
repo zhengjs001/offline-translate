@@ -10,14 +10,23 @@
     python tool/pack_sdk.py                    # 用默认 tag sdk-v1.0.0
     python tool/pack_sdk.py --tag sdk-v1.1.0
     python tool/pack_sdk.py --tag sdk-v1.0.0 --out dist/
+    python tool/pack_sdk.py --tag sdk-v1.0.2 --no-docs     # 只出代码包
 
 产物：
 
     dist/kunjingai_offline_translate-<ver>.zip
       ├── README.md                  # 三步接入（客户先看这个）
+      ├── docs/08-SDK接入文档.md      # 客户开发照着接（见下「文档」）
+      ├── docs/09-SDK交付说明.md      # 商务与验收口径
+      ├── docs/MANIFEST.txt          # 各文档 sha256 + 源路径 + mtime
       ├── SHA256SUMS.txt             # 逐文件哈希，`sha256sum -c` 可直接验
       ├── pubspec.yaml / lib / android / assets ...
       └── example/                   # 空壳集成工程（零配置证据，不是可跑产物）
+
+**文档**：08/09 的源在 `<仓库外的产品需求/doc/>`，**不在 git 里**，所以无法从 tag 复现。
+出包时按工作区当前内容塞进 `docs/`，并把每份的 sha256 与源路径写进 `docs/MANIFEST.txt`，
+同时计入 `SHA256SUMS.txt` —— 于是「同名不同内容」至少能被查出来，而不是靠记忆。
+`--no-docs` 关掉这一段。
 
 排除规则不用手写：`git ls-tree` 只包含入库文件，`build/` 与 `.dart_tool/`
 本来就在 .gitignore 里。
@@ -37,6 +46,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent          # flutter_app
 PKG_REL = "packages/kunjingai_offline_translate"
 DEFAULT_TAG = "sdk-v1.0.0"
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)                          # 固定时间戳 → 字节可复现
+
+# 随包发布的文档：源在仓库外的 `产品需求/doc/`（见 `出包前必读`）。
+DOC_DIR = REPO_ROOT.parent / "产品需求" / "doc"
+DEFAULT_DOCS = ("08-SDK接入文档.md", "09-SDK交付说明.md")
 
 
 def _git(*args: str) -> bytes:
@@ -95,15 +108,56 @@ def _sha(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
-def pack(tag: str, out_dir: Path) -> int:
+def _load_docs(names) -> list[tuple[str, bytes, Path]]:
+    """读随包文档。缺一份就直接失败 —— 静默少给，客户会以为我们没写。
+
+    源在仓库外（`产品需求/doc/`），所以**不能**从 tag 复现；这里只按工作区当前内容读，
+    并用 sha256 把「当时是哪一版」钉在 `docs/MANIFEST.txt` 里。
+    """
+    if not names:
+        return []
+    if not DOC_DIR.is_dir():
+        raise SystemExit(f"文档目录不存在：{DOC_DIR}\n（本次不想带文档就加 --no-docs）")
+    out = []
+    for name in names:
+        p = DOC_DIR / name
+        if not p.is_file():
+            raise SystemExit(f"缺文档 {name}：{p}\n（本次不想带文档就加 --no-docs）")
+        out.append((f"docs/{name}", p.read_bytes(), p))
+    return out
+
+
+def _doc_manifest(docs: list[tuple[str, bytes, Path]]) -> bytes:
+    """文档凭据：哈希 + 源路径。不含 mtime —— 否则同一份文档拷贝一次字节就变了。"""
+    lines = [
+        "# 随包文档清单",
+        "# 这些文件不在 git 内（源在仓库外的 产品需求/doc/），无法由 tag 复现，",
+        "# 故在此登记 sha256：日后若同名不同内容，`sha256sum -c` 与这份清单都能查出来。",
+        "# sha256                                                            rel                              source",
+    ]
+    for rel, blob, src in docs:
+        # 只写相对路径：绝对路径会把本机目录结构泄露给客户
+        try:
+            shown = src.relative_to(REPO_ROOT.parent).as_posix()
+        except ValueError:
+            shown = src.name
+        lines.append(f"{_sha(blob)}  {rel}  {shown}")
+    return ("\n".join(lines) + "\n").encode()
+
+
+def pack(tag: str, out_dir: Path, with_docs: bool = True) -> int:
     commit = _resolve_tag(tag)
     ver = _pkg_version(commit)
     entries = _entries(commit)
     if not entries:
         raise SystemExit(f"{tag} 下 {PKG_REL} 是空的 —— tag 打错位置了？")
 
+    docs = _load_docs(DEFAULT_DOCS if with_docs else ())
+
     sums = io.StringIO()
     for rel, blob in entries:
+        sums.write(f"{_sha(blob)}  {rel}\n")
+    for rel, blob, _src in docs:
         sums.write(f"{_sha(blob)}  {rel}\n")
     sums_bytes = sums.getvalue().encode()
 
@@ -119,12 +173,21 @@ def pack(tag: str, out_dir: Path) -> int:
 
         for rel, blob in entries:
             put(rel, blob)
+        for rel, blob, _src in docs:
+            put(rel, blob)
+        if docs:
+            put("docs/MANIFEST.txt", _doc_manifest(docs))
         put("SHA256SUMS.txt", sums_bytes)
 
     size = dst.stat().st_size
     print(f"tag      {tag} → {commit[:12]}")
     print(f"SDK 版本 {ver}")
     print(f"文件     {len(entries)} 个（+SHA256SUMS.txt）")
+    if docs:
+        print(f"文档     {'、'.join(rel for rel, _b, _s in docs)}")
+        print(f"         （源在 产品需求/doc/，不在 git 内 → sha256 已记进 docs/MANIFEST.txt）")
+    else:
+        print("文档     未打包（--no-docs）")
     print(f"产物     {dst}")
     print(f"大小     {size / 1048576:.2f} MB")
     print(f"zip SHA256 {_sha(dst.read_bytes())}")
@@ -138,8 +201,10 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tag", default=DEFAULT_TAG, help=f"出包用的 git tag（默认 {DEFAULT_TAG}）")
     ap.add_argument("--out", type=Path, default=REPO_ROOT / "dist", help="产物目录（默认 flutter_app/dist）")
+    ap.add_argument("--no-docs", dest="docs", action="store_false",
+                    help="不把 08/09 文档塞进 docs/（只出代码包）")
     a = ap.parse_args()
-    return pack(a.tag, a.out.resolve())
+    return pack(a.tag, a.out.resolve(), a.docs)
 
 
 if __name__ == "__main__":
