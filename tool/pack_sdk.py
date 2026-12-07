@@ -7,14 +7,14 @@
 
 用法：
 
-    python tool/pack_sdk.py                    # 默认 tag sdk-v1.0.0，落到「产品需求/」
+    python tool/pack_sdk.py                    # 默认 tag sdk-v1.0.0，落到「产品需求/SDK交付/」
     python tool/pack_sdk.py --tag sdk-v1.1.0
     python tool/pack_sdk.py --tag sdk-v1.0.0 --out dist/   # 想改位置时显式给
     python tool/pack_sdk.py --tag sdk-v1.0.2 --no-docs     # 只出代码包
 
-产物（默认落在仓库**外**的 `../产品需求/`，那是交付件归档处；`flutter_app/dist/` 已不再默认）：
+产物（默认落在仓库**外**的 `../产品需求/SDK交付/`，那是交付包归档处，`doc/` 保持整洁）：
 
-    <产品需求>/kunjingai_offline_translate-<ver>.zip
+    <产品需求>/SDK交付/kunjingai_offline_translate-<ver>.zip
       ├── README.md                  # 三步接入（客户先看这个）
       ├── docs/08-SDK接入文档.md      # 客户开发照着接（见下「文档」）
       ├── docs/09-SDK交付说明.md      # 商务与验收口径
@@ -47,10 +47,10 @@ PKG_REL = "packages/kunjingai_offline_translate"
 DEFAULT_TAG = "sdk-v1.0.0"
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)                          # 固定时间戳 → 字节可复现
 
-# 交付件默认归档处：仓库外的 `产品需求/`（与 doc/ 同级，方便随手取包）。
+# 交付件默认归档处：仓库外的 `产品需求/SDK交付/`（与 doc/ 分开，doc 保持整洁）。
 # 放这儿而不是 `flutter_app/dist/`：dist 是构建产物目录，已被 .gitignore，
 # 客户要的包和「构建缓存」混在一起容易拿错。
-OUT_DIR = REPO_ROOT.parent / "产品需求"
+OUT_DIR = REPO_ROOT.parent / "产品需求" / "SDK交付"
 
 # 随包发布的文档：源在仓库外的 `产品需求/doc/`（见 `出包前必读`）。
 DOC_DIR = REPO_ROOT.parent / "产品需求" / "doc"
@@ -206,7 +206,7 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tag", default=DEFAULT_TAG, help=f"出包用的 git tag（默认 {DEFAULT_TAG}）")
     ap.add_argument("--out", type=Path, default=OUT_DIR,
-                    help="产物目录（默认 ../产品需求，交付件归档处；--out dist/ 可改回构建目录）")
+                    help="产物目录（默认 ../产品需求/SDK交付；--out dist/ 可改回构建目录）")
     ap.add_argument("--no-docs", dest="docs", action="store_false",
                     help="不把 08/09 文档塞进 docs/（只出代码包）")
     a = ap.parse_args()
