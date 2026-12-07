@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 
 import '../../api/kunjingai_platform.dart';
 import '../../app/tokens.dart';
+import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../engine/asr/asr_service.dart';
 import '../shared/proto_scaffold.dart';
@@ -258,7 +259,23 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
                   else
                     _rowsCard(p, _asrRows),
                   const SizedBox(height: 10),
-                  _btn(_asrBusy ? '测试中…' : '跑 ASR 实测', _asrBusy ? null : _probeAsr),
+                  Row(
+                    children: [
+                      Expanded(
+                        flex: 2,
+                        child: _btn(_asrBusy ? '测试中…' : '跑 ASR 实测', _asrBusy ? null : _probeAsr),
+                      ),
+                      // 只在 iOS 显示：安卓的 `asr` 门槛是照本平台机型定的，能装就能下；
+                      // iOS 这台 XR 上报约 2.9 GB < 门槛 4500，正常路径连下载都不让开始。
+                      if (!kIsWeb && Platform.isIOS) ...[
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 3,
+                          child: _btn('强制下载 ASR 模型', _asrBusy ? null : _forceDownloadAsr),
+                        ),
+                      ],
+                    ],
+                  ),
                   const SizedBox(height: 16),
                   Row(
                     children: [
@@ -503,6 +520,33 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
       flush();
       if (mounted) setState(() => _asrBusy = false);
     }
+  }
+
+  /// 绕过机型档位强制下载 ASR 模型（这个按钮只在 iOS 显示）。
+  ///
+  /// iPhone XR 上报约 2.9 GB，而 `asr` 包在 index 里写的是 `minDeviceRamMb: 4500`，
+  /// 正常路径会被 `startDownload` 里的 `canRun` 判成 `ram` 拦下 —— 资源页连下载
+  /// 都点不了，自检页也就只能显示「模型不在盘上」。
+  ///
+  /// 但 F2 要回答的恰恰是「XR 上跑 ASR 会不会被 jetsam 杀掉」，必须真跑一次才有
+  /// 结论。「不能试」和「试过不行」是两件事，前者没有信息量。
+  ///
+  /// 只突破**下载**门槛；加载阶段该 OOM 还是 OOM —— 那本身就是我们要的结论，
+  /// 而且 `_probeAsr` 在加载前用同步日志打过点，被杀后重启能看出死在哪一段。
+  Future<void> _forceDownloadAsr() async {
+    final st = KunjingAiRuntime.state;
+    if (st == null) {
+      if (mounted) showProtoToast(context, '运行时还没起来，稍后重试');
+      return;
+    }
+    final ok = st.startDownload('asr', force: true);
+    if (!mounted) return;
+    showProtoToast(
+      context,
+      ok
+          ? '已开始下载（约 909 MB）。回资源页看进度，下完再回来测'
+          : '没能开始：${st.lastDownloadBlock ?? '未知原因'}',
+    );
   }
 
   /// 探针音频：低幅双音（约 -34 dBFS），与引擎自带预热信号同款。

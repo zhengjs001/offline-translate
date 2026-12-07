@@ -1052,11 +1052,19 @@ class AppState extends ChangeNotifier {
 
   /// 开始下载。返回 false 表示被拦下：`lastDownloadBlock` 说明原因
   /// （`ram` 机型档位不足 / `source` 该包没有配置下载源，如仓库仍是占位符）。
-  bool startDownload(String id) {
+  ///
+  /// [force] 跳过机型档位检查 —— **只给隐藏自检页用**，不是产品功能。
+  /// 存在的理由：iOS 侧要在 iPhone XR（3 GB，上报约 2.9 GB）上验证 ASR 到底会不会
+  /// 被 jetsam 杀掉（F2 熔断判据），而 `asr` 包门槛写的是 4500 MB，正常路径连
+  /// 下载都不让开始。不放行就永远拿不到「XR 上到底跑不跑得动」的真实数据 ——
+  /// 「不能试」和「试过不行」是两件事，前者没有信息量。
+  ///
+  /// 风险由调用方承担：强制下载只突破下载门槛，加载时该 OOM 还是 OOM。
+  bool startDownload(String id, {bool force = false}) {
     if (!_pkgs.containsKey(id) || _pkgs[id] == PkgStatus.done) return true;
     // 已经在下了：重复调用不能把进度清零，否则用户看到的就是「越点越少」。
     if (_pkgs[id] == PkgStatus.downloading) return true;
-    if (!canRun(id)) {
+    if (!force && !canRun(id)) {
       lastDownloadBlock = 'ram';
       notifyListeners();
       return false;
