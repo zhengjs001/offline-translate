@@ -156,15 +156,15 @@ void main() {
 
     test('取消下载后收服务', () async {
       dl.upsert(DlTask(
-        id: 'tts.melo-zh-en',
+        id: 'tts.all',
         url: srv.uri,
         sha256: srv.sha,
         totalBytes: payload.length,
       ));
-      await dl.start('tts.melo-zh-en');
+      await dl.start('tts.all');
       final before = sink.stops;
 
-      dl.cancel('tts.melo-zh-en');
+      dl.cancel('tts.all');
       await Future<void>.delayed(const Duration(milliseconds: 50));
 
       expect(sink.stops, greaterThan(before));
@@ -235,13 +235,13 @@ void main() {
         totalBytes: payload.length,
       ));
       dl2.upsert(DlTask(
-        id: 'tts.melo-zh-en',
+        id: 'tts.all',
         url: slow.uri,
         sha256: slow.sha,
         totalBytes: payload.length,
       ));
       await dl2.start('asr.qwen3-asr-0.6b');
-      await dl2.start('tts.melo-zh-en');
+      await dl2.start('tts.all');
 
       expect(
         sink.syncs.any((e) => e.total == payload.length * 2),

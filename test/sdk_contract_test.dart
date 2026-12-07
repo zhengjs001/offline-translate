@@ -383,7 +383,7 @@ void main() {
             reason: 'M1 起 iOS 有 kunjingai/system 的原生实现');
         expect(KunjingAiPlatform.voiceSupported, isTrue,
             reason: '2026-12-07 起 iOS 语音也开放：TTS 走纯 Dart 的 Kokoro / Supertonic，'
-                '录音交给 record_darwin，两者都不依赖 kunjingai/mic 与 kunjingai/melo');
+                '录音交给 record_darwin，两者都不依赖任何原生通道');
       } finally {
         debugDefaultTargetPlatformOverride = null;
       }

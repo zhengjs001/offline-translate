@@ -69,9 +69,10 @@ android {
     }
 
     // .so 默认按 STORED（不压缩）打进 APK，因为这样安装时不用解压、启动更快。
-    // 但这个包里有 5 个大家伙（libonnxruntime 27.3 MB、libsherpa-onnx-jni 23.8 MB、
-    // libtranslate_jni 15.6 MB、libflutter 11.2 MB、libmlkit_ocr 10.6 MB），
-    // 全不压缩把 arm64 包顶到 104.5 MB —— 正好越过蒲公英免费版 100 MB 单文件上限，
+    // 但这个包里有几个大家伙（libonnxruntime 27.3 MB、libtranslate_jni 15.6 MB、
+    // libflutter 11.2 MB、libmlkit_ocr 10.6 MB；历史上还有 libsherpa-onnx-jni
+    // 23.8 MB，随 MeloTTS 删除后已不在包里），全不压缩曾把 arm64 包顶到 104.5 MB
+    // —— 正好越过蒲公英免费版 100 MB 单文件上限，
     // 上传直接被判 code=203 invalid file（v7a 的 77 MB 包能传，才定位到是体积）。
     // 改成压缩打包，安装时由系统解压到 lib/ 目录，dlopen 行为完全一致，
     // 只是 APK 小一半、安装多花几秒、占用存储不变。

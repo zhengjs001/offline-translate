@@ -65,19 +65,6 @@ dependencies {
     // 用到哪种脚本必须由集成方显式引入，否则 R8 报 Missing class、运行期 ClassNotFound。
     // OCR 只走中文脚本（含日/韩共用中文识别器），故只引 chinese。
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
-
-    // MeloTTS 走 sherpa-onnx 官方 Android 运行时，用的是
-    // `sherpa-onnx-static-link-onnxruntime` 那个产物的**拆包**：
-    //   libs/sherpa-onnx.jar                          ← AAR 里的 classes.jar
-    //   src/main/jniLibs/<abi>/libsherpa-onnx-jni.so  ← AAR 里的 jni
-    // 为什么不直接 implementation 一个 .aar：Kotlin DSL 不支持 Groovy 的
-    // name/ext 映射写法，flatDir 的坐标写法在 AGP 9 上又不保证可用；
-    // 拆成 jar + jniLibs 是任何版本都认的形式。
-    //
-    // 为什么必须是 static-link 版本：普通版 AAR 的 arm64 里带一份
-    // libonnxruntime.so，和 flutter_onnxruntime（Supertonic 用）同名，
-    // 打包阶段直接报 "2 files found with path lib/arm64-v8a/libonnxruntime.so"。
-    implementation(files("libs/sherpa-onnx.jar"))
 }
 
 kotlin {

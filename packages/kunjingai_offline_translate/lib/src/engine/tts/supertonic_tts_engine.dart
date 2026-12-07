@@ -64,8 +64,8 @@ class SupertonicPcm {
 /// 3. **-1 要原样传下去**，不能替换成 0。ORT 的 Gather 对负索引取末行，官方就靠
 ///    这个当 unk ——换成 0 等于把所有生僻字念成同一个「占位符」。
 ///
-/// 与 MeloTTS 的分工：`zh` 走 MeloTTS，其余 31 种走这里。两者**不共存**（合计 550 MB
-/// 权重），[unload] 必须在切换语种前调用。
+/// 与中文引擎的分工：`zh` 走 [KokoroTtsEngine]（int8 91 MB），其余 31 种走这里
+/// （380 MB 权重）。两者**不共存**，[unload] 必须在切换语种前调用。
 ///
 /// 资源包是 [kMultiTtsPkgId]（`tts.all`，与中文 Kokoro 共用一个包）：四张图 +
 /// `tts.json` + `unicode_indexer.json` 全在包的 `onnx/` 子目录下，`voice_styles/`

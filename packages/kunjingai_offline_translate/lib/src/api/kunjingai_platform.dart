@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart';
 ///
 /// **Android 与 iOS 双平台。** iOS 自 M1 起有 `kunjingai/system` 的原生实现，
 /// 文字 / 拍照翻译走 ML Kit 的 iOS pod（与安卓同一套 Dart 管线），开箱可用；
-/// 语音两屏依赖 `kunjingai/mic` 与 `kunjingai/melo`，由 [voiceSupported] 单独把关。
+/// 语音两屏不依赖任何原生通道（ASR / TTS 都是 Dart + flutter_onnxruntime，
+/// 录音走 record），仍由 [voiceSupported] 单独把关，方便宿主按需关掉。
 ///
 /// 历史：M1 之前 iOS 侧四个通道一个都没有，这里直接判 false 并把整块宫格置灰，
 /// 文案是「当前版本仅支持 Android」。那套判定的**副作用**比 bug 更糟 ——
@@ -28,8 +29,8 @@ class KunjingAiPlatform {
   ///
   /// **2026-12-07 置为 `true`**，依据是原来挡路的两件事都不成立了：
   ///
-  /// * TTS 不再依赖 sherpa 原生桥。`kunjingai/melo` 已退役（MeloTTS 换成
-  ///   `KokoroTtsEngine`，纯 Dart + `flutter_onnxruntime`），而 ORT 在 iOS 上
+  /// * TTS 不再依赖 sherpa 原生桥。`kunjingai/melo` 通道已随 MeloTTS 一并删除
+  ///   （中文走 `KokoroTtsEngine`，纯 Dart + `flutter_onnxruntime`），而 ORT 在 iOS 上
   ///   早就通了 —— ASR 用的就是同一个包、同一套链接，20 轮实测跑过。
   /// * 录音**不需要** `kunjingai/mic`。`record_darwin` 2.0.0 已经接管
   ///   `AVAudioSession`（setCategory / setActive / 打断通知 / 采样率），自己再

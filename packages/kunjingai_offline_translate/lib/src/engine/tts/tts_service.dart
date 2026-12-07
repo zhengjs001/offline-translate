@@ -28,8 +28,8 @@ enum TtsOutcome {
   failed,
 
   /// 合成途中被 [TtsService.stop] 打断：结果已作废，不出声。
-  /// 原生生成不再支持逐帧中断（见 MeloTtsBridge.synth 的注释），
-  /// 所以「停」只能在拿到音频之后按代次丢弃。
+  /// 单次 `session.run` 内部无法中断，所以「停」最快也要等当前段
+  /// （几十~几百毫秒）跑完，再按代次丢弃结果。
   stopped,
 }
 
@@ -55,7 +55,7 @@ class TtsUtterance {
 /// TTS 的门面：懒加载「中文引擎 + 播放器」，对外只留 speak / stop。
 ///
 /// 引擎分工固定为「按语种自动路由」，用户不选引擎：
-/// - `zh` → [KokoroTtsEngine]（Kokoro-82M int8，91 MB，Android only）
+/// - `zh` → [KokoroTtsEngine]（Kokoro-82M int8，91 MB）
 /// - 其余 31 种 → [SupertonicTtsEngine]（Supertonic-3，380 MB）
 /// - 剩下 27 种 → 不支持
 ///
@@ -253,7 +253,7 @@ class TtsService {
   ///
   /// 没有备用中文引擎了（MeloTTS、MOSS 都已退役），所以这里要把「为什么播不了」
   /// 区分清楚：
-  /// - 平台不支持（当前只有 Android 接了 ONNX Runtime 原生库）→ [TtsOutcome.unsupported]
+  /// - 平台不在支持范围（web / 桌面）→ [TtsOutcome.unsupported]
   /// - 机型内存不够 / 包没下 / 建会话失败 → [TtsOutcome.noModel]
   ///
   /// **不做 [PcmUtils.polishVitsVoice]**：那套（压 250 Hz、切 10.5 kHz）是给

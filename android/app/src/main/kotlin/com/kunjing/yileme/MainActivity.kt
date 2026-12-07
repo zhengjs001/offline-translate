@@ -13,6 +13,7 @@ import io.flutter.embedding.engine.FlutterEngine
  * 自己注册、通道名换成 `kunjingai/` 前缀 —— 客户 App 里没有我们的
  * `configureFlutterEngine`，通道不随插件注册的话，客户集成后编译期毫无提示、
  * 运行期全部调用落空。
+ * （`kunjingai/melo` 后来又随 MeloTTS 退役被删掉了，中文播报改走 Dart 侧 Kokoro。）
  *
  * **蓝牙为什么不搬**：SDK 交付面只有翻译六页，蓝牙外设（耳机 / 手表 / 眼镜）
  * 是译了么自己 App 的能力，客户不该被要求配蓝牙权限。所以 `yileme/bt` 通道和

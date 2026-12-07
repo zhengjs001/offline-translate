@@ -136,11 +136,11 @@ class AppNav {
     bool skipSaveConfirm = false,
     String? from,
   }) async {
-    // 平台门控：一期仅 Android（见 `KunjingAiPlatform` 的说明）。
+    // 平台门控：web / 桌面不支持（见 `KunjingAiPlatform` 的说明）。
     // 客户把包加进 iOS 工程时，这里挡住所有 SDK 内跳转 —— 否则一进页面就抛
-    // `MissingPluginException`。iOS 侧现有 `system` / `bg` 两个通道；`mic` 与
-    // `melo` 是**故意不注册**的（录音交给 record_darwin 自己管 AVAudioSession，
-    // 中文 TTS 走纯 Dart 的 Kokoro），见 KunjingAiPlatform.iosVoiceReady 的注释。
+    // `MissingPluginException`。iOS 侧现有 `system` / `bg` 两个通道；`mic` 是
+    // **故意不注册**的（录音交给 record_darwin 自己管 AVAudioSession），
+    // `melo` 通道已随 MeloTTS 一并删除。
     if (!KunjingAiPlatform.isSupported) {
       showProtoToast(context, context.t('toast.androidOnly'));
       return false;

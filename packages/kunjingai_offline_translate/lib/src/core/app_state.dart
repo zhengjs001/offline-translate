@@ -467,7 +467,7 @@ class AppState extends ChangeNotifier {
     _downloader = downloader;
     _idMap = idMap;
     _revIdMap = {for (final e in idMap.entries) e.value: e.key};
-    // 为 idMap 里新增的 UI 包（如 tts.melo-zh-en / tts.supertonic-3）补状态槽。
+    // 为 idMap 里新增的 UI 包补状态槽（现在端侧只有合包 `tts.all`）。
     // 不补的话，下面 changes 回调里的 containsKey 会直接 return，表现为
     // 「资源页点了下载，进度永远 0」。
     for (final key in idMap.keys) {

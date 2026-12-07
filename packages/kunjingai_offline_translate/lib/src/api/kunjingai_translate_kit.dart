@@ -71,9 +71,9 @@ class KunjingAiTranslateKit {
   /// 是否已装配完成。
   static bool get isInitialized => _state != null;
 
-  /// 当前平台是否在支持范围内。**一期只有 Android**（[KunjingAiPlatform]）。
+  /// 当前平台是否在支持范围内。**Android 与 iOS 都算支持**（[KunjingAiPlatform]）。
   ///
-  /// 宿主可以据此决定首页要不要露出入口：iOS 上返回 `false` 时，
+  /// 宿主可以据此决定首页要不要露出入口：不支持的平台（web / 桌面）返回 `false`，
   /// 别把 `KunjingAiEntryGrid` 摆出来就行（摆出来也会被置灰）。
   static bool get isPlatformSupported => KunjingAiPlatform.isSupported;
 
@@ -108,8 +108,8 @@ class KunjingAiTranslateKit {
       // 平台通道不可用等异常：按全新安装处理。
     }
 
-    // 一期仅 Android：非支持平台上**不做原生装配** —— `kunjingai/system` 等
-    // 四个通道在 iOS 一个都没有，继续走下去只会连环 `MissingPluginException`。
+    // 不支持的平台（web / 桌面）上**不做原生装配** —— `kunjingai/system` 等
+    // 通道在这些平台上不存在，继续走下去只会连环 `MissingPluginException`。
     // 停在这里的含义是「状态可用、资源全未就绪」：页面能打开，跳转会被
     // `KunjingAiPlatform` 门控挡住并提示。
     if (!KunjingAiPlatform.isSupported) return;

@@ -43,7 +43,9 @@ import java.io.File
  *   * `kunjingai/system` —— 机型 / 网络 / 相册落图（本类直接处理）
  *   * `kunjingai/bg`     —— 下载保活前台服务（[ModelDownloadService]）
  *   * `kunjingai/mic`    —— 录音保活前台服务（[MicCaptureService]）
- *   * `kunjingai/melo`   —— 中文 VITS 播报（[MeloTtsBridge]）
+ *
+ * `kunjingai/melo` 已随 MeloTTS 一起移除：中文播报改由 Dart 侧的
+ * `KokoroTtsEngine`（flutter_onnxruntime）承担，原生不再需要 TTS 运行时。
  */
 class KunjingAiPlugin : FlutterPlugin, ActivityAware,
     MethodChannel.MethodCallHandler,
@@ -58,7 +60,6 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         const val CH_SYSTEM = "kunjingai/system"
         const val CH_DOWNLOAD = "kunjingai/bg"
         const val CH_MIC = "kunjingai/mic"
-        const val CH_MELO = "kunjingai/melo"
 
         /** 存图权限请求码。宿主自己的请求码请避开 4001/4002。 */
         private const val REQ_WRITE_STORAGE = 4001
@@ -74,7 +75,6 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
     private var systemChannel: MethodChannel? = null
     private var downloadChannel: MethodChannel? = null
     private var micChannel: MethodChannel? = null
-    private var meloBridge: MeloTtsBridge? = null
 
     /** 通知点击带来的目标路由。Dart 侧起来后会主动取一次（`takePendingRoute`）。 */
     private var pendingRoute: String? = null
@@ -99,18 +99,15 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         micChannel = MethodChannel(messenger, CH_MIC).also {
             it.setMethodCallHandler { call, result -> onMicCall(call, result) }
         }
-        meloBridge = MeloTtsBridge(messenger).also { it.attach() }
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         systemChannel?.setMethodCallHandler(null)
         downloadChannel?.setMethodCallHandler(null)
         micChannel?.setMethodCallHandler(null)
-        meloBridge?.detach()
         systemChannel = null
         downloadChannel = null
         micChannel = null
-        meloBridge = null
         pendingSave = null
         pendingRoute = null
     }

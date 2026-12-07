@@ -61,7 +61,8 @@ class KunjingAiEntryGrid extends StatelessWidget {
         //
         // M1 之前是「非 Android 全灰 + 弹『仅支持 Android』」。现在 iOS 有原生
         // 实现、文字/拍照走 ML Kit 的 iOS pod 本来就能用，整块置灰反而把能用
-        // 的功能一起关掉了。只有依赖 `mic` / `melo` 通道的语音两屏要单独挡。
+        // 的功能一起关掉了。语音两屏另由 `KunjingAiPlatform.voiceSupported` 把关
+        // ——那个开关是给宿主用的，不依赖任何原生通道。
         final platformOk = KunjingAiPlatform.isSupported;
         final grid = GridView.builder(
           shrinkWrap: true,
@@ -101,7 +102,7 @@ class KunjingAiEntryGrid extends StatelessWidget {
     );
   }
 
-  /// 语音两屏（依赖 mic / melo 通道）。
+  /// 语音两屏（同传 / 面对面）。
   static bool _isVoiceRoute(String route) => route == AppRoutes.listen || route == AppRoutes.face;
 }
 

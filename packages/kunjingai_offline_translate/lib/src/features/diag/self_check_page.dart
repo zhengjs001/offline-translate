@@ -36,7 +36,6 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
   static const _system = MethodChannel('kunjingai/system');
   static const _bg = MethodChannel('kunjingai/bg');
   static const _mic = MethodChannel('kunjingai/mic');
-  static const _melo = MethodChannel('kunjingai/melo');
 
   bool _running = false;
   List<_Section> _sections = const [];
@@ -98,11 +97,10 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     // ---- 通道（能否应答，直接决定功能是否可用）----
     // 每个通道挑一个**无副作用**的方法探测：
     //   system → totalRamMb、bg → takePendingRoute、mic → 无无害方法（用 stop 代打，
-    //   安卓侧停止一个没跑的服务是安全的）、melo → cancel。
+    //   安卓侧停止一个没跑的服务是安全的）。
     ch.add(_row('kunjingai/system', await _probe(_system, 'totalRamMb')));
     ch.add(_row('kunjingai/bg', await _probe(_bg, 'takePendingRoute')));
     ch.add(_row('kunjingai/mic', await _probe(_mic, 'stop')));
-    ch.add(_row('kunjingai/melo', await _probe(_melo, 'cancel')));
 
     // 下载保活的**实际能力**：iOS 只有几十秒宽限，安卓是前台服务。
     // 这一行是现场判断「为什么切后台就停了」的唯一依据；
@@ -127,31 +125,6 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     final gms = await _call(_system, 'hasGms');
     eng.add(_row('ML Kit 可用', gms == true ? '是' : (gms == false ? '否' : '探不到'),
         warn: gms != true));
-
-    // sherpa-onnx 运行时版本（TTS 用）。安卓的 jar/so 是从官方 release **手拆**
-    // 进仓库的、不是 Gradle 依赖，整条链路没有任何地方记录版本 —— 出怪音时
-    // 第一件事就是确认到底跑在哪一版上。走 `kunjingai/melo` 的 `version`，
-    // 由 VersionInfo 的 JNI 读（方法名带 `2` 后缀，见 MeloTtsBridge）。
-    // 拿不到就是这一端还没接 TTS 原生层（例如 iOS），如实说探不到。
-    final meloVer = await _call(_melo, 'version');
-    if (meloVer is Map && meloVer['version'] is String) {
-      final v = meloVer['version'] as String;
-      final ort = meloVer['onnxruntime'];
-      eng.add(_row(
-          'sherpa-onnx',
-          '${v.isEmpty ? '未知' : v}'
-              '${ort is String && ort.isNotEmpty ? '（ORT $ort）' : ''}'));
-      final sha = meloVer['gitSha1'];
-      if (sha is String && sha.isNotEmpty) {
-        eng.add(_row('sherpa 提交', _clip(sha, 10)));
-      }
-    } else if (meloVer is Map && meloVer['error'] != null) {
-      // so 没打进包 / ABI 不匹配时 loadLibrary 会抛，原生侧已转成 error 字段，
-      // 这里必须显示出来：它同时意味着 TTS 一定用不了。
-      eng.add(_row('sherpa-onnx', '加载失败：${_clip('${meloVer['error']}')}', warn: true));
-    } else {
-      eng.add(_row('sherpa-onnx', '探不到（${meloVer ?? '通道未注册'}）'));
-    }
 
     // ---- 日志 ----
     final log = await _call(_system, 'readDiagLog');

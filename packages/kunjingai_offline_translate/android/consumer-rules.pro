@@ -6,8 +6,9 @@
 #
 # 为什么必须随包下发：下面三个库都是「原生侧按类名 / 方法名反射」的实现，
 # R8 一裁就炸，而且**只在 release 崩**——debug 与单测全部正常，回归很难测出来。
-# 本工程自己已经在 sherpa 上踩过一次：类被裁 → JNI FindClass 失败 →
-# 未处理异常 → SIGABRT 闪退（现象是「一进同传听译页面就退回桌面」）。
+# 本工程自己踩过一次：R8 把一个 TTS 运行时的配置类裁掉 → JNI FindClass 失败 →
+# 未处理异常 → SIGABRT 闪退（现象是「一进同传听译页面就退回桌面」）。那个库已随
+# MeloTTS 一起移除，但教训对下面这几个库同样适用。
 
 # ---------------------------------------------------------------------------
 # ML Kit 文本识别：可选脚本识别器豁免
@@ -38,27 +39,3 @@
 # 原生侧按名字找不到类，初始化直接崩。保留整个包。
 -keep class ai.onnxruntime.** { *; }
 -dontwarn ai.onnxruntime.**
-
-# ---------------------------------------------------------------------------
-# sherpa-onnx（Kokoro / MeloTTS 中文播报）
-# ---------------------------------------------------------------------------
-# 和上面是同一个坑，而且真的踩过：MeloTtsBridge 只依赖 OfflineTts /
-# OfflineTtsConfig 这几个类型，R8 判定其余配置类「没人用」，把
-# OfflineTtsModelConfig 混淆并裁掉了。原生侧 OfflineTts.newFromFile 里写死了
-# FindClass("com/k2fsa/sherpa/onnx/OfflineTtsModelConfig")，找不到就抛
-# ClassNotFoundException → JNI 检测到未处理异常 → SIGABRT，进程直接死。
-# logcat 关键行：Abort message: 'JNI DETECTED ERROR: fid == null'
-#                Caused by: java.lang.ClassNotFoundException: ...OfflineTtsModelConfig
-# 所以整个包必须保留，连字段名都不能动（JNI 按名字 + 签名取字段）。
--keep class com.k2fsa.sherpa.onnx.** { *; }
--dontwarn com.k2fsa.sherpa.onnx.**
-
-# sherpa 的 generateWithCallback 是第二个坑，结论是**别用**：
-# 原生侧拿到回调对象后按 `invoke([F)Ljava/lang/Integer;` 去 GetMethodID，
-# release 包下这个方法名会被 R8 改掉（lambda 变成 $$ExternalSyntheticLambda 后
-# 连 `-keepclassmembers ... implements Function1` 也兜不住，实测），于是
-#   Abort message: 'No pending exception expected:
-#    java.lang.NoSuchMethodError: no non-static method "Lj;.invoke([F)Ljava/lang/Integer;"'
-# 现在 MeloTtsBridge 改走无回调的 generate()，中断靠「按句判 cancelled」保证，
-# 这条路不经过任何按名反射，也就不再需要额外 keep 规则。
-# 如果将来非要恢复逐帧中断，回调必须写成具名类并单独 -keep class <那个类> { *; }。

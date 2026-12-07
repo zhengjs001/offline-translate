@@ -3,16 +3,21 @@ import 'dart:typed_data';
 
 /// 端侧 TTS 输出后处理的公共工具。
 ///
-/// 这些方法原来长在 `KokoroTtsEngine` 上。Kokoro 退役后，中文（MeloTTS）与
-/// Supertonic）都要用同一套响度归一与 WAV 封装 —— 引擎只该负责「文本 → 浮点
-/// 波形」，格式转换不该跟某一家引擎绑死，所以独立出来。
+/// 这些方法原来长在 `KokoroTtsEngine` 上。抽出来是因为中文与多语种两个引擎都要
+/// 同一套响度归一与 WAV 封装 —— 引擎只该负责「文本 → 浮点波形」，格式转换不该
+/// 跟某一家引擎绑死。
 class PcmUtils {
   PcmUtils._();
 
-  /// 兜底采样率；MeloTTS 与 Supertonic 都是 44.1 kHz，调用时按实际值传。
+  /// 兜底采样率；调用时按实际值传（Kokoro 24 kHz，Supertonic 44.1 kHz）。
   static const int defaultSampleRate = 48000;
 
-  /// 中文（MeloTTS / VITS）播放前的音色整形。
+  /// VITS 系模型（44.1 kHz）播放前的音色整形。
+  ///
+  /// 现在的中文引擎 Kokoro 是 24 kHz 原生合成，**不用**这套 —— 原因是它压
+  /// 250 Hz / 切 10.5 kHz，套到 Kokoro 上只会把正常高频切掉、听感变闷
+  /// （见 `tts_service` 里同一处的说明）。保留是因为它有独立测试，
+  /// 将来接回 VITS 音色可以直接用。
   ///
   /// 这个模型的两个硬伤都不是量化的锅，fp32 一样有：
   /// - **发闷**：100–300 Hz 比 2–4 kHz 高 17~20 dB，正常语音只有 12~15 dB。
