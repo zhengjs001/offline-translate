@@ -80,6 +80,9 @@ class NativeBgTransfer {
       if (a == null) return null;
       final e = _parse(a);
       if (e == null) return null;
+      // 引擎被 dispose 之后原生还可能再推几条（在途任务不会因为 Dart 销毁就停），
+      // 往已关闭的 controller 上加会抛 StateError 到通道里。
+      if (_ctrl.isClosed) return null;
       _ctrl.add(e);
       if (e.terminal) _resolve(e);
       return null;
@@ -138,6 +141,10 @@ class NativeBgTransfer {
 
   void dispose() {
     _waiters.clear();
+    // 允许「重建引擎」时重新装 handler：不置回 false 的话，第二次 install()
+    // 会直接 return，事件永远进不来（且不报错）。
+    _installed = false;
+    _events.setMethodCallHandler(null);
     _ctrl.close();
   }
 
