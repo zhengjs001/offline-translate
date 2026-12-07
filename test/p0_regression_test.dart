@@ -321,11 +321,12 @@ void main() {
 
     // 布局侧兜底：三个按钮必须完整落在屏宽内。
     //
-    // 注意：这里要先把 LangBar 的一笔「假溢出」吞掉。flutter_test 用的是等宽
-    // 测试字体（每个字符都占满 fontSize 宽），「English / Chinese」比真机宽出
-    // 一大截，语种栏那行会报 overflow 约 18px —— 真机截图里两个胶囊是完整的，
-    // 与本次问题无关。真正要守的是下面按绘制坐标量的三个按钮。
-    tester.takeException();
+    // 这里顺手守一件事：语种栏不能再溢出。以前胶囊宽度由文字撑开，flutter_test
+    // 的等宽测试字体（每个字符都占满 fontSize 宽）会把「English / Chinese」撑得
+    // 比真机宽一大截，语种栏报 overflow 约 18px，只能靠 takeException 吞掉。
+    // 2026-12-07 起胶囊宽度写死（LangBar.pillWidth）、文字在内部等比缩放，这类
+    // 溢出应当彻底消失 —— 所以改成直接断言，不再吞。
+    expect(tester.takeException(), isNull, reason: '语种栏 / 按钮行不应再溢出');
     final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
     for (final label in ['Capture', 'Gallery', 'Save']) {
       final r = tester.getRect(find.text(label));

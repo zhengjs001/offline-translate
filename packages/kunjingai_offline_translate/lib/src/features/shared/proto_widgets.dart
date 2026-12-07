@@ -139,6 +139,18 @@ class _DashedOutlinePainter extends CustomPainter {
 /// 否则单向 →（文字 / 拍照 / 听译都是定方向）。**两种形状都能点**，一下把
 /// 源和目标对调 —— 用户反馈「单箭头点了没反应，应该也能切换」。
 class LangBar extends StatelessWidget {
+  /// 两个语种胶囊的**固定**宽度（px）。
+  ///
+  /// 以前胶囊宽度由文字撑开：「中文」的文字只有约 28px、「English」约 49px，
+  /// 整行又是居中的 —— 换语种或点中间箭头对调时，两个胶囊会一起左右移动，
+  /// 用户看到的就是「切换会闪」（用户反馈原话：源语言和目标语言切换会闪，要固定住）。
+  ///
+  /// 固定后整行总宽恒定，连外层 [FittedBox] 的缩放比例也恒定，位置彻底不动。
+  /// 128 的取舍：文字区 = 128 − 18×2(左右 padding) − 8(间距) − 14(chevron) = 70px，
+  /// 正好容下最长的常用名「Portuguese」和五个汉字；再长的（Haitian Creole /
+  /// 海地克里奥尔语约 98px）在内部等比缩到约 10px，**不截断、不出省略号**。
+  static const double pillWidth = 128;
+
   final String src;
   final String tgt;
   final bool swappable;
@@ -243,24 +255,42 @@ class _LangPill extends StatelessWidget {
   final VoidCallback? onTap;
   const _LangPill({required this.label, required this.color, this.onTap});
 
+  /// 胶囊左右内边距 / 文字与 chevron 的间距 / chevron 尺寸，见 [LangBar.pillWidth]。
+  static const double _padH = 18;
+  static const double _gap = 8;
+  static const double _chev = 14;
+
   @override
   Widget build(BuildContext context) {
     return GestureDetector(
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
-        decoration: BoxDecoration(
-          color: color.panel2,
-          border: Border.all(color: color.line),
-          borderRadius: BorderRadius.circular(22),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(label, style: TextStyle(fontSize: 14, color: color.t1)),
-            const SizedBox(width: 8),
-            ProtoIconWidget('chev', size: 14, color: color.t3),
-          ],
+      // 宽度写死：语种名长短不再影响胶囊尺寸（见 [LangBar.pillWidth]）。
+      child: SizedBox(
+        width: LangBar.pillWidth,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: _padH, vertical: 10),
+          decoration: BoxDecoration(
+            color: color.panel2,
+            border: Border.all(color: color.line),
+            borderRadius: BorderRadius.circular(22),
+          ),
+          child: Row(
+            children: [
+              // 文字区用 Expanded 吃掉剩余宽度，**不硬算像素** ——
+              // 1px 边框会向内再挤 2px，算出来的定值会差 2px 造成 overflow。
+              // 名字超出就等比缩小（scaleDown 只缩不放），保持居中；
+              // 不用省略号 —— 「海地克里…」这种截断反而认不出是哪个语种。
+              Expanded(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.center,
+                  child: Text(label, maxLines: 1, style: TextStyle(fontSize: 14, color: color.t1)),
+                ),
+              ),
+              const SizedBox(width: _gap),
+              ProtoIconWidget('chev', size: _chev, color: color.t3),
+            ],
+          ),
         ),
       ),
     );

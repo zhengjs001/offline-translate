@@ -5,6 +5,7 @@ import 'package:offline_translate/app/app.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/engine/asr/asr_service.dart';
+import 'package:kunjingai_offline_translate/src/features/face/face_page.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 
 /// 面对面页的交互契约。
@@ -27,7 +28,10 @@ void main() {
   setUp(() {
     // 单例跨用例复用：每个用例从「未就绪」开始，才不会互相污染。
     AsrService.instance.debugReset();
+    FacePage.debugRecording = false;
   });
+
+  tearDown(() => FacePage.debugRecording = false);
 
   testWidgets('空态：两个麦克风按钮按当前语言对显示', (tester) async {
     final state = AppState()..prepareReady();
@@ -83,5 +87,40 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('面对面翻译'), findsNothing, reason: '应该已经离开面对面页');
+  });
+
+  group('识别中：点浮层外面收起识别框', () {
+    // 真机上「识别中」要真的打开麦克风流，单测里没有插件；用 debug 钩子
+    // 直接把页面摆进这个状态（不启计时器，所以在 pumpAndSettle 下也是静止的）。
+    Future<void> pumpRecording(WidgetTester tester) async {
+      FacePage.debugRecording = true;
+      final state = AppState()..prepareReady();
+      await pumpFace(tester, state);
+      // 空对话时列表顶部的空态提示也会写「正在听…」，浮层那一个是屏幕下方那颗。
+      expect(find.text('正在听…'), findsNWidgets(2), reason: '前置条件：浮层已经出来');
+    }
+
+    testWidgets('点框外（压暗区）→ 浮层消失、回到两侧麦克风', (tester) async {
+      await pumpRecording(tester);
+
+      // 框外取对话区顶部（空态提示那一带）：被压暗层盖着，是「框外」最典型的位置。
+      final outside = tester.getCenter(find.text('正在听…').first);
+      await tester.tapAt(outside);
+      await tester.pumpAndSettle();
+
+      expect(find.text('正在听…'), findsNothing, reason: '点框外必须把识别框收掉');
+      expect(find.text('点击翻译'), findsNothing, reason: '底部按钮要复原成两颗麦克风');
+      expect(find.text('中文'), findsNWidgets(2));
+    });
+
+    testWidgets('点框内不关：框里点一下仍然在识别', (tester) async {
+      await pumpRecording(tester);
+
+      await tester.tap(find.text('正在听…').last);
+      await tester.pumpAndSettle();
+
+      expect(find.text('正在听…'), findsNWidgets(2), reason: '框内点击不能被当成「点外面」');
+      expect(find.text('点击翻译'), findsOneWidget);
+    });
   });
 }

@@ -38,6 +38,14 @@ import 'face_turn.dart';
 class FacePage extends StatefulWidget {
   const FacePage({super.key});
 
+  /// 仅测试用：进页面即处于「识别中」，用来验证浮层与「点框外关闭」的手势。
+  ///
+  /// 真机这段时间由 [_FacePageState._beginTurn] 建立，而它要真的打开麦克风流
+  /// （单测里没有插件，`record` 会抛 MissingPluginException），所以另开一个
+  /// 不碰设备的入口。只在 debug 构建下有意义，产物里这个常量恒为 false。
+  @visibleForTesting
+  static bool debugRecording = false;
+
   @override
   State<FacePage> createState() => _FacePageState();
 }
@@ -140,6 +148,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     TtsService.instance.warmUp();
     // ASR 是进程级共享的（和听译页同一份），这里只负责触发与回灌状态。
     AsrService.instance.addListener(_onAsrChanged);
+    // 仅测试用：直接进入「识别中」，跳过需要麦克风插件的 [_beginTurn]。
+    // 不启计时器/波形 —— 那会让 widget 测试里的 pumpAndSettle 永远等不到停。
+    if (FacePage.debugRecording) _activeSide = FaceTurn.left;
     if (!kPromoShots) {
       unawaited(_warmUpAsr());
     } else {
@@ -241,7 +252,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       vad.onSegment = _enqueue;
 
       final stream = await _rec
-          .startStream(kSpeechRecordConfig)
+          // 面对面必须外放：两个人对着同一台手机，译文要让对面听见。
+          // 听译用的那份配置刻意不带 defaultToSpeaker（戴耳机听译文是主场景）。
+          .startStream(kFaceRecordConfig)
           .timeout(const Duration(seconds: 5));
 
       _turnSide = side;
@@ -706,25 +719,52 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
 
   /// 内容区：对话列表 + 录音时的压暗层与浮层。
   ///
-  /// 压暗层盖在列表上且不穿透：录音中列表不该被滑动或点按，否则手指一蹭就
-  /// 把刚说的话滚出视野。
+  /// 压暗层同时是**关闭手势**：识别中点框外任意空白（= 压暗区）就收起浮层、
+  /// 放弃这一段，给用户一个除「点击翻译」之外的第二条出口 —— 之前只有等
+  /// 10 秒不开口自动收回，想反悔得干等。
+  ///
+  /// 压暗层必须 `HitTestBehavior.opaque`：否则点它会穿透到底下的对话气泡，
+  /// 把上一句译文重新念一遍（外放，对面听得见），而用户以为只是点了个空白。
   Widget _body({required Palette p}) {
     return Stack(
       children: [
         _list(p: p),
         if (_recording) ...[
           Positioned.fill(
-            child: ColoredBox(color: p.bg.withValues(alpha: 0.62)),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () => unawaited(_dismissByTapOutside()),
+              child: ColoredBox(color: p.bg.withValues(alpha: 0.62)),
+            ),
           ),
           Positioned(
             left: 0,
             right: 0,
             bottom: 12,
-            child: _overlay(p: p),
+            // 浮层自己也吃点击：框内（含可滚动的正文、计时、波形）都不是
+            // 「框外」，点它们不能把这一轮关掉。带空 onTap 是给手势竞技场
+            // 一个赢家 —— 光靠 opaque 只影响命中测试，不参与竞争。
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {},
+              child: _overlay(p: p),
+            ),
           ),
         ],
       ],
     );
+  }
+
+  /// 点浮层外面：关掉识别框，这一段不要了。
+  ///
+  /// 与 [_cancelTurn] 的差别只在反馈：说过话才提示「已取消」。一个字都没出
+  /// 就点掉（比如按错了麦克风）是很常见的动作，每次都弹一句反而吵。
+  Future<void> _dismissByTapOutside() async {
+    if (_activeSide == null) return;
+    final hadText = _draftText.isNotEmpty;
+    await _cancelTurn();
+    if (!hadText || !mounted) return;
+    showProtoToast(context, context.t('face.cancelled'));
   }
 
   /// 录音浮层：起步态只给波纹，出字后换成「小波形 + 计时 + 正文」。

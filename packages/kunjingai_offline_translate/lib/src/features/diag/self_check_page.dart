@@ -1,4 +1,6 @@
-import 'dart:io' show Platform;
+import 'dart:async';
+import 'dart:io' show File, Platform;
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -7,6 +9,7 @@ import 'package:flutter/services.dart';
 import '../../api/kunjingai_platform.dart';
 import '../../app/tokens.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../engine/asr/asr_service.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
@@ -38,6 +41,11 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
   List<_Section> _sections = const [];
   String _logTail = '';
 
+  /// ASR 实测单独一组：它的耗时常在 10 秒以上（加载 750 MB 模型），
+  /// 不能塞进 [_run] 把整个自检页卡住。
+  bool _asrBusy = false;
+  List<_Row> _asrRows = const [];
+
   @override
   void initState() {
     super.initState();
@@ -67,6 +75,13 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     final ram = await _call(_system, 'totalRamMb');
     env.add(_row('物理内存', ram is int ? '$ram MB' : '探不到（${ram ?? 'null'}）',
         warn: !(ram is int && ram > 0)));
+
+    // 本进程占用。与「物理内存」不是一回事：前者是 jetsam 的判据（XR 上约
+    // 1.2~1.5 GB 就会被 SIGKILL），后者只是机器总容量。ASR 加载前后的差值
+    // 才是模型真实吃的内存。
+    final foot = await _call(_system, 'memFootprintMb');
+    env.add(_row('进程占用', foot is int && foot > 0 ? '$foot MB' : '探不到（${foot ?? 'null'}）',
+        warn: !(foot is int && foot > 0)));
 
     final free = await _call(_system, 'freeBytes');
     env.add(_row('可用存储',
@@ -129,10 +144,17 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
 
   static String _tail(String s, int n) => s.length <= n ? s : s.substring(s.length - n);
 
+  /// 长文本截断。自检页每行是「左标签 + 右值」的两列布局，长文本会把行撑得
+  /// 很高、且右对齐后首行只剩几个字，反而看不清。要全文就点「复制」。
+  static String _clip(String s, [int n = 42]) {
+    final one = s.replaceAll('\n', ' ');
+    return one.length <= n ? one : '${one.substring(0, n)}…';
+  }
+
   /// 返回结果或抛出/失败的文字；用于「值探不到」与「通道没注册」两种场景。
-  Future<Object?> _call(MethodChannel ch, String method) async {
+  Future<Object?> _call(MethodChannel ch, String method, [Map<String, Object?>? args]) async {
     try {
-      return await ch.invokeMethod<Object?>(method);
+      return await ch.invokeMethod<Object?>(method, args);
     } on MissingPluginException {
       return null;
     } on PlatformException catch (e) {
@@ -140,6 +162,17 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     } catch (e) {
       return 'exc:$e';
     }
+  }
+
+  /// 当前进程占用（MB）；探不到返回 -1。
+  Future<int> _footprint() async {
+    final v = await _call(_system, 'memFootprintMb');
+    return v is int ? v : -1;
+  }
+
+  /// 写一条**同步**落盘日志。iOS 上被 jetsam 杀掉时，这是唯一能留下的证据。
+  Future<void> _logSync(String text) async {
+    await _call(_system, 'appendDiagLog', {'text': text, 'sync': true});
   }
 
   /// 通道探测：区分「通道没注册」与「注册了但没这个方法」。
@@ -169,6 +202,12 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
         b.writeln('${r.k}: ${r.v}');
       }
     }
+    if (_asrRows.isNotEmpty) {
+      b.writeln('\n【ASR 实测】');
+      for (final r in _asrRows) {
+        b.writeln('${r.k}: ${r.v}');
+      }
+    }
     b.writeln('\n【日志尾部】\n$_logTail');
     return b.toString();
   }
@@ -195,53 +234,31 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
                       ),
                     ),
                   for (final s in _sections) ...[
-                    Padding(
-                      padding: const EdgeInsets.only(top: 14, bottom: 6),
-                      child: Text(s.title,
-                          style: TextStyle(color: p.t3, fontSize: 12, letterSpacing: 0.5)),
-                    ),
+                    _sectionTitle(p, s.title),
+                    _rowsCard(p, s.rows),
+                  ],
+                  // ASR 实测：单独一组。它耗时 10 秒以上，而且在这条线上
+                  // **可能就是压垮进程的那一下**，所以不和其余检查挤在一起。
+                  _sectionTitle(p, 'ASR 实测'),
+                  if (_asrRows.isEmpty)
                     Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                       decoration: BoxDecoration(
                         color: p.card,
                         border: Border.all(color: p.line),
                         borderRadius: BorderRadius.circular(14),
                       ),
-                      child: Column(
-                        children: [
-                          for (var i = 0; i < s.rows.length; i++)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-                              decoration: BoxDecoration(
-                                border: i == s.rows.length - 1
-                                    ? null
-                                    : Border(bottom: BorderSide(color: p.line)),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    flex: 2,
-                                    child: Text(s.rows[i].k,
-                                        style: TextStyle(color: p.t2, fontSize: 12)),
-                                  ),
-                                  Expanded(
-                                    flex: 3,
-                                    child: Text(
-                                      s.rows[i].v,
-                                      textAlign: TextAlign.right,
-                                      style: TextStyle(
-                                        color: s.rows[i].warn ? p.accent : p.t1,
-                                        fontSize: 12,
-                                        fontFeatures: const [FontFeature.tabularFigures()],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                        ],
+                      child: Text(
+                        _asrBusy
+                            ? '测试中…（加载约 10 秒，界面不动是正常的）'
+                            : '尚未测试。点下面按钮会真加载模型并跑一次推理。',
+                        style: TextStyle(color: p.t3, fontSize: 12),
                       ),
-                    ),
-                  ],
+                    )
+                  else
+                    _rowsCard(p, _asrRows),
+                  const SizedBox(height: 10),
+                  _btn(_asrBusy ? '测试中…' : '跑 ASR 实测', _asrBusy ? null : _probeAsr),
                   const SizedBox(height: 16),
                   Row(
                     children: [
@@ -289,7 +306,56 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     );
   }
 
-  Widget _btn(String label, VoidCallback onTap, {bool primary = false}) {
+  Widget _sectionTitle(Palette p, String title) => Padding(
+        padding: const EdgeInsets.only(top: 14, bottom: 6),
+        child: Text(title,
+            style: TextStyle(color: p.t3, fontSize: 12, letterSpacing: 0.5)),
+      );
+
+  Widget _rowsCard(Palette p, List<_Row> rows) {
+    return Container(
+      decoration: BoxDecoration(
+        color: p.card,
+        border: Border.all(color: p.line),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: Column(
+        children: [
+          for (var i = 0; i < rows.length; i++)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              decoration: BoxDecoration(
+                border: i == rows.length - 1
+                    ? null
+                    : Border(bottom: BorderSide(color: p.line)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: 2,
+                    child: Text(rows[i].k, style: TextStyle(color: p.t2, fontSize: 12)),
+                  ),
+                  Expanded(
+                    flex: 3,
+                    child: Text(
+                      rows[i].v,
+                      textAlign: TextAlign.right,
+                      style: TextStyle(
+                        color: rows[i].warn ? p.accent : p.t1,
+                        fontSize: 12,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _btn(String label, VoidCallback? onTap, {bool primary = false}) {
     final p = Tokens.of(context);
     return GestureDetector(
       onTap: _running ? null : onTap,
@@ -325,6 +391,136 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     if (!mounted) return;
     setState(() => _logTail = '');
     showProtoToast(context, context.t('diag.logCleared'));
+  }
+
+  /// ASR 实测：模型在不在 → 加载耗时与内存增额 → 推理 RTF 与内存峰值。
+  ///
+  /// **为什么每段开始前都要写一条同步日志**：iOS 上这条链路最可能的失败形态
+  /// 不是抛异常，而是加载到一半被 jetsam **SIGKILL** —— 没有异常、没有
+  /// `didReceiveMemoryWarning`、TestFlight 也看不到崩溃（它不是 crash）。
+  /// 那种情况下页面上什么都留不下，只有崩溃前落盘的那一行能说明死在哪一段。
+  /// 所以这里用 [_logSync] 而不是普通日志。
+  Future<void> _probeAsr() async {
+    if (_asrBusy) return;
+    setState(() {
+      _asrBusy = true;
+      _asrRows = const [];
+    });
+
+    final rows = <_Row>[];
+    void flush() {
+      if (mounted) setState(() => _asrRows = List.of(rows));
+    }
+
+    final asr = AsrService.instance;
+    try {
+      // ---- 1. 模型在盘？----
+      // 这一项先查：iOS 的资源包走 M2b 的后台会话下载，是最新打通的链路，
+      // 「一个字都没下下来」比「下下来跑不动」更常见。
+      final dir = await asr.resolveModelDir();
+      if (dir == null) {
+        rows.add(_row('模型', '不在盘上（${asr.issue}）', warn: true));
+        flush();
+        await _logSync('ASR 实测中止：模型不在盘（${asr.issue}）');
+        return;
+      }
+      var bytes = 0;
+      var enc = '?';
+      await for (final e in dir.list(followLinks: false)) {
+        if (e is! File) continue;
+        bytes += await e.length();
+        if (e.path.endsWith(AsrService.dynEncoderFile)) enc = 'dyn';
+        if (e.path.endsWith(AsrService.fixedEncoderFile)) enc = 'fixed';
+      }
+      rows.add(_row('模型', '${(bytes / 1048576).toStringAsFixed(0)} MB · encoder=$enc'));
+      flush();
+
+      // ---- 2. 加载 ----
+      if (asr.ready) {
+        rows.add(_row('加载', '已在内存（前次会话加载过）'));
+        flush();
+      } else {
+        final before = await _footprint();
+        await _logSync('ASR 加载开始 footprint=${before}MB');
+        final sw = Stopwatch()..start();
+        await asr.warmUp();
+        sw.stop();
+        final after = await _footprint();
+        await _logSync('ASR 加载完成 ${sw.elapsedMilliseconds}ms footprint=${after}MB');
+        rows.add(_row(
+          '加载',
+          asr.ready
+              ? '${(sw.elapsedMilliseconds / 1000).toStringAsFixed(1)} s · 内存 +${after - before} MB'
+              : '失败（${asr.issue}）',
+          warn: !asr.ready,
+        ));
+        flush();
+        if (!asr.ready) return;
+      }
+
+      // ---- 3. 推理 + 峰值采样 ----
+      // 峰值只能在**跑的时候**采：ORT 的内存池、KV 缓存都在 run 期间涨，
+      // 结束后不一定立刻回落。所以边跑边抽，同时记录结束后的值 —— 两者差距大
+      // 说明有没释放的原生张量（`present_*` 就是要手动 dispose 的那批）。
+      var peak = await _footprint();
+      final ticker = Timer.periodic(const Duration(milliseconds: 200), (_) async {
+        final m = await _footprint();
+        if (m > peak) peak = m;
+      });
+
+      const secs = 3;
+      final pcm = _probePcm(seconds: secs);
+      final sw = Stopwatch()..start();
+      final r = await asr.engine.transcribe(pcm, maxTokens: 24);
+      sw.stop();
+      ticker.cancel();
+      final after = await _footprint();
+
+      final rtf = sw.elapsedMilliseconds / (secs * 1000);
+      rows.add(_row(
+        '推理',
+        '${secs}s 音频 → ${(sw.elapsedMilliseconds / 1000).toStringAsFixed(2)} s'
+            ' · RTF ${rtf.toStringAsFixed(2)}',
+        // RTF≥1 表示识别比说话还慢，实时同传根本追不上；0.6 起就该警惕。
+        warn: rtf > 0.6,
+      ));
+      rows.add(_row(
+        '内存峰值',
+        '$peak MB（结束后 $after MB）',
+        // XR 是 3 GB 机型，单进程额度约 1.2~1.5 GB，超了直接 SIGKILL。
+        warn: peak > 1200,
+      ));
+      rows.add(_row('识别输出', r.text.isEmpty ? '（空）' : _clip(r.text)));
+      await _logSync(
+        'ASR 实测 peak=${peak}MB rtf=${rtf.toStringAsFixed(2)} tail=${after}MB tokens=${r.tokens}',
+      );
+    } catch (e) {
+      // 例如 ORT 建会话失败（图与权重不匹配）、内存不足抛错 —— 这些是**能捕获**的
+      // 那一类，能拿到文字就说明还有救。
+      rows.add(_row('异常', '$e', warn: true));
+      await _logSync('ASR 实测异常: $e');
+    } finally {
+      flush();
+      if (mounted) setState(() => _asrBusy = false);
+    }
+  }
+
+  /// 探针音频：低幅双音（约 -34 dBFS），与引擎自带预热信号同款。
+  ///
+  /// 不能用全零：mel 会对 `log(0)` 出 -inf，而且全静音会被裁成极少帧，等于只测了
+  /// 个空壳。低幅正弦够被当成「有声」，帧数也够 encoder 真跑一遍。
+  ///
+  /// 注意它测的是**性能**（RTF / 内存），不是识别准确率 —— 双音当然识别不出词。
+  static Float32List _probePcm({int seconds = 3}) {
+    const rate = 16000;
+    final n = rate * seconds;
+    final pcm = Float32List(n);
+    for (var i = 0; i < n; i++) {
+      final t = i / rate;
+      pcm[i] = 0.02 * math.sin(2 * math.pi * 440 * t) +
+          0.01 * math.sin(2 * math.pi * 1200 * t);
+    }
+    return pcm;
   }
 }
 

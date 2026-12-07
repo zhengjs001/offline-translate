@@ -19,11 +19,21 @@ import 'package:record/record.dart';
 /// 本来就该走不同通道。所以这里明确放弃耳机麦克风，改用手机麦，保住耳机播
 /// 放。真要用户自己的声音进耳机麦，那是通话场景，不该走这条路。
 ///
-/// ## iOS
+/// ## iOS：**不能**加 `defaultToSpeaker`（听译）
 ///
-/// record 的默认 categoryOptions 里带 `defaultToSpeaker`，它会让播放也从手机
-/// 扬声器出（`playAndRecord` 的默认路由是听筒，这个选项把它改成外放）。对
-/// 「戴耳机听译文」是反的，所以这里只保留蓝牙相关选项。
+/// 直觉上「`playAndRecord` 默认走听筒，加上它才能外放」是对的，但对听译是反的。
+/// Apple 官方文档写得很硬：
+///
+/// > audio is **always** routed to the speaker rather than the receiver,
+/// > **even when other accessories, such as headphones and wireless Bluetooth
+/// > headphones, are in use**. When using this option, the system doesn't honor
+/// > user gestures … the route remains to the built-in mic and speaker.
+///
+/// 也就是说它是个**强制覆盖**，不是「没有其他路由时兜底」。加上它，用户戴着
+/// 蓝牙耳机听同传，译文也从手机扬声器外放、耳机里一片安静 —— 同传的主场景
+/// （手机放桌上录对方、自己戴耳机听译文）直接废掉。
+///
+/// 面对面场景相反，那里必须外放，所以单独用 [kFaceRecordConfig]。
 const RecordConfig kSpeechRecordConfig = RecordConfig(
   encoder: AudioEncoder.pcm16bits,
   sampleRate: 16000,
@@ -42,8 +52,35 @@ const RecordConfig kSpeechRecordConfig = RecordConfig(
   ),
 );
 
-/// 听译的文件回退路径（流式录音不可用的机型）：只换编码，蓝牙策略必须一致，
-/// 否则同一台机器上「流式能听到、回退路径听不到」。
+/// 面对面翻译专用：与 [kSpeechRecordConfig] 唯一的差别是**强制外放**。
+///
+/// 为什么这里必须加 `defaultToSpeaker`：面对面是两个人对着同一台手机，
+/// 译文得让对面听见。`playAndRecord` 的默认输出是听筒（贴耳朵那个小喇叭），
+/// 不外放等于只有持机的人能听到一点漏音。
+///
+/// 这里也就接受了它的副作用 ——「即使插着耳机也强制走扬声器」在面对面场景是
+/// **想要的**：这个模式本就不该戴耳机用（戴了对面听不见）。
+///
+/// 反过来，[kSpeechRecordConfig] 绝不能用这份配置，原因见上面的注释。
+const RecordConfig kFaceRecordConfig = RecordConfig(
+  encoder: AudioEncoder.pcm16bits,
+  sampleRate: 16000,
+  numChannels: 1,
+  androidConfig: AndroidRecordConfig(
+    manageBluetooth: false,
+    audioManagerMode: AudioManagerMode.modeNormal,
+  ),
+  iosConfig: IosRecordConfig(
+    categoryOptions: [
+      IosAudioCategoryOption.defaultToSpeaker,
+      IosAudioCategoryOption.allowBluetooth,
+      IosAudioCategoryOption.allowBluetoothA2DP,
+    ],
+  ),
+);
+
+/// 听译的文件回退路径（流式录音不可用的机型）：只换编码，蓝牙与路由策略
+/// 必须与 [kSpeechRecordConfig] 一致，否则同一台机器上「流式能听到、回退路径听不到」。
 const RecordConfig kSpeechFileRecordConfig = RecordConfig(
   encoder: AudioEncoder.wav,
   sampleRate: 16000,

@@ -3,6 +3,7 @@ import Foundation
 import Photos
 import SystemConfiguration
 import UIKit
+import Darwin
 
 /// `kunjingai/system` 通道的 iOS 实现。
 ///
@@ -19,6 +20,9 @@ import UIKit
 ///
 /// 另加三个**只有 iOS 用**的诊断方法（`readDiagLog` / `clearDiagLog` /
 /// `diagPath`），因为这条线看不到控制台日志。
+///
+/// 再加一个 `memFootprintMb`（本进程 `phys_footprint`）：安卓没有对应物，
+/// 它是 iOS 上判断「模型吃不吃得下」的唯一依据，见方法内注释。
 ///
 /// **不实现 `FlutterPlugin` 协议**：`FlutterPlugin` 要求
 /// `static func register(with registrar:)`，而这里需要的是「拿 messenger 自己
@@ -50,6 +54,21 @@ public class SystemBridge: NSObject {
       DiagLog.Info("system.totalRamMb -> \(mb)")
       result(mb)
 
+    // 本进程当前占用（MB）。**这是 ASR 能否在 XR 上活下来的唯一实测依据。**
+    //
+    // `totalRamMb` 只能说明机器有 3 GB，但 iOS 不是「物理内存用满才杀」：
+    // jetsam 盯的是本进程的 `phys_footprint`（≈ Xcode 内存报表 / Instruments
+    // 里那个数），iPhone XR 这类 3 GB 机型给单个 App 的额度大致在 1.2~1.5 GB，
+    // 超了直接 SIGKILL —— 没有 didReceiveMemoryWarning，也没有 Java 那样的
+    // OOM 异常，Dart 侧看不到任何异常，表现就是「跑着跑着 App 没了」。
+    //
+    // 所以自检页在每次 ASR/TTS 前后各取一次这个值，差值才是模型真实吃的内存；
+    // 拿 totalRamMb 去估算会严重低估（模型 600 MB + onnx 工作区 + KV 缓存）。
+    case "memFootprintMb":
+      let mb = Self.footprintMb()
+      DiagLog.Info("system.memFootprintMb -> \(mb)")
+      result(mb)
+
     case "rxBytes":
       let v = Self.receivedBytes()
       result(v)
@@ -72,6 +91,23 @@ public class SystemBridge: NSObject {
 
     case "readDiagLog":
       result(DiagLog.read())
+
+    /// Dart 侧写日志。`sync: true` 走 [DiagLog.Fatal]（写完才返回），用于
+    /// 「下一条日志可能永远写不出来」的场合 —— 典型是加载 ASR 前打点，
+    /// 若被 jetsam 杀掉，重启读日志能看到最后一行是「开始加载」。
+    case "appendDiagLog":
+      let args = call.arguments as? [String: Any]
+      let text = (args?["text"] as? String) ?? ""
+      if text.isEmpty {
+        result(nil)
+        return
+      }
+      if args?["sync"] as? Bool == true {
+        DiagLog.Fatal(text)
+      } else {
+        DiagLog.Info(text)
+      }
+      result(nil)
 
     case "clearDiagLog":
       DiagLog.clear()
@@ -110,6 +146,25 @@ public class SystemBridge: NSObject {
   /// 而 `index` 里的机型门槛按 4500/6000 写，判断逻辑不用改。
   private static func totalRamMb() -> Int {
     Int(ProcessInfo.processInfo.physicalMemory / 1024 / 1024)
+  }
+
+  /// 本进程的 `phys_footprint`（MB），失败返回 -1。
+  ///
+  /// 为什么不用 `task_basic_info.resident_size`：那是 RSS，把共享内存页也算进来，
+  /// 且**不含 GPU / IOKit 映射**。jetsam 判的是 footprint —— 一个被 mmap 但从未
+  /// 触碰的大模型文件，RSS 可能很小而 footprint 早已爆掉。调内存就得看同一个数。
+  private static func footprintMb() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+    )
+    let kr = withUnsafeMutablePointer(to: &info) { p -> kern_return_t in
+      p.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { q in
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), q, &count)
+      }
+    }
+    guard kr == KERN_SUCCESS else { return -1 }
+    return Int(info.phys_footprint / 1024 / 1024)
   }
 
   // MARK: - 存储

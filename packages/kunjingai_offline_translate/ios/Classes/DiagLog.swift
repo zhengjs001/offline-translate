@@ -47,6 +47,37 @@ final class DiagLog {
   static func Warn(_ text: String) { log("W", text) }
   static func Error(_ text: String) { log("E", text) }
 
+  /// **同步**落盘的一条日志，用于「下一行可能永远写不出来」的场合。
+  ///
+  /// 普通 [Info]/[Warn]/[Error] 走 `queue.async` —— 好处是不阻塞调用方，代价是
+  /// 进程被 **SIGKILL** 时队列里还没写的全丢。而 iOS 上最要紧的那类崩溃恰恰
+  /// 是 SIGKILL：ASR 模型把内存顶到 jetsam 阈值，系统直接杀，没有异常、
+  /// 没有 `didReceiveMemoryWarning`、也没有 TestFlight 崩溃日志（它不是 crash）。
+  ///
+  /// 所以「开始加载 ASR」这类自杀式操作之前必须用这个：写完才返回，保证重启后
+  /// 日志最后一行就是现场。用 `queue.sync` 而不是 `barrier` —— 后者只保证顺序，
+  /// 不保证返回时已落盘。
+  static func Fatal(_ text: String) {
+    shared.queue.sync {
+      guard let url = shared.url else { return }
+      let line = "\(shared.fmt.string(from: Date())) [F] \(text)\n"
+      guard let data = line.data(using: .utf8) else { return }
+      // 这里刻意不做轮转：Fatal 一次会话最多几十行，为了它多读一遍 2 MB 文件
+      // 反而拖慢「马上要死的进程」。
+      if !FileManager.default.fileExists(atPath: url.path) {
+        FileManager.default.createFile(atPath: url.path, contents: data)
+        return
+      }
+      if let handle = try? FileHandle(forWritingTo: url) {
+        defer { try? handle.close() }
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
+        // SIGKILL 前不一定有机会 close/flush，显式同步一次。
+        try? handle.synchronize()
+      }
+    }
+  }
+
   private static func log(_ level: String, _ text: String) {
     shared.queue.async {
       guard let url = shared.url else { return }
