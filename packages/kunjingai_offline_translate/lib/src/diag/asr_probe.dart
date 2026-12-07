@@ -28,11 +28,14 @@ import '../engine/asr/asr_service.dart';
 ///
 /// ## 输出格式
 ///
-/// 与自检页那套**同一口径**，日志里是这三行：
+/// 与自检页那套**同一口径**，日志里是这样一串：
 /// ```
-/// [F] 自动自检 触发（startup）
-/// [F] ASR 加载完成 5929ms footprint=989MB
-/// [F] ASR 实测 peak=1020MB rtf=0.53 tail=1033MB tokens=3
+/// [F] 自动自检 触发（startup） rounds=20
+/// [F] ASR 加载完成 6184ms footprint=970MB
+/// [F] ASR 加载分解 scan=0ms probe=0ms encoder=791ms decoder=4240ms ...
+/// [F] ASR 轮次 1/20 peak=1034MB tail=1035MB rtf=0.54 tokens=3
+/// ...
+/// [F] ASR 多轮汇总 rounds=20 peak首=1034MB peak末=... tail增长=+...MB rtf均=0.54
 /// ```
 /// 改动探针逻辑时**两处一起改**（另一处是 `self_check_page._probeAsr`），
 /// 否则页面显示和日志会对不上。
@@ -70,7 +73,15 @@ class AutoAsrProbe {
     }
   }
 
+  /// 默认跑几轮推理。20 轮 ≈ 40 秒，够看出「收敛还是线性爬」。
+  static const defaultRounds = 20;
+
   /// 有触发文件就跑一次，没有就立刻返回。**永远不抛异常**。
+  ///
+  /// 触发文件的内容可以带参数，一行一个 `key=value`：
+  /// ```
+  /// rounds=20
+  /// ```
   static Future<void> maybeRun() async {
     if (_ranThisLaunch) return;
     _ranThisLaunch = true;
@@ -78,16 +89,30 @@ class AutoAsrProbe {
       final docs = await getApplicationDocumentsDirectory();
       final trigger = File('${docs.path}/$triggerFile');
       if (!await trigger.exists()) return;
-      // 先删再跑：一次触发只对应一次实测。否则每次冷启动都重跑一遍 6 秒的加载。
+      // 先读参数再删：一次触发只对应一次实测，否则每次冷启动都重跑。
+      var rounds = defaultRounds;
+      try {
+        final body = await trigger.readAsString();
+        for (final line in body.split('\n')) {
+          final t = line.trim();
+          if (!t.contains('=')) continue;
+          final kv = t.split('=');
+          if (kv.length != 2 || kv[0].trim() != 'rounds') continue;
+          final n = int.tryParse(kv[1].trim());
+          if (n != null && n > 0) rounds = n > 50 ? 50 : n;
+        }
+      } catch (_) {
+        // 读不出内容（空文件 / 编码问题）就用默认值，不影响触发本身。
+      }
       await trigger.delete();
-      await log('自动自检 触发（startup）');
-      await _run();
+      await log('自动自检 触发（startup） rounds=$rounds');
+      await _run(rounds);
     } catch (e) {
       await log('自动自检 异常: $e');
     }
   }
 
-  static Future<void> _run() async {
+  static Future<void> _run(int rounds) async {
     final asr = AsrService.instance;
     final dir = await asr.resolveModelDir();
     if (dir == null) {
@@ -116,25 +141,51 @@ class AutoAsrProbe {
         return;
       }
 
-      // 边跑边采峰值：ORT 的内存池、KV 缓存在 run 期间涨，结束后不一定立刻回落。
+      // 逐轮跑同一段音频，看内存是**收敛**还是**线性爬**。
+      //
+      // 为什么要多轮：单次实测量到的是「一次推理的成本」，量不到「一百次之后还剩多少」。
+      // 听译是长跑（连续几百轮），而 2026-12-07 的量测里已经看到苗头 ——
+      // 同进程第二次推理的峰值比第一次高 42 MB，结束后也没回落。
+      // 如果这是每轮都涨，半小时后必然撞 jetsam；如果第二轮就平了，那只是内存池扩容。
+      //
+      // 每轮都同步落盘（`sync: true`）：真爬上去被 SIGKILL 时，最后一行就是现场。
       const secs = 3;
-      var peak = await footprintMb();
-      var busy = true;
-      final ticker = Timer.periodic(const Duration(milliseconds: 200), (_) async {
-        if (!busy) return;
-        final m = await footprintMb();
-        if (m > peak) peak = m;
-      });
       final pcm = _probePcm(seconds: secs);
-      final infer = Stopwatch()..start();
-      final r = await asr.engine.transcribe(pcm, maxTokens: 24);
-      infer.stop();
-      busy = false;
-      ticker.cancel();
-      final tail = await footprintMb();
-      final rtf = infer.elapsedMilliseconds / (secs * 1000);
-      await log('ASR 实测 peak=${peak}MB rtf=${rtf.toStringAsFixed(2)} '
-          'tail=${tail}MB tokens=${r.tokens} dir=${(bytes / 1048576).toStringAsFixed(0)}MB');
+      final peaks = <int>[];
+      final tails = <int>[];
+      final rtfs = <double>[];
+      final total = Stopwatch()..start();
+      for (var i = 1; i <= rounds; i++) {
+        // 边跑边采峰值：ORT 的内存池、KV 缓存在 run 期间涨，结束后不一定立刻回落。
+        var peak = await footprintMb();
+        var busy = true;
+        final ticker = Timer.periodic(const Duration(milliseconds: 200), (_) async {
+          if (!busy) return;
+          final m = await footprintMb();
+          if (m > peak) peak = m;
+        });
+        final infer = Stopwatch()..start();
+        final r = await asr.engine.transcribe(pcm, maxTokens: 24);
+        infer.stop();
+        busy = false;
+        ticker.cancel();
+        final tail = await footprintMb();
+        if (tail > peak) peak = tail;
+        final rtf = infer.elapsedMilliseconds / (secs * 1000);
+        peaks.add(peak);
+        tails.add(tail);
+        rtfs.add(rtf);
+        await log('ASR 轮次 $i/$rounds peak=${peak}MB tail=${tail}MB '
+            'rtf=${rtf.toStringAsFixed(2)} tokens=${r.tokens}');
+      }
+      total.stop();
+      final growth = tails.last - tails.first;
+      await log('ASR 多轮汇总 rounds=$rounds '
+          'peak首=${peaks.first}MB peak末=${peaks.last}MB peak最高=${peaks.reduce(math.max)}MB '
+          'tail首=${tails.first}MB tail末=${tails.last}MB tail增长=${growth >= 0 ? '+' : ''}${growth}MB '
+          'rtf均=${(rtfs.reduce((a, b) => a + b) / rtfs.length).toStringAsFixed(2)} '
+          '总耗时=${(total.elapsedMilliseconds / 1000).toStringAsFixed(1)}s '
+          'dir=${(bytes / 1048576).toStringAsFixed(0)}MB');
     } catch (e) {
       await log('ASR 实测异常: $e');
     }
