@@ -36,7 +36,11 @@ on:
       - 'ios-*'
 
 env:
-  EXPORT_METHOD: ${{ github.event.inputs.export_method || 'adhoc' }}
+  # tag `ios-tf-*` 是「出 TestFlight 包」的快捷通道：纯 git 操作即可触发，不用网页点
+  # workflow_dispatch（本机没有 gh CLI，取 GCM 里的 token 调 API 又时好时坏）。
+  # 其余 `ios-*` tag 与手动触发保持原行为（默认 adhoc）。
+  EXPORT_METHOD: ${{ github.event.inputs.export_method || (startsWith(github.ref, 'refs/tags/ios-tf') && 'appstore') || 'adhoc' }}
+  UPLOAD_TESTFLIGHT: ${{ github.event.inputs.upload_testflight || (startsWith(github.ref, 'refs/tags/ios-tf') && 'true') || 'false' }}
 
 jobs:
   build:
@@ -171,7 +175,7 @@ jobs:
           retention-days: 1
 
       - name: Upload to TestFlight
-        if: ${{ github.event.inputs.upload_testflight == 'true' && (github.event.inputs.export_method == 'appstore' || github.event.inputs.signing_mode == 'auto') }}
+        if: ${{ env.UPLOAD_TESTFLIGHT == 'true' && (env.EXPORT_METHOD == 'appstore' || github.event.inputs.signing_mode == 'auto') }}
         env:
           ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
