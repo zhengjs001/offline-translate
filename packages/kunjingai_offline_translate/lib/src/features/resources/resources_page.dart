@@ -530,6 +530,16 @@ class _ResourcesPageState extends State<ResourcesPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PkgProgress(progress: pct / 100, pctText: '$pct%', sizeText: _sizeText(id)),
+          // 上次被强杀 / 崩溃打断：进度不会自己往前，得说清「点了才会继续」。
+          // 用户自己按的暂停不出这句 —— 他知道自己在干什么。
+          if (status == PkgStatus.paused && _state.interrupted(id))
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(
+                context.t('res.interrupted', {'pct': '$pct'}),
+                style: TextStyle(fontSize: 11, color: p.t2),
+              ),
+            ),
           const SizedBox(height: 10),
           Row(children: [
             _Btn(

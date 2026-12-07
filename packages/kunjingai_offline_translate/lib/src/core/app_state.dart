@@ -640,6 +640,20 @@ class AppState extends ChangeNotifier {
     if (changed) notifyListeners();
   }
 
+  /// 回到前台：把界面上的数字拉回真值。
+  ///
+  /// 后台期间 Dart isolate 是冻住的（iOS 直接被系统挂起），`changes` 流一条
+  /// 事件都收不到，界面就停在切走那一刻。而下载其实还在跑：
+  ///   * iOS —— 系统守护进程在跑后台会话，只有 `bgState` 知道真实进度；
+  ///   * 安卓 —— 前台服务在跑，磁盘上的 `.part` 已经涨了。
+  ///
+  /// 只补进度，不判完成（那是 [reconcilePackages] 的事，要走 SHA 校验）。
+  Future<void> onAppResumed() async {
+    final dl = _downloader;
+    if (dl == null) return;
+    await dl.reconcileNative();
+  }
+
   /// 由使用方（听译页）上报「这个包在磁盘上不完整」，把 UI 与引擎一起退回 idle。
   ///
   /// 场景：资源页读的是持久化标记，写着「占用 917 MB、已是最新」；听译页读的是
@@ -1106,6 +1120,15 @@ class AppState extends ChangeNotifier {
     _pkgs[id] = PkgStatus.paused;
     _downloader?.pause(_taskId(id));
     notifyListeners();
+  }
+
+  /// 这个包上次是被强杀 / 崩溃打断的（而不是用户自己按的暂停）。
+  ///
+  /// 只用来换文案：两种情况都能续传，但「上次被杀」不主动点一下永远不会动，
+  /// 得催；「已暂停」是用户自己按的，不该再催他。
+  bool interrupted(String uiId) {
+    final t = _downloader?.task(_taskId(uiId));
+    return t != null && t.interrupted;
   }
 
   void resume(String id) {

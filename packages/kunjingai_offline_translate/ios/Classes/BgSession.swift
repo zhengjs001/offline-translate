@@ -43,6 +43,11 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
   private var taskIds: [Int: String] = [:]
   private var active = 0
   private var lastFlush = Date.distantPast
+  /// 每个文件上一次往 Dart 推事件的时间。`didWriteData` 一秒能来几十次，
+  /// 每次都过通道会把主线程打成瓶颈，500 ms 足够界面动起来。
+  private var lastEmit: [String: Date] = [:]
+  /// 是否已把系统侧在途任务重新挂回内存表（见 [reattach]）。
+  private var didReattach = false
   /// 系统给的 completionHandler：**必须等所有事件都交付完再调**，调早了系统会
   /// 认为我们处理完了并可能立刻挂起 App，剩下的事件就丢了。
   private var pendingCompletion: (() -> Void)?
@@ -67,17 +72,53 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     cfg.waitsForConnectivity = true
     session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     DiagLog.Info("bgsession: 会话就绪，队列 \(order.count) 项，active=\(active)")
+    reattach()
+  }
+
+  /// 把「系统侧还在跑的任务」重新挂回内存表。
+  ///
+  /// 必须做：`taskIds` 只在内存里，App 被杀重启后这张表是空的。系统侧的下载
+  /// 仍在继续（这正是后台会话的意义），但回调回来时按 `taskIdentifier` 找不到
+  /// 对应的文件 —— 表现为「下完了却没人认领、Dart 永远等不到终态」。
+  ///
+  /// 靠 `taskDescription` 把 id 随任务一起存进系统，重启后按它对回来。
+  private func reattach() {
+    session.getAllTasks { [weak self] tasks in
+      guard let self = self else { return }
+      self.lock.lock()
+      var matched = 0
+      for t in tasks {
+        guard let id = t.taskDescription, self.items[id] != nil else { continue }
+        self.taskIds[t.taskIdentifier] = id
+        self.items[id]?.state = "running"
+        // 进度按 0 起算也无所谓：Dart 侧用自己的对账值取 max，不会倒退。
+        matched += 1
+      }
+      if matched > self.active { self.active = matched }
+      self.didReattach = true
+      let a = self.active
+      self.lock.unlock()
+      if matched > 0 {
+        DiagLog.Info("bgsession: 重启后挂回 \(matched) 个在途任务 active=\(a)")
+      }
+      self.persist()
+    }
   }
 
   // MARK: - 对 Dart 的接口
 
   /// 交一批文件给系统去下。返回 `{queued, skipped, active}`。
   ///
-  /// 已完成的（状态 done 或目标文件已存在）直接跳过 —— Dart 会在下一轮自己校验
-  /// SHA，这里只做最粗的「别重复下」。
+  /// 幂等：**同一个 id 在途时不再建第二个任务**。Dart 侧「点继续」会把整包文件
+  /// 重新交一遍，而其中可能有一个正在系统里跑（重启后挂回来的那种），重复建
+  /// 任务会让同一个目标文件被两个任务先后写，白烧一遍流量。
+  ///
+  /// 已完成的（目标文件已存在）也跳过 —— Dart 会在下一轮自己校验 SHA，
+  /// 这里只做最粗的「别重复下」。
   func enqueue(_ files: [[String: Any]]) -> [String: Any] {
     var queued = 0
     var skipped = 0
+    var started: [String] = []
 
     lock.lock()
     for f in files {
@@ -86,7 +127,12 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
             let dest = f["dest"] as? String,
             URL(string: urlStr) != nil else { continue }
 
-      if items[id]?.state == "done" || FileManager.default.fileExists(atPath: dest) {
+      let st = items[id]?.state ?? ""
+      if st == "running" || st == "queued" {
+        skipped += 1
+        continue
+      }
+      if FileManager.default.fileExists(atPath: dest) {
         skipped += 1
         continue
       }
@@ -95,10 +141,16 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
 
       guard let url = URL(string: urlStr) else { continue }
       let task = session.downloadTask(with: url)
+      // 关键：id 跟着任务进系统。App 被杀重启后靠它把回调对回文件（见 reattach）。
+      task.taskDescription = id
       taskIds[task.taskIdentifier] = id
       active += 1
       items[id]?.state = "running"
       task.resume()
+      started.append(id)
+      // enqueue 是 Debug 级噪音，只在这里给 Dart 发一条「已排队」，
+      // 让界面立刻从 0% 动起来，不必等第一个网络 chunk。
+      emit(id, force: true)
       queued += 1
     }
     let a = active
@@ -109,14 +161,34 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
       Self.ensureAuthOnce()
       BgBridge.postStart("正在后台下载资源（\(queued) 个文件）")
     }
-    DiagLog.Info("bgsession.enqueue queued=\(queued) skipped=\(skipped) active=\(a)")
-    return ["queued": queued, "skipped": skipped, "active": a]
+    DiagLog.Info("bgsession.enqueue queued=\(queued) skipped=\(skipped) active=\(a) "
+      + "reattach=\(didReattach)")
+    return ["queued": queued, "skipped": skipped, "active": a, "ids": started]
   }
 
-  /// 全部取消（用户点取消 / 清缓存）。已完成的不动。
-  func cancelAll() {
+  /// 取消下载。传 ids 只取消这些文件；不传（或空）取消全部。
+  ///
+  /// 为什么要支持按 id：用户可能只暂停其中一个包，而其它包还在后台下 ——
+  /// 一刀切 cancelAll 会把别人的进度一起废掉。
+  ///
+  /// 不在这里改 `items` 状态：`cancel()` 会走 `didCompleteWithError`，
+  /// 由回调统一置 failed + error=cancelled，避免两处写同一份状态。
+  func cancel(ids: [String]) {
+    let target = Set(ids)
     session.getAllTasks { tasks in
-      for t in tasks { t.cancel() }
+      for t in tasks {
+        if target.isEmpty {
+          t.cancel()
+        } else if let d = t.taskDescription, target.contains(d) {
+          t.cancel()
+        }
+      }
+    }
+    if !target.isEmpty {
+      // 按 id 取消：状态交给回调改（cancel() 会回 didCompleteWithError，error=cancelled），
+      // 这里不能顺手把 active/内存表清了 —— 其它文件还在跑。
+      DiagLog.Info("bgsession.cancel \(target.count) 个文件")
+      return
     }
     lock.lock()
     for id in order {
@@ -194,6 +266,8 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     // 而这个文件只是给「App 被杀后对账」用的，2 秒精度足够。
     let due = Date().timeIntervalSince(lastFlush) >= 2
     if due { lastFlush = Date() }
+    // 推给 Dart 的节奏独立于落盘：界面 500 ms 动一次，文件 2 s 写一次。
+    if let id = id { emit(id, force: false) }
     lock.unlock()
     if due { persist() }
   }
@@ -230,6 +304,7 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     }
     lock.lock()
     items[taskId] = item
+    emit(taskId, force: true)
     lock.unlock()
     completeOne(taskId: taskId)
   }
@@ -245,12 +320,16 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     if let id = id, var it = items[id] {
       it.state = "failed"
       // 上滑强杀 / 系统回收时的错误码没有参考价值，归一成 net，外层只看「没下完」。
-      it.error = "net"
+      // 用户主动暂停 / 取消要单独标出来：那不是失败，别把它算进「有几个文件没下完」，
+      // 也别为它弹完成通知。
+      let ns = error as NSError
+      it.error = ns.code == NSURLErrorCancelled ? "cancelled" : "net"
       items[id] = it
+      emit(id, force: true)
     }
     lock.unlock()
     if let id = id {
-      DiagLog.Warn("bgsession: \(id) 失败 \(error.localizedDescription)")
+      DiagLog.Warn("bgsession: \(id) 结束 \(error.localizedDescription)")
       completeOne(taskId: id)
     }
   }
@@ -277,7 +356,11 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
       return it.state == "done" || it.state == "failed"
     }
     let doneCount = order.filter { items[$0]?.state == "done" }.count
-    let failCount = order.filter { items[$0]?.state == "failed" }.count
+    // 用户暂停 / 取消不算「没下完」：那会在他自己按暂停后弹一条失败通知。
+    let failCount = order.filter {
+      guard let it = items[$0] else { return false }
+      return it.state == "failed" && it.error != "cancelled"
+    }.count
     lock.unlock()
 
     persist()
@@ -291,6 +374,27 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
       BgBridge.postDone("有 \(failCount) 个文件没下完，打开应用继续")
     }
     DiagLog.Info("bgsession: 队列结束 done=\(doneCount) failed=\(failCount)")
+  }
+
+  /// 把某个文件的最新状态推给 Dart。**调用前必须已持有 `lock`**（NSLock 不可重入，
+  /// 这里再取一次会死锁）。真正过通道的动作丢到主线程，避免在回调线程上碰 UI 通道。
+  private func emit(_ id: String, force: Bool) {
+    guard let it = items[id] else { return }
+    if !force {
+      let now = Date()
+      if now.timeIntervalSince(lastEmit[id] ?? .distantPast) < 0.5 { return }
+      lastEmit[id] = now
+    }
+    let payload: [String: Any] = [
+      "id": it.id,
+      "done": it.done,
+      "total": it.total,
+      "state": it.state,
+      "error": it.error,
+    ]
+    DispatchQueue.main.async {
+      BgBridge.emitFile(payload)
+    }
   }
 
   private static func ensureAuthOnce() {

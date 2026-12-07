@@ -12,7 +12,8 @@ import UserNotifications
 /// iOS 没有等价物。`beginBackgroundTask` 只买到**几十秒**（`backgroundTimeRemaining`
 /// 实测常在 30~180 s），到点系统就把进程挂起 —— 挂起期间 Dart isolate 冻住，
 /// `HttpClient` 一个字节都读不到。想「真后台」只有一条路：把下载搬进
-/// `URLSessionConfiguration.background`，由系统守护进程接管（见 M2b 待定项）。
+/// `URLSessionConfiguration.background`，由系统守护进程接管 —— 这件事已由
+/// [BgSession] 落地（M2b），这里只留保活 + 通知。
 ///
 /// 所以这里做的是**尽力而为的三件事**，不假装能后台下完 450 MB：
 ///   1. 用 `beginBackgroundTask` 争取宽限时间，短下载（几十 MB）切出去也能下完；
@@ -33,6 +34,8 @@ import UserNotifications
 public class BgBridge {
   /// 与安卓逐字一致（`KunjingAiPlugin.kt:59`）。Dart 侧只认字符串。
   static let channelName = "kunjingai/bg"
+  /// 回调方向（原生 → Dart）：`file` 方法带 `{id, done, total, state, error}`。
+  static let eventsName = "kunjingai/bg/events"
 
   /// 通知标识。用前缀而不是固定 id：以后要发别的通知时能按前缀批量撤。
   static let notifId = "kunjingai.download.done"
@@ -51,6 +54,10 @@ public class BgBridge {
 
   private static var shared: BgBridge?
   private static var channel: FlutterMethodChannel?
+  /// 回调方向通道（原生 → Dart）。**与 `kunjingai/bg` 分开**：那条通道已经被
+  /// Dart 的 `DownloadForeground.installRouteChannel` 装了 handler，一个通道只能
+  /// 一个 handler，再往同一条上装就把「点通知回资源页」顶掉了。
+  private static var eventsChannel: FlutterMethodChannel?
 
   private var bgTask: UIBackgroundTaskIdentifier = .invalid
   private var pendingRoute: String?
@@ -63,11 +70,22 @@ public class BgBridge {
     let ch = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
     ch.setMethodCallHandler { call, result in bridge.handle(call, result) }
     channel = ch
+    // 只用来往回发，不需要 handler；建出来是为了持久持有（每次调用现建也行，
+    // 但持有更省，且能避免「同一批事件各自建通道」的连接抖动）。
+    eventsChannel = FlutterMethodChannel(name: eventsName, binaryMessenger: messenger)
     shared = bridge
     // 必须在启动早期就接管 delegate：冷启动点通知时，系统在
     // `didFinishLaunching` 之后立刻回调，晚一步就收不到这次点击了。
     NotificationRouter.install()
     DiagLog.Info("bg: 通道已注册（保活 + 完成通知；iOS 不支持长时后台下载）")
+  }
+
+  /// 把一个文件的进度 / 终态发给 Dart（由 `BgSession` 调）。
+  ///
+  /// 主线程调用：`FlutterMethodChannel.invokeMethod` 不能从任意后台队列直接进。
+  static func emitFile(_ payload: [String: Any]) {
+    guard let ch = eventsChannel else { return }
+    ch.invokeMethod("file", arguments: payload)
   }
 
   /// 通知被点击 / 冷启动由通知拉起时，由 [NotificationRouter] 调进来。
@@ -110,7 +128,10 @@ public class BgBridge {
       result(BgSession.shared.enqueue(files))
 
     case "bgCancel":
-      BgSession.shared.cancelAll()
+      // 带 ids = 只停这几个文件；不带 = 全停。用户暂停其中一个包时，
+      // 其它包还在后台下，一刀切会把别人的进度一起废掉。
+      let ids = (call.arguments as? [String: Any])?["ids"] as? [String] ?? []
+      BgSession.shared.cancel(ids: ids)
       result(nil)
 
     case "finish":

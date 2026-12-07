@@ -1,0 +1,160 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+
+/// 一条后台下载事件（原生 → Dart）。
+class NativeFileEvent {
+  final String id;
+  final int done;
+  final int total;
+
+  /// `running` / `done` / `failed`
+  final String state;
+  final String error;
+
+  const NativeFileEvent({
+    required this.id,
+    required this.done,
+    required this.total,
+    required this.state,
+    required this.error,
+  });
+
+  /// 终态：Dart 侧可以据此结束等待、去校验与落盘。
+  bool get terminal => state == 'done' || state == 'failed';
+
+  @override
+  String toString() => 'NativeFileEvent($id, $state, $done/$total, $error)';
+}
+
+/// iOS 后台传输：把「一个 URL → 一个落盘文件」交给系统的后台会话。
+///
+/// 为什么要独立一个类而不是塞进 `DownloadForeground`：那个类只负责
+/// 「保活 + 通知」，与字节流无关；这个类负责真正的传输，且只在 iOS 存在。
+/// 混在一起会让安卓侧凭空多出一个用不到的依赖。
+///
+/// **两个通道**：
+///   * `kunjingai/bg`（调用方向：Dart → 原生）——`bgEnqueue` / `bgCancel` / `bgState`；
+///   * `kunjingai/bg/events`（回调方向：原生 → Dart）——每个文件的进度与终态。
+///
+/// 为什么不复用 `kunjingai/bg` 做回调：那条通道已经被
+/// `DownloadForeground.installRouteChannel` 装了 handler，一个通道只能有一个
+/// handler，再装就把「点通知回资源页」顶掉了。
+class NativeBgTransfer {
+  static const channelName = 'kunjingai/bg';
+  static const eventsName = 'kunjingai/bg/events';
+
+  /// 只有 iOS 有后台会话实现。桌面 / 测试 / 安卓都走原来的 `HttpClient`。
+  static bool get available => !kIsWeb && Platform.isIOS;
+
+  /// 原生侧认的文件标识：`<包 id>|<包内相对路径>`。
+  ///
+  /// **必须稳定**：这个串跟着 `taskDescription` 进系统，App 被杀重启后原生靠它
+  /// 把回调对回文件。所以不要掺时间戳 / 随机数 / 会话号。
+  ///
+  /// 用 `|` 分隔而不是 `/`：包内路径本身就带 `/`，拆不回来。
+  static String fileId(String taskId, String path) => '$taskId|$path';
+
+  final MethodChannel _channel;
+  final MethodChannel _events;
+  final StreamController<NativeFileEvent> _ctrl =
+      StreamController<NativeFileEvent>.broadcast();
+  final Map<String, Completer<NativeFileEvent>> _waiters = {};
+  bool _installed = false;
+
+  NativeBgTransfer({MethodChannel? channel, MethodChannel? events})
+      : _channel = channel ?? const MethodChannel(channelName),
+        _events = events ?? const MethodChannel(eventsName);
+
+  Stream<NativeFileEvent> get events => _ctrl.stream;
+
+  /// 装回调监听。**只装一次**：重复 `setMethodCallHandler` 会丢掉前一个。
+  void install() {
+    if (_installed) return;
+    _installed = true;
+    _events.setMethodCallHandler((call) async {
+      if (call.method != 'file') return null;
+      final a = call.arguments as Map?;
+      if (a == null) return null;
+      final e = _parse(a);
+      if (e == null) return null;
+      _ctrl.add(e);
+      if (e.terminal) _resolve(e);
+      return null;
+    });
+  }
+
+  /// 预约某个文件的结果。
+  ///
+  /// **必须在 `enqueue` 之前调**：原生可能在下完的同一毫秒就发事件，
+  /// 先发后收会让这个 Future 永远等不到（表现为「下载完成了但界面卡在 99%」）。
+  Completer<NativeFileEvent> expect(String id) {
+    // 顺手兜一手「装监听」：漏装的话事件全丢，表现是下载永远卡在 0%，
+    // 而且不报错 —— 这种静默失败不值得依赖调用方的自觉。
+    install();
+    final c = Completer<NativeFileEvent>();
+    _waiters[id] = c;
+    return c;
+  }
+
+  Future<Map<String, dynamic>> enqueue(List<Map<String, String>> files) async {
+    final r = await _channel.invokeMethod<Map>('bgEnqueue', {'files': files});
+    return (r ?? const <String, dynamic>{}).cast<String, dynamic>();
+  }
+
+  /// 取消。传 [ids] 只停这些文件，不传（或空）全停。
+  ///
+  /// 为什么要能按 id 停：用户可能只暂停其中一个包，别的包还在后台下，
+  /// 一刀切会把它们的进度一起废掉。
+  Future<void> cancel({List<String>? ids}) async {
+    try {
+      await _channel.invokeMethod<void>('bgCancel', {'ids': ids ?? const <String>[]});
+    } catch (_) {
+      // 通道不可用不该让「取消」失败。
+    }
+  }
+
+  /// 拉一次原生真值。回前台 / 冷启动对账用 —— 后台期间 Dart 被冻住，
+  /// 它自己记的字节数一定落后，只有原生知道真实进度。
+  Future<Map<String, dynamic>> snapshot() async {
+    final r = await _channel.invokeMethod<Map>('bgState');
+    return (r ?? const <String, dynamic>{}).cast<String, dynamic>();
+  }
+
+  /// 用快照补齐还没等到的事件。
+  ///
+  /// 场景：App 在后台被冻住时原生下完了，事件推不过来（Dart 不跑）；
+  /// 回前台后靠这次快照把「其实早就完成了」补上，否则任务会永远停在 downloading。
+  void drainWaiters(List<dynamic> tasks) {
+    for (final raw in tasks) {
+      if (raw is! Map) continue;
+      final e = _parse(raw);
+      if (e == null || !e.terminal) continue;
+      _resolve(e);
+    }
+  }
+
+  void dispose() {
+    _waiters.clear();
+    _ctrl.close();
+  }
+
+  void _resolve(NativeFileEvent e) {
+    final c = _waiters.remove(e.id);
+    if (c != null && !c.isCompleted) c.complete(e);
+  }
+
+  NativeFileEvent? _parse(Map raw) {
+    final id = raw['id'];
+    if (id is! String || id.isEmpty) return null;
+    return NativeFileEvent(
+      id: id,
+      done: (raw['done'] as num?)?.toInt() ?? 0,
+      total: (raw['total'] as num?)?.toInt() ?? 0,
+      state: '${raw['state'] ?? ''}',
+      error: '${raw['error'] ?? ''}',
+    );
+  }
+}

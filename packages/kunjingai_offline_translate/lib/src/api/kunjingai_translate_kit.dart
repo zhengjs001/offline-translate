@@ -14,6 +14,7 @@ import '../core/l10n/app_strings.dart';
 import '../core/prefs.dart';
 import '../engine/legacy_migration.dart';
 import '../engine/model_downloader.dart';
+import '../engine/native_bg_transfer.dart';
 import '../engine/package_index.dart';
 import 'kunjingai_config.dart';
 import 'kunjingai_platform.dart';
@@ -126,9 +127,18 @@ class KunjingAiTranslateKit {
       LegacyMigration.reclaimAsrEncoder(modelsDir).ignore();
 
       // 通知走 AppState 的统一出口：大包和语种下载共用一条通知，谁在跑显示谁。
+      //
+      // iOS 额外挂上传输层：450 MB 的包靠 `beginBackgroundTask` 只买到几十秒，
+      // 真「后台下完」必须把传输交给系统的 background URLSession（见 BgSession）。
+      // 其它平台传 null，保持原来的 HttpClient + Range 续传。
+      final bgTransfer =
+          NativeBgTransfer.available ? NativeBgTransfer() : null;
+      bgTransfer?.install();
+
       final downloader = ModelDownloader(
         rootDir: modelsDir,
         noticeSink: state.pkgNoticeSink,
+        bgTransfer: bgTransfer,
       );
 
       // 机型内存要在选包之前拿到：同一个包 id 有多个档位变体（int8 / int8g），
@@ -196,7 +206,10 @@ class KunjingAiTranslateKit {
     if (s == null) {
       throw StateError('还没装配：请先 `await KunjingAiTranslateKit.initialize()`。');
     }
-    return AppScope(state: s, child: _LocaleSync(child: child));
+    return AppScope(
+      state: s,
+      child: _LifecycleSync(state: s, child: _LocaleSync(child: child)),
+    );
   }
 
   /// SDK 支持的界面语言，直接填进宿主 `MaterialApp.supportedLocales`。
@@ -379,6 +392,47 @@ class _LocaleSyncState extends State<_LocaleSync> {
       // 「build 期间不能 setState」。
       AppScope.of(context).syncDefaultLangPair(code);
     });
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
+}
+
+/// 前后台切换的挂载点：回前台时对一次下载进度。
+///
+/// 为什么挂在 widget 树上，而不是 `initialize()` 里 `addObserver`：SDK 可能
+/// 在同一进程里被装多次（客户热重启 / 测试重复装配），挂在树上随 widget
+/// 生命周期来去，不会留下野 observer；`initialize()` 里加的没人摘得掉。
+class _LifecycleSync extends StatefulWidget {
+  const _LifecycleSync({required this.state, required this.child});
+
+  final AppState state;
+  final Widget child;
+
+  @override
+  State<_LifecycleSync> createState() => _LifecycleSyncState();
+}
+
+class _LifecycleSyncState extends State<_LifecycleSync>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // 后台期间 iOS 由系统守护进程替我们下，Dart 一个事件都收不到 —— 回前台
+    // 必须主动拉一次原生快照，否则进度条停在切走那一刻，用户以为卡死了。
+    unawaited(widget.state.onAppResumed());
   }
 
   @override

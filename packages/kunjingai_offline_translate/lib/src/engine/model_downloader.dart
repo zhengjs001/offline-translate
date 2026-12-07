@@ -6,6 +6,7 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
 import '../core/download_foreground.dart';
+import 'native_bg_transfer.dart';
 import 'package_manifest.dart';
 import 'package_unpacker.dart';
 
@@ -66,6 +67,12 @@ class DlTask {
   /// 包内文件清单；为空表示「尚未拉 manifest」（多文件包在 start 时才拉）。
   List<DlFile> files;
 
+  /// 上次是被强杀 / 崩溃打断的，而不是用户主动暂停。
+  ///
+  /// 只影响 UI 文案（「上次中断（已下 62%），点继续」vs「已暂停」），不影响续传
+  /// 本身 —— 两种态的续传路径完全一样。用户自己按暂停后不该看到「上次中断」。
+  bool interrupted;
+
   DlTask({
     required this.id,
     required this.url,
@@ -74,6 +81,7 @@ class DlTask {
     this.state = DlState.idle,
     this.receivedBytes = 0,
     this.error,
+    this.interrupted = false,
     List<DlFile> files = const [],
   }) : files = List<DlFile>.of(files);
 
@@ -93,6 +101,7 @@ class DlTask {
         'state': state.name,
         'receivedBytes': receivedBytes,
         'error': error,
+        if (interrupted) 'interrupted': true,
         if (files.isNotEmpty) 'files': files.map((f) => f.toJson()).toList(),
       };
 
@@ -106,6 +115,7 @@ class DlTask {
         state: state,
         receivedBytes: receivedBytes,
         error: error,
+        interrupted: interrupted,
         files: files,
       );
 
@@ -120,6 +130,7 @@ class DlTask {
         ),
         receivedBytes: (j['receivedBytes'] as num?)?.toInt() ?? 0,
         error: j['error'] as String?,
+        interrupted: j['interrupted'] == true,
         files: ((j['files'] as List?) ?? const [])
             .map((e) => DlFile.fromJson((e as Map).cast<String, dynamic>()))
             .toList(),
@@ -162,19 +173,28 @@ class ModelDownloader {
     HttpClient? client,
     ManifestFetcher? manifestFetcher,
     DownloadNoticeSink? noticeSink,
+    NativeBgTransfer? bgTransfer,
     this.noticeThrottle = const Duration(milliseconds: 700),
     this.stallTimeout = const Duration(seconds: 30),
     this.maxRetries = 2,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
         _fetcher = manifestFetcher ?? ManifestFetcher(client: client),
-        _noticeSink = noticeSink ?? const SystemDownloadNoticeSink();
+        _noticeSink = noticeSink ?? const SystemDownloadNoticeSink(),
+        _bg = bgTransfer;
 
   /// 模型落盘根目录（App 私有目录）。
   final Directory rootDir;
   final HttpClient _client;
   final ManifestFetcher _fetcher;
   final DownloadNoticeSink _noticeSink;
+
+  /// iOS 后台传输（M2b）。**只有 iOS 注入**，其它平台为 null，走原 `HttpClient`。
+  ///
+  /// 为什么抽成「整包交给原生」而不是「把 HttpClient 的 chunk 转给原生」：
+  /// iOS 的后台会话是系统守护进程在跑，App 挂起后 Dart isolate 是冻住的，
+  /// 根本没有 chunk 可转 —— 想让 450 MB 在后台下完，传输必须整体在原生侧。
+  final NativeBgTransfer? _bg;
 
   /// 往前台服务推状态的最小间隔。
   ///
@@ -310,6 +330,7 @@ class ModelDownloader {
     t.state = DlState.idle;
     t.receivedBytes = 0;
     t.error = null;
+    t.interrupted = false;
     _emit(t);
     unawaited(_persist());
   }
@@ -400,8 +421,11 @@ class ModelDownloader {
           continue;
         }
         // 崩溃 / 杀进程留下的活跃态，恢复为可续传的 paused。
+        // 顺手打上 interrupted：UI 要能区分「用户暂停」和「上次被杀了」——
+        // 后者不主动点一下永远不会继续，文案得催他。
         if (t.state == DlState.downloading || t.state == DlState.verifying) {
           t.state = DlState.paused;
+          t.interrupted = true;
         }
         // 最终文件在则视为完成（防御：状态文件与磁盘不一致）。
         if (t.isMultiFile) {
@@ -431,11 +455,19 @@ class ModelDownloader {
         }
         // 磁盘真值校正：状态文件里的 receivedBytes 会落后于分片实际大小
         // （persist 有节流），不校正会让重启后的百分比明显偏低。
-        if (t.state != DlState.done) {
+        //
+        // **例外：iOS 后台下载**。它的字节写进的是系统侧的临时文件，磁盘上
+        // 阶段只有一个空目录，校正会把「已下 62%」抹成 0 —— 那正是要展示给
+        // 用户看的数字。真实进度由 [reconcileNative] 从原生快照补。
+        final fromSystem = _bg != null && t.isMultiFile && t.interrupted;
+        if (t.state != DlState.done && !fromSystem) {
           final onDisk = await _bytesOnDisk(t);
           t.receivedBytes = onDisk;
           // 分片被系统清理 / 用户清缓存：别再假装还留着断点。
-          if (onDisk <= 0 && t.state == DlState.paused) t.state = DlState.idle;
+          if (onDisk <= 0 && t.state == DlState.paused) {
+            t.state = DlState.idle;
+            t.interrupted = false;
+          }
         }
         _tasks[t.id] = t;
       }
@@ -443,6 +475,66 @@ class ModelDownloader {
       // 损坏的持久化文件：丢弃，从空开始；不阻塞启动。
     }
   }
+
+  /// 用原生快照对账（M2b，只在 iOS 有原生传输时有效）。
+  ///
+  /// 两个时机调：冷启动 [restore] 之后、App 回到前台。后台期间 Dart isolate
+  /// 是冻住的，它记的字节数一定落后；而原生那边可能已经下完、甚至已经把文件
+  /// 搬到目标路径。不拉这一次，界面就会一直停在切后台那一刻的百分比。
+  ///
+  /// **只补进度、不改终态**：包算不算下完要过 Dart 的 SHA 校验 + 解包，
+  /// 这里只把数字对齐，收尾仍交给 [start]。
+  Future<void> reconcileNative() async {
+    final bg = _bg;
+    if (bg == null) return;
+    Map<String, dynamic> snap;
+    try {
+      snap = await bg.snapshot();
+    } catch (_) {
+      return;
+    }
+    final list = (snap['nativeTasks'] as List?) ?? const [];
+    // 先把「其实早就完成」的等待者放掉，否则下载协程会一直等到用户手动暂停。
+    bg.drainWaiters(list);
+
+    final touched = <DlTask>[];
+    for (final raw in list) {
+      if (raw is! Map) continue;
+      final nid = raw['id'];
+      if (nid is! String) continue;
+      final sep = nid.indexOf('|');
+      if (sep <= 0) continue;
+      final t = _tasks[nid.substring(0, sep)];
+      if (t == null || !t.isMultiFile) continue;
+      final state = '${raw['state'] ?? ''}';
+      if (state == 'failed') continue;
+
+      final idx = t.files.indexWhere((f) => f.path == nid.substring(sep + 1));
+      if (idx < 0) continue;
+
+      // 前面已完整落盘的文件算底数，再叠加原生报的这个文件已下字节。
+      var base = 0;
+      for (var i = 0; i < idx; i++) {
+        final pf = fileOf(t.id, t.files[i].path);
+        if (await pf.exists() && await pf.length() == t.files[i].size) {
+          base += t.files[i].size;
+        }
+      }
+      final got = (raw['done'] as num?)?.toInt() ?? 0;
+      final cand = state == 'done' ? base + t.files[idx].size : base + got;
+      if (cand <= t.receivedBytes) continue;
+      t.receivedBytes = t.totalBytes > 0 && cand > t.totalBytes
+          ? t.totalBytes
+          : cand;
+      touched.add(t);
+    }
+    if (touched.isEmpty) return;
+    for (final t in touched) {
+      _emit(t);
+    }
+    await _persist();
+  }
+
 
   /// 任务当前在磁盘上真正落了多少字节（已完成文件 + 首个未完成文件的分片）。
   ///
@@ -569,6 +661,9 @@ class ModelDownloader {
     _runners[id]?.cancelled = true;
     t.state = DlState.downloading;
     t.error = null;
+    // 用户点过一次「继续」，「上次中断」就不该再挂着 —— 否则下到一半又断电
+    // 之后，文案会一直说「上次中断」而实际上这次也在下。
+    t.interrupted = false;
     _emit(t);
     await _persist();
 
@@ -672,7 +767,9 @@ class ModelDownloader {
         continue;
       }
 
-      final ok = await _downloadOneFile(t, f, part, finalFile, runner, baseBytes: completed);
+      final ok = _bg != null
+          ? await _downloadOneFileNative(t, f, finalFile, runner, baseBytes: completed)
+          : await _downloadOneFile(t, f, part, finalFile, runner, baseBytes: completed);
       if (!ok) return;
       completed += f.size;
       t.receivedBytes = completed;
@@ -756,6 +853,141 @@ class ModelDownloader {
           );
           await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
       }
+    }
+  }
+
+  /// 用 iOS 后台会话下载单个文件（M2b）。
+  ///
+  /// 与 [HttpClient] 路线**语义不同**，不是简单换个实现：
+  ///   * 原生只写「目标文件」，没有 `.part` —— 后台会话做不到边收边写，
+  ///     所以失败就是整文件重下（要不要再试由 [maxRetries] 定）；
+  ///   * SHA 校验、落盘判断仍留在 Dart：校验权不能交给原生，否则原生搬错文件
+  ///     我们也发现不了；
+  ///   * 原生每 500 ms 推一次进度，界面观感和前台下载一致。
+  ///
+  /// 为什么必须轮询 `runner`：用户按暂停时原生那条连接还在跑，只能主动
+  /// `bgCancel(ids)` 停掉；靠 `await` 一个 Future 是等不到这个信号的。
+  Future<bool> _downloadOneFileNative(
+    DlTask t,
+    DlFile f,
+    File finalFile,
+    _Runner runner, {
+    required int baseBytes,
+  }) async {
+    final bg = _bg!;
+    final nid = NativeBgTransfer.fileId(t.id, f.path);
+    final url = t.url.resolve(f.path).toString();
+
+    for (var attempt = 0;; attempt++) {
+      if (runner.cancelled || runner.paused) return false;
+
+      // 内容不符的旧文件（换音色那种「尺寸不变、内容变了」）必须先删：
+      // 原生见到目标文件存在就直接跳过，留着会让它「排队成功但永远没事件」。
+      if (await finalFile.exists()) await _tryDelete(finalFile);
+
+      // **必须先预约再投递**：下完的同一毫秒事件就可能回来，后订阅会漏，
+      // 表现就是「文件下好了、界面永远停在 0%」。
+      final waiter = bg.expect(nid);
+      final sub = bg.events.where((e) => e.id == nid).listen((e) {
+        final done = baseBytes + e.done;
+        if (done <= t.receivedBytes) return;
+        t.receivedBytes =
+            (t.totalBytes > 0 && done > t.totalBytes) ? t.totalBytes : done;
+        _emit(t);
+      });
+
+      try {
+        await bg.enqueue([
+          {'id': nid, 'url': url, 'dest': finalFile.path},
+        ]);
+      } catch (_) {
+        await sub.cancel();
+        t.state = DlState.failed;
+        t.error = 'bg_channel';
+        _emit(t);
+        await _persist();
+        return false;
+      }
+
+      // 它可能在我们投递之前就已经下完了（被杀重启后系统早搬好了文件）：
+      // 补一刀对账，否则这个 Future 会一直等到用户手动暂停。
+      try {
+        final snap = await bg.snapshot();
+        bg.drainWaiters((snap['nativeTasks'] as List?) ?? const []);
+      } catch (_) {}
+
+      NativeFileEvent? ev;
+      while (ev == null) {
+        ev = await Future.any<NativeFileEvent?>([
+          waiter.future,
+          Future<NativeFileEvent?>.delayed(
+            const Duration(milliseconds: 500),
+            () => null,
+          ),
+        ]);
+        if (ev != null) break;
+        if (!runner.cancelled && !runner.paused) continue;
+
+        await bg.cancel(ids: [nid]);
+        await sub.cancel();
+        t.state = runner.paused ? DlState.paused : DlState.idle;
+        // 原生分片随系统临时文件一起丢，进度只剩前面已完整的那些文件。
+        t.receivedBytes = baseBytes;
+        t.error = null;
+        if (runner.cancelled) t.interrupted = false;
+        _emit(t);
+        await _persist();
+        return false;
+      }
+      await sub.cancel();
+
+      if (ev.state != 'done') {
+        // 我们自己停的（暂停 / 取消）不该进重试，见上面分支；这里是系统侧
+        // 真的失败了（断网、签名过期、搬运失败）。
+        if (runner.cancelled || runner.paused) return false;
+        final code = ev.error.isEmpty ? 'bg_${ev.state}' : ev.error;
+        if (attempt >= maxRetries) {
+          t.state = DlState.failed;
+          t.error = code;
+          _emit(t);
+          await _persist();
+          return false;
+        }
+        debugPrint(
+          '[download] ${f.path} 后台失败（$code），'
+          '第 ${attempt + 1}/$maxRetries 次整文件重下',
+        );
+        await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
+        continue;
+      }
+
+      // 原生说「下完了」，但校验权在我们手里。
+      t.state = DlState.verifying;
+      _emit(t);
+      var bad = '';
+      if (!await finalFile.exists()) {
+        bad = 'io';
+      } else if (f.size > 0 && await finalFile.length() != f.size) {
+        bad = 'size';
+      } else if (f.sha256.isNotEmpty && !await _shaMatches(finalFile, f.sha256)) {
+        bad = 'sha';
+      }
+      if (bad.isEmpty) {
+        t.state = DlState.downloading;
+        return true;
+      }
+
+      await _tryDelete(finalFile);
+      if (attempt >= maxRetries) {
+        t.state = DlState.failed;
+        t.error = bad;
+        _emit(t);
+        await _persist();
+        return false;
+      }
+      debugPrint('[download] ${f.path} 校验不过（$bad），重下整文件');
+      t.state = DlState.downloading;
+      await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
     }
   }
 
@@ -1063,7 +1295,11 @@ class ModelDownloader {
     if (t == null || t.state != DlState.downloading) return;
     _runners[id]?.paused = true;
     t.state = DlState.paused;
+    // 用户主动暂停，不再算「上次中断」——文案要按他自己按的键说话。
+    t.interrupted = false;
     _emit(t);
+    // 原生那条连接只能主动停；不停的话系统会一直下完再交付，界面却写着「已暂停」。
+    _cancelNative(t);
     unawaited(_persist());
   }
 
@@ -1074,7 +1310,9 @@ class ModelDownloader {
     t.state = DlState.idle;
     t.receivedBytes = 0;
     t.error = null;
+    t.interrupted = false;
     _emit(t);
+    _cancelNative(t);
     unawaited(_cleanupFiles(id));
     unawaited(_persist());
   }
@@ -1084,12 +1322,23 @@ class ModelDownloader {
     final t = _tasks[id];
     if (t == null) return;
     _runners[id]?.cancelled = true;
+    _cancelNative(t);
     await _cleanupFiles(id);
     t.state = DlState.idle;
     t.receivedBytes = 0;
     t.error = null;
+    t.interrupted = false;
     _emit(t);
     await _persist();
+  }
+
+  /// 停掉这个任务在原生侧的在途文件（非 iOS / 非多文件包为空操作）。
+  void _cancelNative(DlTask t) {
+    final bg = _bg;
+    if (bg == null || !t.isMultiFile) return;
+    unawaited(bg.cancel(ids: [
+      for (final f in t.files) NativeBgTransfer.fileId(t.id, f.path),
+    ]));
   }
 
   Future<void> _cleanupFiles(String id) async {
@@ -1125,6 +1374,9 @@ class ModelDownloader {
   }
 
   /// 关闭引擎（取消所有进行中的运行、释放客户端）。
+  ///
+  /// **不取消原生后台任务**：那正是 M2b 要的效果 —— 用户退到后台 / 系统回收
+  /// Dart 侧对象时，450 MB 还得继续下。真要停是 [cancel] / [pause]。
   Future<void> dispose() async {
     for (final r in _runners.values) {
       r.cancelled = true;
@@ -1133,6 +1385,7 @@ class ModelDownloader {
     // 等最后一次落盘完成，否则「刚下完就退出」会丢状态。
     await _writeChain;
     await _changes.close();
+    _bg?.dispose();
     _client.close(force: true);
   }
 }
