@@ -4,7 +4,7 @@ publish_to: 'none'
 
 # SDK 自身版本，与宿主 App 的 versionCode 无关。
 # 客户升级 SDK 只看这一行；宿主 App 的版本号由宿主自己的 pubspec 决定。
-version: 0.1.1
+version: 0.1.2
 
 environment:
   sdk: ^3.13.4

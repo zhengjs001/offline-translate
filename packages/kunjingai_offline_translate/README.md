@@ -4,7 +4,10 @@
 打成一个 Flutter 包。客户 App 加一条依赖、写十行代码，就有离线翻译能力 —— 不需要写原生、
 不需要配路由、不需要往自己的 `AndroidManifest.xml` 抄权限。
 
-**一期仅 Android。** iOS 上所有入口置灰并提示「开发中」，不会崩（详见 `产品需求/doc/09-SDK交付说明.md`）。
+**平台支持（v0.1.2）。** Android 为 8 屏全功能。iOS 已接系统通道（电量 / 网络 / 通知 /
+后台下载保活）与 ML Kit 文字、拍照翻译；**语音两屏（同传 / 面对面）仍置灰并提示「开发中」，
+不会崩** —— 录音与 TTS 通道在 M3/M4 才开放。iOS 侧尚未完成真机全量验收，客户要接 iOS
+请先与我们确认（详见 `产品需求/doc/09-SDK交付说明.md`）。
 
 ---
 
@@ -127,7 +130,7 @@ debugPrint(report);   // 客服让客户截图这一屏，能回答 80% 的报�
 
 ```json
 {
-  "sdkVersion": "0.1.1",
+  "sdkVersion": "0.1.2",
   "platform": "android",
   "platformSupported": true,
   "deviceRamMb": 5867,
@@ -144,7 +147,8 @@ debugPrint(report);   // 客服让客户截图这一屏，能回答 80% 的报�
 
 ## 边界（先说清，免得验收时争议）
 
-- **仅 Android。** iOS 上入口置灰 + 提示，不崩；但功能不可用。
+- **平台能力分两档。** Android：8 屏全功能。iOS：文字 / 拍照可用（走 ML Kit iOS pod，
+  需 Google Play services 等价能力），语音两屏入口置灰 + 提示、不崩；iOS 真机验收尚未完成。
 - **无授权校验。** 本期不带许可证 / 到期 / 包名白名单任何机制。交付即全量可用，靠合同约束。
 - **不导出内部类型。** 包内的 `engine` / `core` / 共享组件一律不外泄，客户只拿到
   `KunjingAiBrand`、`KunjingAiGrid`、`KunjingAiTranslateKit`、`KunjingAiEntryGrid` 与 8 个页面别名。
