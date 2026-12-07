@@ -464,11 +464,19 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
       } else {
         final before = await _footprint();
         await _logSync('ASR 加载开始 footprint=${before}MB');
+        // 逐阶段记耗时：真机上这一步 5~6 秒，只看总时长无法判断该优化谁
+        // （184 MB 的 encoder？149 MB 的 embedding？还是扫盘挑包？）。
+        final stages = <String, int>{};
         final sw = Stopwatch()..start();
-        await asr.warmUp();
+        await asr.warmUp(trace: (stage, ms) => stages[stage] = ms);
         sw.stop();
         final after = await _footprint();
         await _logSync('ASR 加载完成 ${sw.elapsedMilliseconds}ms footprint=${after}MB');
+        if (stages.isNotEmpty) {
+          final detail = stages.entries.map((e) => '${e.key}=${e.value}ms').join(' ');
+          await _logSync('ASR 加载分解 $detail');
+          rows.add(_row('加载分解', detail));
+        }
         rows.add(_row(
           '加载',
           asr.ready

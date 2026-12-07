@@ -57,18 +57,26 @@ class AsrService extends ChangeNotifier {
   bool get broken => _issue == 'broken';
 
   /// 预热模型。并发调用共享同一个 Future，不会重复加载。
-  Future<void> warmUp() {
+  ///
+  /// [trace] 可选：回报各阶段耗时（毫秒），给自检页和「启动即自检」用。
+  /// **只对真正发起加载的那一次有效** —— 后来者拿到的是同一个 Future，
+  /// 加载已经在跑，没有阶段可回报（回调不会补发，调用方别指望一定有值）。
+  Future<void> warmUp({void Function(String stage, int ms)? trace}) {
     if (_ready) return Future<void>.value();
-    return _warm ??= _load().whenComplete(() => _warm = null);
+    return _warm ??= _load(trace).whenComplete(() => _warm = null);
   }
 
-  Future<void> _load() async {
+  Future<void> _load(void Function(String stage, int ms)? trace) async {
     _loading = true;
     notifyListeners();
     try {
+      final sw = Stopwatch()..start();
+      // 这一步不轻：要在候选目录里逐个 stat 文件、判断包是否完整（见 resolveModelDir）。
+      // 900 MB 的包在 iOS 上走一遍就是几百毫秒，不能当成 0 成本。
       final dir = await resolveModelDir();
+      trace?.call('scan', sw.elapsedMilliseconds);
       if (dir == null) return; // 原因已写进 _issue
-      await engine.ensureLoaded(dir.path);
+      await engine.ensureLoaded(dir.path, trace: trace);
       // 建完会话再空跑一次：ORT 的首次 run 要额外付算子 kernel、内存池、
       // 权重页、CPU 升频这几笔，不预热就全压在用户第一句话上。
       //
@@ -78,8 +86,10 @@ class AsrService extends ChangeNotifier {
       //
       // 预热失败不否定「包可用」：加载本身已经成功，真实识别再去暴露问题，
       // 总好过把 1.1GB 的包判成「损坏」逼用户重下。
+      sw.reset();
       try {
         await engine.warmUpInference();
+        trace?.call('warmrun', sw.elapsedMilliseconds);
       } catch (e) {
         debugPrint('[ASR] 预热失败（不影响可用性）: $e');
       }

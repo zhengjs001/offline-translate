@@ -12,6 +12,7 @@ import '../core/device_port.dart';
 import '../core/device_tier.dart';
 import '../core/l10n/app_strings.dart';
 import '../core/prefs.dart';
+import '../diag/asr_probe.dart';
 import '../engine/legacy_migration.dart';
 import '../engine/model_downloader.dart';
 import '../engine/native_bg_transfer.dart';
@@ -177,6 +178,15 @@ class KunjingAiTranslateKit {
           },
         );
       }
+
+      // 调试口：App 容器的 `Documents/auto_probe` 存在时，启动就自动跑一次 ASR 实测。
+      // 没有这个文件时只多一次 `exists()`，正式包里留着也无害。
+      //
+      // 为什么要它：iOS 这边没有调试器、也点不了屏幕（Windows 无 Xcode），
+      // 内存这类要反复量的指标，总不能让用户每次点五步。详见 [AutoAsrProbe]。
+      //
+      // **不 await**：它会加载 900 MB 模型、跑 6 秒，绝不能挡住首屏。
+      unawaited(AutoAsrProbe.maybeRun());
     } catch (_) {
       // 目录不可用等异常：保持「资源未下载」的初始态，保证 App 可用。
     }

@@ -52,6 +52,24 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
   /// 认为我们处理完了并可能立刻挂起 App，剩下的事件就丢了。
   private var pendingCompletion: (() -> Void)?
 
+  /// 「下完了」通知的**批次代次**。每次入队 +1，延后投递时比对代次，
+  /// 代次变了就作废（见 [scheduleDoneNotice]）。
+  private var doneNoticeGen = 0
+
+  /// 延后多久再判定「这一批真的下完了」。取值要大于「文件之间的空档」：
+  /// 真机实测 Dart 逐文件投递的间隔是 20 ms ~ 1.8 s（最大那个 568 MB 的
+  /// decoder 权重会停将近 2 s），6 s 足够把这些空档全部吸收掉。
+  private static let doneNoticeDelay: TimeInterval = 6
+
+  /// App 是否还在前台。
+  ///
+  /// 前台一律不发「下完了」通知：界面里的进度条和完成态都在用户眼前，
+  /// 再往通知中心投一条纯属噪音 —— 而且 `BgBridge` 的 `willPresent` 只挡横幅，
+  /// **挡不住已经投递进去的那条**（2026-12-07 实测：一个包弹出 21 条）。
+  private static var isForeground: Bool {
+    UIApplication.shared.applicationState != .background
+  }
+
   static var storeURL: URL {
     let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
     return dir.appendingPathComponent("bg_tasks.json")
@@ -121,6 +139,8 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     var started: [String] = []
 
     lock.lock()
+    // 这一批之前队列是不是空的：决定要不要发「正在后台下载」。
+    let wasActive = active
     for f in files {
       guard let id = f["id"] as? String,
             let urlStr = f["url"] as? String,
@@ -157,9 +177,16 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     lock.unlock()
 
     persist()
+    // 又来活了：把上一次排队的「下完了」作废。逐文件投递会让队列反复"空一下"，
+    // 不做这一步就是一个包弹十条（见 scheduleDoneNotice）。
+    cancelPendingDoneNotice()
     if queued > 0 {
       Self.ensureAuthOnce()
-      BgBridge.postStart("正在后台下载资源（\(queued) 个文件）")
+      // 「正在后台下载」只在**从零开始**且**不在前台**时发：逐文件投递会把它发十遍，
+      // 而用户正盯着进度条的时候，这条通知纯属打扰。
+      if wasActive == 0 && !Self.isForeground {
+        BgBridge.postStart("正在后台下载资源（\(queued) 个文件）")
+      }
     }
     DiagLog.Info("bgsession.enqueue queued=\(queued) skipped=\(skipped) active=\(a) "
       + "reattach=\(didReattach)")
@@ -364,16 +391,58 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     lock.unlock()
 
     persist()
+    DiagLog.Info("bgsession: 队列结束 done=\(doneCount) failed=\(failCount) active=\(a)")
     guard terminal && a <= 0 else { return }
+    scheduleDoneNotice(doneCount: doneCount, failCount: failCount)
+  }
 
-    BgBridge.removeRunningNotification()
-    if failCount == 0 && doneCount > 0 {
-      BgBridge.postDone("资源已下载完成")
-    } else if failCount > 0 {
-      // 不报「失败」（后台下载失败对用户没有可操作性），只提示回来处理。
-      BgBridge.postDone("有 \(failCount) 个文件没下完，打开应用继续")
+  /// 排一条「下完了」通知，但**延后 [doneNoticeDelay] 秒**才真的投递。
+  ///
+  /// ## 为什么不能立刻发
+  ///
+  /// Dart 是**逐文件**投递的（`ModelDownloader._runMulti` 一次只 `bgEnqueue` 一个文件），
+  /// 所以每下完一个文件，原生这边的队列就"看起来空了"——`terminal && a <= 0` 成立，
+  /// 立刻发通知的结果是：一个 900 MB 的包（10 个文件）弹出 10 条「资源已下载完成」。
+  /// 2026-12-07 真机实测一个包投递了 **21 条**完成通知 + 10 条「下载中」（后者是
+  /// 每个文件入队都发一次造成的），通知中心直接被刷屏。
+  ///
+  /// ## 两把闸
+  ///
+  ///   * **延后 + 代次**：延后窗口里只要又来了一次 `enqueue`，代次就变了，这一次作废；
+  ///   * **前台不发**：界面里本来就看得见，`willPresent` 只挡横幅、挡不住进通知中心。
+  private func scheduleDoneNotice(doneCount: Int, failCount: Int) {
+    guard !Self.isForeground else {
+      DiagLog.Info("bgsession: 前台完成，不发通知 done=\(doneCount) failed=\(failCount)")
+      return
     }
-    DiagLog.Info("bgsession: 队列结束 done=\(doneCount) failed=\(failCount)")
+    let gen = cancelPendingDoneNotice()
+    DispatchQueue.global().asyncAfter(deadline: .now() + Self.doneNoticeDelay) { [weak self] in
+      guard let self = self else { return }
+      self.lock.lock()
+      let stillMine = gen == self.doneNoticeGen && self.active <= 0
+      self.lock.unlock()
+      guard stillMine else {
+        DiagLog.Info("bgsession: 又有文件入队，取消这次完成通知")
+        return
+      }
+      BgBridge.removeRunningNotification()
+      if failCount == 0 && doneCount > 0 {
+        BgBridge.postDone("资源已下载完成")
+      } else if failCount > 0 {
+        // 不报「失败」（后台下载失败对用户没有可操作性），只提示回来处理。
+        BgBridge.postDone("有 \(failCount) 个文件没下完，打开应用继续")
+      }
+    }
+  }
+
+  /// 作废待发的完成通知，返回新的代次。
+  @discardableResult
+  private func cancelPendingDoneNotice() -> Int {
+    lock.lock()
+    doneNoticeGen &+= 1
+    let gen = doneNoticeGen
+    lock.unlock()
+    return gen
   }
 
   /// 把某个文件的最新状态推给 Dart。**调用前必须已持有 `lock`**（NSLock 不可重入，

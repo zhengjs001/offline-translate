@@ -122,24 +122,42 @@ class OnnxAsrEngine {
   bool _dynEncoder = false;
 
   /// 懒加载：首次识别才把 750MB+ 的会话建起来，避免拖慢冷启动。
-  Future<void> ensureLoaded(String modelDir) async {
+  /// 建会话并读齐旁路资源。
+  ///
+  /// [trace] 可选：逐个阶段回报耗时（毫秒）。真机上这一步要 5~6 秒，而「慢在哪」
+  /// 光看总时长是不知道的 —— 是 184 MB 的 encoder、149 MB 的 embedding，
+  /// 还是 tokenizer 的 json 解析？没有分解就只能盲猜。
+  Future<void> ensureLoaded(
+    String modelDir, {
+    void Function(String stage, int ms)? trace,
+  }) async {
     if (_loaded) return;
     _ort = OnnxRuntime();
     final opts = () {
       if (intraOpThreads == null && providers == null) return null;
       return OrtSessionOptions(intraOpNumThreads: intraOpThreads, providers: providers);
     }();
+    final sw = Stopwatch()..start();
     // 动态长度版优先：mel 只算真实帧数，30s 音频的 encoder 从 16.7s 掉到个位数。
     // 老包里没这个文件，自动回退到 fixed（仍按 30 秒算，但至少能跑）。
     final dynPath = '$modelDir/asr_encoder_dyn_int8.onnx';
     _dynEncoder = await File(dynPath).exists();
+    trace?.call('probe', sw.elapsedMilliseconds);
+    sw.reset();
     _encoder = await _ort.createSession(
         _dynEncoder ? dynPath : '$modelDir/asr_encoder_fixed_int8.onnx',
         options: opts);
+    trace?.call('encoder', sw.elapsedMilliseconds);
+    sw.reset();
     _decoder = await _ort.createSession('$modelDir/asr_decoder_int8.onnx', options: opts);
+    trace?.call('decoder', sw.elapsedMilliseconds);
+    sw.reset();
     _mel = WhisperMel();
     _embedding = await TokenEmbedding.load('$modelDir/token_embedding.bin');
+    trace?.call('embedding', sw.elapsedMilliseconds);
+    sw.reset();
     _bpe = BpeDecoder.fromFiles('$modelDir/vocab.json');
+    trace?.call('bpe', sw.elapsedMilliseconds);
     _loaded = true;
   }
 
