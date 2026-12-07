@@ -42,6 +42,13 @@ env:
   EXPORT_METHOD: ${{ github.event.inputs.export_method || (startsWith(github.ref, 'refs/tags/ios-tf') && 'appstore') || 'adhoc' }}
   UPLOAD_TESTFLIGHT: ${{ github.event.inputs.upload_testflight || (startsWith(github.ref, 'refs/tags/ios-tf') && 'true') || 'false' }}
 
+# tag 构建最后会建一个 GitHub Release 挂上 IPA。仓库默认 token 权限若是只读，
+# `softprops/action-gh-release` 会回 403（Resource not accessible by integration），
+# 于是「IPA 构建成功 + TestFlight 上传成功」的运行仍被标成 failed —— 真失败会被淹掉。
+# run #47768972204（tag ios-tf-m3）就是这么误报的。
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-15
