@@ -111,8 +111,13 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     if (bgState is Map) {
       final running = bgState['running'] == true;
       final remain = bgState['remaining'];
-      env.add(_row('下载保活',
-          running ? '在跑（宽限剩 ${remain is num ? remain.toStringAsFixed(0) : '?'} s）' : '未启动'));
+      // remain < 0 = 原生明确告知「前台，没有倒计时」。iOS 的
+      // `backgroundTimeRemaining` 在前台是 DBL_MAX，原生侧已折算成 -1 才吐出来
+      // （原样吐会显示 1.8e308，且 `Int()` 它会让进程 trap，见 BgBridge）。
+      final remainText = remain is num && remain >= 0
+          ? '宽限剩 ${remain.toStringAsFixed(0)} s'
+          : '前台，无倒计时';
+      env.add(_row('下载保活', running ? '在跑（$remainText）' : '未启动'));
       final auth = bgState['notifications'];
       env.add(_row('通知权限', '$auth',
           warn: auth == 'denied' || auth == 'notDetermined'));

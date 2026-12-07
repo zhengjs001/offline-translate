@@ -65,6 +65,31 @@ public class BgBridge {
   private var lastPush = Date.distantPast
   private var lastPct = -1
 
+  // MARK: - 剩余宽限时间（**不要直接 Int() 这个 API**）
+
+  /// 还能在后台跑多少秒；**前台返回 -1**（表示「没有倒计时」，而不是「还剩 0 秒」）。
+  ///
+  /// ## 为什么必须包一层
+  ///
+  /// `UIApplication.backgroundTimeRemaining` 在**前台**返回 `DBL_MAX`（约 1.8e308），
+  /// 不是 0、也不是负数 —— 这是 Apple 的约定。而 Swift 的 `Int(DBL_MAX)` 不是抛异常，
+  /// 是**运行时 trap**：`EXC_BREAKPOINT / SIGTRAP`，进程当场死，连
+  /// `DiagLog` 的 `queue.async` 都来不及落盘。
+  ///
+  /// 2026-12-07 首次在真机上跑通 M2b 后台下载时就是这么崩的：
+  /// `Runner-2026-12-07-145114.ips` 栈顶正是 `BgBridge.handle(_:_:)`，
+  /// `EXC_BREAKPOINT`、信号 `SIGTRAP`，而 `diag.log` 里一条 `bg.start` 都没有 ——
+  /// 因为崩溃就发生在「拼那条日志字符串」的过程中。
+  ///
+  /// 表现极具迷惑性：**只要在前台点下载就必崩**，跟包大小、内存、网络全无关。
+  /// 所以这个类里任何要展示宽限秒数的地方，一律走这里，禁止直接 `Int(...)`。
+  static func bgRemainingSeconds() -> Int {
+    let r = UIApplication.shared.backgroundTimeRemaining
+    // 真·后台宽限实测在 30~180 s 量级；上界取 1e6 足够宽，又离 DBL_MAX 远得离谱。
+    guard r.isFinite, r >= 0, r < 1_000_000 else { return -1 }
+    return Int(r)
+  }
+
   public static func register(messenger: FlutterBinaryMessenger) {
     let bridge = BgBridge()
     let ch = FlutterMethodChannel(name: channelName, binaryMessenger: messenger)
@@ -106,7 +131,7 @@ public class BgBridge {
       let args = call.arguments as? [String: Any] ?? [:]
       Self.ensureAuthOnce()
       let ok = beginTask()
-      DiagLog.Info("bg.start ok=\(ok) 宽限=\(Int(UIApplication.shared.backgroundTimeRemaining))s "
+      DiagLog.Info("bg.start ok=\(ok) 宽限=\(Self.bgRemainingSeconds())s "
         + "text=\(args["text"] as? String ?? "-")")
       // Dart 侧把它当「保活是否起来了」：false 只会让它下次 sync 重试，不影响下载。
       result(ok)
@@ -151,7 +176,9 @@ public class BgBridge {
     case "bgState":
       var state: [String: Any] = [
         "running": bgTask != .invalid,
-        "remaining": Double(UIApplication.shared.backgroundTimeRemaining),
+        // 走 helper：前台时原生值会是 DBL_MAX，原样吐给 Dart 会显示成一串天文数字。
+        // -1 表示「在跑但没有倒计时」，Dart 侧据此换文案。
+        "remaining": Double(Self.bgRemainingSeconds()),
         "notifications": Self.authText(),
       ]
       // M2b：把后台会话的队列与每文件进度一起吐给 Dart —— 回前台 / 冷启动对账用。
@@ -227,8 +254,9 @@ public class BgBridge {
     guard due else { return }
     lastPct = pct
     lastPush = now
-    let left = Int(UIApplication.shared.backgroundTimeRemaining)
-    DiagLog.Info("bg.update \(pct >= 0 ? "\(pct)%" : "?") done=\(done)/\(total) 宽限剩=\(left)s")
+    let left = Self.bgRemainingSeconds()
+    DiagLog.Info("bg.update \(pct >= 0 ? "\(pct)%" : "?") done=\(done)/\(total) "
+      + "宽限剩=\(left < 0 ? "前台无倒计时" : "\(left)s")")
   }
 
   /// 标题用宿主自己的显示名（`CFBundleDisplayName`），不写死「译了么」——
