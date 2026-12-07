@@ -7,18 +7,18 @@
 
 用法：
 
-    python tool/pack_sdk.py                    # 用默认 tag sdk-v1.0.0
+    python tool/pack_sdk.py                    # 默认 tag sdk-v1.0.0，落到「产品需求/」
     python tool/pack_sdk.py --tag sdk-v1.1.0
-    python tool/pack_sdk.py --tag sdk-v1.0.0 --out dist/
+    python tool/pack_sdk.py --tag sdk-v1.0.0 --out dist/   # 想改位置时显式给
     python tool/pack_sdk.py --tag sdk-v1.0.2 --no-docs     # 只出代码包
 
-产物：
+产物（默认落在仓库**外**的 `../产品需求/`，那是交付件归档处；`flutter_app/dist/` 已不再默认）：
 
-    dist/kunjingai_offline_translate-<ver>.zip
+    <产品需求>/kunjingai_offline_translate-<ver>.zip
       ├── README.md                  # 三步接入（客户先看这个）
       ├── docs/08-SDK接入文档.md      # 客户开发照着接（见下「文档」）
       ├── docs/09-SDK交付说明.md      # 商务与验收口径
-      ├── docs/MANIFEST.txt          # 各文档 sha256 + 源路径 + mtime
+      ├── docs/MANIFEST.txt          # 各文档 sha256 + 源路径
       ├── SHA256SUMS.txt             # 逐文件哈希，`sha256sum -c` 可直接验
       ├── pubspec.yaml / lib / android / assets ...
       └── example/                   # 空壳集成工程（零配置证据，不是可跑产物）
@@ -46,6 +46,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent          # flutter_app
 PKG_REL = "packages/kunjingai_offline_translate"
 DEFAULT_TAG = "sdk-v1.0.0"
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)                          # 固定时间戳 → 字节可复现
+
+# 交付件默认归档处：仓库外的 `产品需求/`（与 doc/ 同级，方便随手取包）。
+# 放这儿而不是 `flutter_app/dist/`：dist 是构建产物目录，已被 .gitignore，
+# 客户要的包和「构建缓存」混在一起容易拿错。
+OUT_DIR = REPO_ROOT.parent / "产品需求"
 
 # 随包发布的文档：源在仓库外的 `产品需求/doc/`（见 `出包前必读`）。
 DOC_DIR = REPO_ROOT.parent / "产品需求" / "doc"
@@ -200,7 +205,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tag", default=DEFAULT_TAG, help=f"出包用的 git tag（默认 {DEFAULT_TAG}）")
-    ap.add_argument("--out", type=Path, default=REPO_ROOT / "dist", help="产物目录（默认 flutter_app/dist）")
+    ap.add_argument("--out", type=Path, default=OUT_DIR,
+                    help="产物目录（默认 ../产品需求，交付件归档处；--out dist/ 可改回构建目录）")
     ap.add_argument("--no-docs", dest="docs", action="store_false",
                     help="不把 08/09 文档塞进 docs/（只出代码包）")
     a = ap.parse_args()
