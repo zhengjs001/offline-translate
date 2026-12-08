@@ -207,6 +207,9 @@ class AppStrings {
     'res.asr.m2s': 'INT8',
     'res.asr.m3': '中端',
     'res.asr.m3s': '可运行',
+    // 机型档位真把包拦下时，替掉上面那句「可运行」——否则同一张卡一边声称能跑、
+    // 一边点下载弹「设备内存不足」（iOS 上就出现过，见 device_tier.canUse）。
+    'res.notRunnable': '内存不足',
     'res.tts.m1': '32 种可播',
     'res.tts.m1s': '中文 + 31 语',
     'res.tts.m2': '约 430 MB',
@@ -561,6 +564,7 @@ class AppStrings {
     'res.asr.m2s': 'INT8',
     'res.asr.m3': 'Mid-range',
     'res.asr.m3s': 'Runs on',
+    'res.notRunnable': 'Low RAM',
     'res.tts.m1': '32 languages',
     'res.tts.m1s': 'Chinese + 31',
     'res.tts.m2': '~430 MB',

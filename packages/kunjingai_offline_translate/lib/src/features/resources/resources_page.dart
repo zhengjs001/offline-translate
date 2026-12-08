@@ -392,7 +392,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         SecHeader(title: context.t('res.asr'), fixedTag: context.t('res.fixed'), model: 'Qwen3-ASR 0.6B'),
-                        _fixedCard(p: p, id: 'asr', meta: [
+                        _fixedCard(p: p, id: 'asr', runsUiId: 'asr', meta: [
                           ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
                         // 中文（Kokoro）与 31 语种（Supertonic-3）已合包成一个 `tts.all`：
@@ -419,7 +419,14 @@ class _ResourcesPageState extends State<ResourcesPage> {
     );
   }
 
-  Widget _fixedCard({required Palette p, required String id, required List<(String, String)> meta}) {
+  /// [runsUiId] 非空时，第三格那句能力声明（如「可运行」）随机型档位变化：
+  /// 真被 `canRun` 拦下就改口成「内存不足」。
+  ///
+  /// 为什么必须改：那句「可运行」是 l10n 里的静态文案，与门控无关。低内存机型上
+  /// 会出现同一张卡一边写「可运行」、一边点下载弹「设备内存不足」——iOS 3779
+  /// 撞安卓口径门槛时就是这么互相打脸（见 `DeviceInfo.canUse` 的平台折算）。
+  Widget _fixedCard({required Palette p, required String id, required List<(String, String)> meta, String? runsUiId}) {
+    final blocked = runsUiId != null && !_state.canRun(runsUiId);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(Tokens.r)),
@@ -430,7 +437,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           Row(
             children: [
               for (final m in meta) ...[
-                Expanded(child: _metaCell(b: m.$1, i: m.$2, p: p)),
+                Expanded(child: _metaCell(b: m.$1, i: blocked && m == meta.last ? 'res.notRunnable' : m.$2, p: p)),
                 if (m != meta.last) const SizedBox(width: 8),
               ],
             ],
@@ -838,6 +845,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
 
   Widget _engineCard({required Palette p}) {
     final e = engines[_mt];
+    // 与 ASR 卡同一个道理：第四格的「可运行」是静态文案，门控真拦下时要改口。
+    // 引擎 2 是 1.7B（走 mt2），其余看 mt1 —— 与 `buildUiIdMap` 的归类一致。
+    final blocked = !_state.canRun(_mt == 2 ? 'mt2' : 'mt1');
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -868,7 +878,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
             const SizedBox(width: 8),
             Expanded(child: _metaCell(b: e.$3.$1, i: e.$3.$2, p: p)),
             const SizedBox(width: 8),
-            Expanded(child: _metaCell(b: e.$4.$1, i: e.$4.$2, p: p)),
+            Expanded(child: _metaCell(b: e.$4.$1, i: blocked ? 'res.notRunnable' : e.$4.$2, p: p)),
           ]),
           const SizedBox(height: 12),
           Text(context.t(e.$5), style: TextStyle(fontSize: 11.5, height: 1.6, color: p.t2)),
