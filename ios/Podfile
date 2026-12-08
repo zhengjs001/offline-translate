@@ -40,4 +40,54 @@ post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
   end
+
+  # —— 把 MLKit 的 OCR 模型拷到 App 主包根 ——
+  #
+  # 背景：google_mlkit_text_recognition 1.0.x 走 SPM 后不再带 OCR 模型（上游
+  # 9.0.x 的 MLKitTextRecognition.xcframework 本来就没有 LatinOCRResources.bundle），
+  # MLKit 创建识别器时找不到就抛 NSException（Invalid model path.）→ abort → 秒退。
+  #
+  # 模型由我们的 SDK 包出（packages/kunjingai_offline_translate/ios/OCRVendor），
+  # 但**不能**用 podspec 的 resource_bundles 铺：本项目 `use_frameworks!`，CocoaPods
+  # 会把 bundle 塞进 `Frameworks/kunjingai_offline_translate.framework/` 里面，
+  # 而 MLKit 的代码是静态链进 Runner 的，只在**主包根**找 bundle —— build 25
+  # 就是这么又崩了一次（bundle 位置可从 CI 的 altool 日志看到）。
+  #
+  # 所以改成构建阶段直接 ditto 到 `${TARGET_BUILD_DIR}/Runner.app/` 根：
+  # 在代码签名之前完成，Xcode 会把它一起签进去。
+  installer.aggregate_targets.map(&:user_project).compact.uniq.each do |project|
+    project.native_targets.each do |target|
+      next unless target.name == 'Runner'
+
+      # 脚本要往 TARGET_BUILD_DIR 里写文件，Xcode 15+ 的脚本沙箱会拦。
+      target.build_configurations.each do |cfg|
+        cfg.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
+      end
+
+      next if target.shell_script_build_phases.any? { |p| p.name == 'Copy MLKit OCR models' }
+
+      phase = target.new_shell_script_build_phase('Copy MLKit OCR models')
+      phase.shell_path = '/bin/sh'
+      phase.shell_script = <<~'SH'
+        set -eu
+        # 插件源码树里的模型（Flutter 会把它 .symlinks 到 ios/ 下）；
+        # 兜底再试仓库内的 packages 路径，避免 .symlinks 缺失时整条链路失效。
+        SRC=""
+        for c in "${SRCROOT}/.symlinks/plugins/kunjingai_offline_translate/ios/OCRVendor/LatinOCRResources.bundle" \
+                 "${SRCROOT}/../packages/kunjingai_offline_translate/ios/OCRVendor/LatinOCRResources.bundle"; do
+          if [ -d "$c" ]; then SRC="$c"; break; fi
+        done
+        if [ -z "$SRC" ]; then
+          echo "error: 找不到 LatinOCRResources.bundle，拍照翻译会在创建识别器时崩溃" >&2
+          exit 1
+        fi
+        DST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/LatinOCRResources.bundle"
+        rm -rf "$DST"
+        mkdir -p "$(dirname "$DST")"
+        /usr/bin/ditto "$SRC" "$DST"
+        echo "copied LatinOCRResources.bundle -> $DST"
+      SH
+      project.save
+    end
+  end
 end

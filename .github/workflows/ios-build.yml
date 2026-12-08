@@ -139,6 +139,24 @@ jobs:
             --export-options-plist=ios/ExportOptions.plist \
             --build-number=${{ github.run_number }}
 
+      # 断言 OCR 模型真的落在 App 主包根。
+      # build 25 的模型被 CocoaPods 装进了 kunjingai_offline_translate.framework
+      # 里面，而 MLKit 只在主包根找 → 一进拍照就崩（Invalid model path）。
+      # 这种错必须在 CI 当场拦住，别再用一轮 TestFlight 才知道。
+      - name: Verify OCR model bundle in IPA
+        run: |
+          set -euo pipefail
+          IPA=$(find build/ios/ipa -name '*.ipa' | head -1)
+          echo "==> $IPA"
+          if unzip -l "$IPA" | grep -q 'Payload/Runner.app/LatinOCRResources.bundle/'; then
+            echo "OK: LatinOCRResources.bundle 在 App 主包根"
+            unzip -l "$IPA" | grep 'LatinOCRResources.bundle/' | sed -n '1,10p'
+          else
+            echo "::error::LatinOCRResources.bundle 不在 Payload/Runner.app/ 根目录，拍照翻译必崩（Invalid model path）"
+            unzip -l "$IPA" | grep -i 'LatinOCRResources' || echo "（整个包里都没有）"
+            exit 1
+          fi
+
       # iOS 崩溃报告只有「镜像 + 偏移」，没有 dSYM 就没法 atos 还原成函数名
       # （安卓那边有 mapping.txt 可以堆栈还原，iOS 没有等价物）。
       # build 24 的拍照翻译崩溃就是硬反汇编 Runner 二进制、把抛出点引用的 CFString
