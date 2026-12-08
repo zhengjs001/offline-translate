@@ -158,4 +158,38 @@ void main() {
       );
     });
   });
+
+  group('静音自动收麦判据', () {
+    // 回归的是真机上那条 bug：麦克风流悄悄死掉（蓝牙路由切换 / 来电之后
+    // `record` 不抛错也不结束，只是不再推数据），VAD 永远 inSpeech=false、
+    // 也永远没有字，界面十秒后弹「没听到声音，已收回麦克风」—— 用户明明
+    // 对着它说了一整句。
+    test('麦克风一块 PCM 都没送来 → 不算「没说话」，交给看门狗去救', () {
+      expect(
+        FaceTurn.noSpeechAt(hadAudio: false, inSpeech: false, hasText: false),
+        isFalse,
+      );
+    });
+
+    test('有音频、没人说话、也没字 → 才允许自动收回', () {
+      expect(
+        FaceTurn.noSpeechAt(hadAudio: true, inSpeech: false, hasText: false),
+        isTrue,
+      );
+    });
+
+    test('正在说话时不收起（哪怕还没有字）', () {
+      expect(
+        FaceTurn.noSpeechAt(hadAudio: true, inSpeech: true, hasText: false),
+        isFalse,
+      );
+    });
+
+    test('已经有字就不收回（用户说过的话不能白说）', () {
+      expect(
+        FaceTurn.noSpeechAt(hadAudio: true, inSpeech: false, hasText: true),
+        isFalse,
+      );
+    });
+  });
 }

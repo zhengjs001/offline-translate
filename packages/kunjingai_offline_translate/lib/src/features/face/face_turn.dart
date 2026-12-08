@@ -55,6 +55,20 @@ class FaceTurn {
   /// 不收的话麦克风一直开着耗电，屏上也一直显示「正在听」，用户以为卡死了。
   static const Duration silenceTimeout = Duration(seconds: 10);
 
+  /// 这一跳是否该判「他一直没开口」，也就是可以自动收回麦克风。
+  ///
+  /// 三个条件缺一不可。其中 [hadAudio] 最容易被漏掉，而它恰恰是**唯一能把
+  /// 「用户没说话」和「麦克风根本没工作」分开的依据**：PCM 流死掉之后
+  /// [inSpeech] 恒为 false、[hasText] 也恒为 false，和一个人闭着嘴不说在
+  /// 状态上完全一样。少了这一条，用户对着一个已经哑掉的麦克风说十秒，等来
+  /// 的结论是「没听到声音」—— 说反了，而且顺手遮住了本该做的恢复动作。
+  static bool noSpeechAt({
+    required bool hadAudio,
+    required bool inSpeech,
+    required bool hasText,
+  }) =>
+      hadAudio && !inSpeech && !hasText;
+
   /// 手动模式独有的兜底：忘点按钮时 5 分钟自动收尾。
   ///
   /// 不设上限的话，一路录下去既吃内存（每句 PCM 都要留在队列里等识别），

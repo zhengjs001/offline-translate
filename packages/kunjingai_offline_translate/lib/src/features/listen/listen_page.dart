@@ -528,6 +528,20 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       if (!_asrLoading) _warmUpAsr();
       return;
     }
+    // 缺翻译语言包就别开麦：等用户说完一整句、译文翻不出来才弹窗，那一句
+    // 白说了（气泡里留个「—」，用户还得重说）。拍照 / 文字页在点「翻译」时
+    // 就拦，这里对齐成「点麦就拦」。返回 false 时弹窗已经弹过，用户去下载
+    // 期间不开麦 —— 录了也是白录。
+    final precheckPair = AppScope.of(context).langPair(AppRoutes.listen);
+    if (!await ensureLangPacksReady(
+      context,
+      src: precheckPair.$1,
+      tgt: precheckPair.$2,
+      engine: _mt,
+    )) {
+      return;
+    }
+    if (!mounted) return;
     try {
       if (!await _rec.hasPermission()) {
         if (mounted) _toast(context.t('listen.micDenied'));

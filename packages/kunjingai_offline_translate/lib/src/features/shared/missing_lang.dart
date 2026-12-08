@@ -4,6 +4,7 @@ import '../../core/app_state.dart';
 import '../../core/lang_download_hub.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/languages.dart';
+import '../../engine/translator_engine.dart';
 import 'proto_dialogs.dart';
 import 'proto_widgets.dart';
 
@@ -74,4 +75,41 @@ Future<void> showMissingLangDialog(
   hub.start(langCode);
   if (!context.mounted) return;
   showProtoToast(context, context.t('langPack.started', {'lang': name}));
+}
+
+/// 开麦前的语言包预检：两个语种的模型都在就放行，缺哪个就弹哪个。
+///
+/// **为什么要加这一道**：听译 / 面对面原来是「第一句译文落不下来」才弹窗 ——
+/// 用户对着手机说完一整句，换来的是一行「—」加一个弹窗，那句话白说了，还得
+/// 重说一遍。拍照 / 文字页在点「翻译」的那一刻就拦，语音页没理由等到说完。
+///
+/// 返回 false = 现在别开麦。缺包已经弹过窗（用户可能已经点了「去下载」），
+/// 下载期间开麦只会录到一堆翻不出来的句子；等它下完再点一次即可。
+///
+/// 引擎整体不可用（无 GMS / 通道不通）时**直接放行**：那不是「缺包」，推用户
+/// 去下载只会让他下个空。那种情况由各页原有的「设备不支持离线」提示处理。
+Future<bool> ensureLangPacksReady(
+  BuildContext context, {
+  required String src,
+  required String tgt,
+  TranslatorEngine? engine,
+  AppState? state,
+}) async {
+  if (!context.mounted) return false;
+  final app = state ?? AppScope.of(context);
+  final mt = engine ?? app.translatorEngine;
+  if (!await mt.isAvailable()) return true;
+
+  // 并行问两个：串行要两次通道往返，点麦克风的手感会被拖慢一截。
+  final ready = await Future.wait([
+    mt.isModelDownloaded(src),
+    mt.isModelDownloaded(tgt),
+  ]);
+  if (ready[0] && ready[1]) return true;
+  if (!context.mounted) return false;
+
+  // 与 `MlkitTranslatorEngine.translate` 同一条规则：两边都缺时报目标语言 ——
+  // 用户要的是看懂译文，先把目标侧补上才有意义。
+  await showMissingLangDialog(context, ready[1] ? src : tgt, state: app);
+  return false;
 }

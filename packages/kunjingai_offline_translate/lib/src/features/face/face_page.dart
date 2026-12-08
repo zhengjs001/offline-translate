@@ -20,6 +20,7 @@ import '../../core/languages.dart';
 import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
+import '../listen/mic_health.dart';
 import '../shared/missing_lang.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
@@ -85,6 +86,37 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
 
   VadSegmenter? _vad;
   StreamSubscription<Uint8List>? _pcmSub;
+
+  /// 最近一次收到 PCM 的时间；null = 还没收到过（刚开流那一瞬间就是这个状态，
+  /// 不能当成死流，见 [MicHealth.isDead]）。
+  DateTime? _lastPcmAt;
+
+  /// 这一轮到底有没有真的收到过音频。
+  ///
+  /// 用来区分两种「没出字」：**麦克风没送数据**（流死了 / 被系统掐了）和
+  /// **真的没人说话**。两者在界面上完全一样，但给用户的结论必须不同 ——
+  /// 麦克风哑了还说「没听到声音」，等于把设备故障说成用户没开口。
+  bool _turnHadAudio = false;
+
+  /// 这一轮收到多少块 PCM、峰值多大。只在收尾时打日志：区分「流活着但全是
+  /// 静音」和「流根本不动」，这两种原因的修法完全不同。
+  int _pcmChunks = 0;
+  double _peak = 0;
+
+  /// 录音流健康判据与看门狗 —— 与听译页同一份实现（见 [MicHealth]）。
+  ///
+  /// `record` 在蓝牙路由切换 / 来电之后会让 PCM 流悄悄死掉：不抛错、不结束，
+  /// 只是永远不再推数据。而这一页的计时器、波形、浮层全都还在正常跑，界面
+  /// 看起来「正在收音」。没有看门狗就只能等 10 秒静音超时，然后弹一句
+  /// 「没听到声音」—— 用户明明对着它说了半天。
+  static const MicHealth _micHealth = MicHealth();
+  static const Duration _watchdogTick = Duration(seconds: 1);
+  Timer? _watchdog;
+
+  /// 这一轮重建过几次流 / 上次重建时间（[MicHealth.shouldForget] 的账本）。
+  int _micRebuilds = 0;
+  DateTime? _lastRebuildAt;
+  bool _micRebuilding = false;
 
   // 录音器延迟创建：进页面就 new 会在没有插件的环境（桌面/测试）抛
   // MissingPluginException，用户也可能只是进来看一眼。
@@ -199,6 +231,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     AsrService.instance.removeListener(_onAsrChanged);
     _tick?.cancel();
     _hardStop?.cancel();
+    _watchdog?.cancel();
     _pcmSub?.cancel();
     _vad?.onSegment = null;
     _scroll.dispose();
@@ -236,6 +269,18 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     final pair = AppScope.of(context).langPair(AppRoutes.face);
     final dir = FaceTurn.langs(side, pair);
 
+    // 缺翻译语言包就别开麦（与听译页同一条）：这一侧说的语言或要译成的语言
+    // 没模型时，说完一整句才弹窗 = 那句话白说。提前在点麦克风这一刻拦下。
+    if (!await ensureLangPacksReady(
+      context,
+      src: dir.from,
+      tgt: dir.to,
+      engine: _mt,
+    )) {
+      return;
+    }
+    if (!mounted) return;
+
     try {
       if (!await _rec.hasPermission().timeout(const Duration(seconds: 3))) {
         if (mounted) showProtoToast(context, context.t('listen.micDenied'));
@@ -262,12 +307,14 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       _turnTo = dir.to;
 
       _vad = vad;
-      _pcmSub = stream.listen(
-        (bytes) => vad.add(pcm16ToFloat32(bytes)),
-        // 单块解码失败不该终止整段，VAD 会自然地把这段当静音。
-        onError: (_) {},
-        cancelOnError: false,
-      );
+      _micRebuilds = 0;
+      _lastRebuildAt = null;
+      // 收音统计先清零再挂流：否则第一块 PCM 有可能赶在 setState 之前落地，
+      // 把「本轮收到过音频」这件事又抹掉。
+      _turnHadAudio = false;
+      _pcmChunks = 0;
+      _peak = 0;
+      _attachStream(stream);
       if (!mounted) return;
       setState(() {
         _activeSide = side;
@@ -301,10 +348,17 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         setState(() => _elapsed = DateTime.now().difference(start));
       }
       // 一直没开口就收回麦克风；一旦有字或有声就重新计时。
+      //
+      // 判据里**必须**带上 `_turnHadAudio`：流死掉时 VAD 永远 inSpeech=false、
+      // 也永远没有字，看上去和「用户没开口」一模一样。少了这一条，用户对着
+      // 一个哑掉的麦克风说十秒，等来的是「没听到声音」—— 结论完全说反了。
+      // 那种情况交给 [_startWatchdog] 去重建流。
       final vad = _vad;
-      final silent = (vad == null || !vad.inSpeech) &&
-          _sentences.isEmpty &&
-          _live.isEmpty;
+      final silent = FaceTurn.noSpeechAt(
+        hadAudio: _turnHadAudio,
+        inSpeech: vad?.inSpeech ?? false,
+        hasText: _sentences.isNotEmpty || _live.isNotEmpty,
+      );
       if (!silent) {
         _silenceSince = DateTime.now();
         return;
@@ -312,6 +366,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       final since = _silenceSince;
       if (since != null &&
           DateTime.now().difference(since) >= FaceTurn.silenceTimeout) {
+        _logAudioStats('静音超时');
         unawaited(_cancelTurn(noSpeech: true));
       }
     });
@@ -319,6 +374,192 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       // 忘了点按钮也别一直录：到点按「点击翻译」处理，说过的话不能白说。
       unawaited(_commitTurn());
     });
+    _startWatchdog();
+  }
+
+  /// 订阅一条 PCM 流。**三个回调都要接。**
+  ///
+  /// 旧实现只写了 `onError: (_) {}`（听译页当初是同一个坑，已经修过 —— 见
+  /// `ListenPage._attachStream` 的注释）。`record` 的流在蓝牙路由切换、来电、
+  /// 别的 App 抢麦克风之后会悄悄死掉：**不抛错、不发 done，只是永远不再推
+  /// 数据**。界面还在计时、波形还在动，用户完全看不出麦克风已经哑了。
+  ///
+  /// 所以：`onData` 记「还活着」的时间戳给看门狗用，`onError` / `onDone`
+  /// 直接走恢复，而不是装作没看见。
+  void _attachStream(Stream<Uint8List> stream) {
+    unawaited(_pcmSub?.cancel());
+    _pcmSub = null;
+    _lastPcmAt = DateTime.now();
+    _pcmSub = stream.listen(
+      (bytes) {
+        final now = DateTime.now();
+        _lastPcmAt = now;
+        _turnHadAudio = true;
+        _pcmChunks++;
+        final pcm = pcm16ToFloat32(bytes);
+        // 峰值只用来在失败时区分「流活着但全是静音」和「流根本不动」。
+        for (final v in pcm) {
+          final a = v.abs();
+          if (a > _peak) _peak = a;
+        }
+        // 音频真的回来了：撑过 [MicHealth.forgetAfter] 就把重建次数清零，
+        // 否则长会话里零散几次路由抖动会累加满额，变成「终身最多救三次」。
+        if (_micHealth.shouldForget(_micRebuilds, _lastRebuildAt, now)) {
+          _micRebuilds = 0;
+          _lastRebuildAt = null;
+        }
+        _vad?.add(pcm);
+      },
+      // 单块解码失败不该终止整段，VAD 会自然地把这段当静音；但整条流报错
+      // 或正常结束，说明麦克风已经没了，不能继续假装在收音。
+      onError: (Object err) {
+        debugPrint('[face] pcm stream error: $err');
+        unawaited(_recoverMic('error'));
+      },
+      onDone: () {
+        debugPrint('[face] pcm stream done');
+        unawaited(_recoverMic('done'));
+      },
+      cancelOnError: false,
+    );
+  }
+
+  /// 丢掉旧流、重新开一条。给恢复路径用（首轮由 [_beginTurn] 直接开）。
+  Future<bool> _startFreshStream() async {
+    if (_vad == null) return false;
+    try {
+      final stream = await _rec
+          .startStream(kFaceRecordConfig)
+          .timeout(const Duration(seconds: 5));
+      _attachStream(stream);
+      return true;
+    } catch (e) {
+      debugPrint('[face] startStream failed: $e');
+      return false;
+    }
+  }
+
+  /// 等一小段时间，看这期间有没有新的 PCM 进来。
+  ///
+  /// `startStream` 返回成功 ≠ 真有音频：流已经死掉时插件不会抛，只是继续沉默。
+  /// 只有「时间戳有没有前进」能区分，所以恢复完必须探一下，把结论写进日志 ——
+  /// 下次再出现「说起话来没反应」，日志能直接分开「重建失败」和「重建成功但没声音」。
+  Future<bool> _probeAudio(Duration window) async {
+    final before = _lastPcmAt;
+    final done = Completer<bool>();
+    final poll = Timer.periodic(const Duration(milliseconds: 50), (t) {
+      if (done.isCompleted) {
+        t.cancel();
+        return;
+      }
+      if (_micHealth.advanced(before, _lastPcmAt)) done.complete(true);
+    });
+    final timeout = Timer(window, () {
+      if (!done.isCompleted) done.complete(false);
+    });
+    final ok = await done.future;
+    poll.cancel();
+    timeout.cancel();
+    return ok;
+  }
+
+  void _startWatchdog() {
+    _watchdog?.cancel();
+    // 记住「这一跳本该什么时候到」，用来识别主 isolate 被 ASR 解码占住的时段。
+    var nextTick = DateTime.now().add(_watchdogTick);
+    _watchdog = Timer.periodic(_watchdogTick, (_) {
+      final now = DateTime.now();
+      final scheduled = nextTick;
+      nextTick = now.add(_watchdogTick);
+      if (!mounted || _activeSide == null || _micRebuilding) return;
+      if (_micHealth.stalled(scheduled, now)) {
+        // 这一跳迟到了：刚才在同步解码，根本没在观测，不能据此判死流 ——
+        // 否则每条长句都会白重建一次，还顺手丢掉正在说的半句。
+        _lastPcmAt = now;
+        return;
+      }
+      if (!_micHealth.isDead(_lastPcmAt, now)) return;
+      unawaited(_recoverMic('silent'));
+    });
+  }
+
+  void _stopWatchdog() {
+    _watchdog?.cancel();
+    _watchdog = null;
+  }
+
+  /// 录音流没了：能救就救，救不动就明说断开。
+  ///
+  /// 三种触发（看门狗发现长时间没数据 / 流报错 / 流正常结束）都走这一条路，
+  /// 因为对用户来说没有区别 —— 都是「麦克风不出声了」。
+  Future<void> _recoverMic(String reason) async {
+    if (!mounted || _activeSide == null || _micRebuilding) return;
+
+    if (!_micHealth.canRebuild(_micRebuilds)) {
+      // 连续救不回来：别再假装在录，也别再等 10 秒静音超时。
+      debugPrint('[face] mic lost after $_micRebuilds rebuilds ($reason)');
+      _logAudioStats('放弃重建');
+      // 次数必须清零：这一轮作废后，用户重点一次麦克风要能重新开始自救。
+      _micRebuilds = 0;
+      _lastRebuildAt = null;
+      // 收尾期间挡住看门狗：下面 await 的时间远超它 1 秒的周期。
+      _micRebuilding = true;
+      try {
+        if (_turnHadAudio) {
+          // 说过话、中途才哑的：已经识别出的句子仍然有效，按「点击翻译」收尾。
+          await _commitTurn();
+        } else {
+          // 从头到尾一块 PCM 都没收到：麦克风根本没工作。整轮作废，并且要说是
+          // 「麦克风断了」而不是「你没说话」。
+          await _cancelTurn();
+          if (mounted) showProtoToast(context, context.t('listen.micLost'));
+        }
+      } finally {
+        _micRebuilding = false;
+      }
+      return;
+    }
+
+    _micRebuilding = true;
+    _micRebuilds++;
+    _lastRebuildAt = DateTime.now();
+    debugPrint('[face] mic recover #$_micRebuilds ($reason)');
+    try {
+      unawaited(_pcmSub?.cancel());
+      _pcmSub = null;
+      // stop 在流已死时可能抛，失败不影响后面的重建。
+      try {
+        await _rec.stop().timeout(const Duration(milliseconds: 800));
+      } catch (_) {}
+      if (!await _startFreshStream()) {
+        debugPrint('[face] startStream 仍失败，交给下一次看门狗');
+        return;
+      }
+      // 重建期间的静音不该算进「一直没开口」：那段是麦克风坏了，不是用户不说话。
+      // 不重置的话，刚救回一条流就可能立刻被 10 秒计时判成没说话。
+      _silenceSince = DateTime.now();
+      final live = await _probeAudio(const Duration(milliseconds: 800));
+      debugPrint('[face] mic recovered #$_micRebuilds live=$live');
+      if (live) {
+        // 救活了就销账：give-up 要防的是「怎么救都救不回来」，不是「救回来了
+        // 但过一会儿又哑」—— 后者是路由切换的正常副作用，累计会变成假死。
+        _micRebuilds = 0;
+        _lastRebuildAt = null;
+      }
+    } finally {
+      _micRebuilding = false;
+    }
+  }
+
+  /// 收尾时打一行收音统计。
+  ///
+  /// 「说了话没识别」有三种完全不同的原因，界面上长得一模一样：麦克风没送数据
+  /// （chunks=0）、送到了但全是静音（peak≈0）、有声音但 ASR 没出字（chunks 和
+  /// peak 都正常）。不把这几个数打出来，下次只能靠猜。
+  void _logAudioStats(String why) {
+    debugPrint('[face] 收音统计（$why）：chunks=$_pcmChunks '
+        'peak=${_peak.toStringAsFixed(4)} hadAudio=$_turnHadAudio '
+        'rebuilds=$_micRebuilds ${_vad?.inSpeech == true ? 'VAD=inSpeech' : 'VAD=silence'}');
   }
 
   /// VAD 切出一段 → 入队。同步回调，不能在这里 await 识别。
@@ -420,6 +661,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         _sentences.clear();
         _live = '';
       });
+      _logAudioStats('一段都没识别出');
       showProtoToast(context, context.t('face.noSpeech'));
       return;
     }
@@ -500,6 +742,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   Future<void> _stopMic() async {
     _tick?.cancel();
     _tick = null;
+    // 停录即停看门狗：流已经不再喂数据，继续盯着只会把「本轮已结束」判成死流。
+    _stopWatchdog();
+    _lastPcmAt = null;
     // 停录即停波形并回到基准位置，下一轮从头起，不会接着上次的相位。
     _wave.stop();
     _wave.value = 0;
@@ -533,6 +778,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       _live = '';
       _queue.clear();
       _elapsed = Duration.zero;
+      // 这一轮作废，重建次数跟着清零：下一轮是一次全新的收音，不该继承额度。
+      _micRebuilds = 0;
+      _lastRebuildAt = null;
     });
     if (noSpeech) showProtoToast(context, context.t('face.noSpeech'));
   }
