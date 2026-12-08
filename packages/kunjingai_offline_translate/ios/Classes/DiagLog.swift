@@ -59,6 +59,13 @@ final class DiagLog {
   /// 不保证返回时已落盘。
   static func Fatal(_ text: String) {
     shared.queue.sync {
+      // 兜底解析一次路径：崩溃处理器可能在 bootstrap 之前就被触发
+      // （进程起不来时 register 根本没跑到），没有 url 就等于白写。
+      if shared.url == nil {
+        shared.url = FileManager.default
+          .urls(for: .documentDirectory, in: .userDomainMask).first?
+          .appendingPathComponent("diag.log")
+      }
       guard let url = shared.url else { return }
       let line = "\(shared.fmt.string(from: Date())) [F] \(text)\n"
       guard let data = line.data(using: .utf8) else { return }

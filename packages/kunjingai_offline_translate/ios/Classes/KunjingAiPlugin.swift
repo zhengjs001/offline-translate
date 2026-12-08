@@ -26,6 +26,8 @@ public class KunjingAiPlugin: NSObject, FlutterPlugin {
   public static func register(with registrar: FlutterPluginRegistrar) {
     let messenger = registrar.messenger()
     DiagLog.bootstrap()
+    // 排在其他通道前面装：之后任何通道回调里抛的 ObjC 异常都能留下异常名与 reason。
+    CrashGuard.install()
     SystemBridge.register(messenger: messenger)
     BgBridge.register(messenger: messenger)
 

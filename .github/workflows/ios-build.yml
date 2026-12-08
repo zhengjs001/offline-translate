@@ -139,6 +139,31 @@ jobs:
             --export-options-plist=ios/ExportOptions.plist \
             --build-number=${{ github.run_number }}
 
+      # iOS 崩溃报告只有「镜像 + 偏移」，没有 dSYM 就没法 atos 还原成函数名
+      # （安卓那边有 mapping.txt 可以堆栈还原，iOS 没有等价物）。
+      # build 24 的拍照翻译崩溃就是硬反汇编 Runner 二进制、把抛出点引用的 CFString
+      # 解出来才定案的 —— 那种办法能用，但一次要花一小时。
+      - name: Print dSYM UUIDs
+        if: ${{ always() }}
+        run: |
+          echo "== archive 内容 =="
+          ls -1 build/ios/archive 2>/dev/null || true
+          echo "== dSYM 与 UUID（与 .ips 里的 slice_uuid 对照）=="
+          for f in build/ios/archive/Runner.xcarchive/dSYMs/*.dSYM; do
+            [ -e "$f" ] || continue
+            basename "$f"
+            xcrun dwarfdump --uuid "$f" || true
+          done
+
+      - name: Upload dSYM artifact
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dSYM-${{ github.run_number }}-${{ env.EXPORT_METHOD }}
+          path: build/ios/archive/Runner.xcarchive/dSYMs/*.dSYM
+          if-no-files-found: warn
+          retention-days: 90
+
       - name: Rename IPA with version
         run: |
           IPA=$(find build/ios/ipa -name '*.ipa' | head -1)
