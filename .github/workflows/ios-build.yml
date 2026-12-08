@@ -270,10 +270,12 @@ jobs:
           BUILD_NO: ${{ github.run_number }}
         run: |
           set -euo pipefail
-          if ! python3 -c "import jwt" 2>/dev/null; then
-            python3 -m pip install --quiet --disable-pip-version-check pyjwt cryptography
-          fi
-          python3 - <<'PY'
+          # runner 上的 python3 是 Homebrew 管的，直接 pip install 会被 PEP 668 拒
+          # （error: externally-managed-environment），必须走 venv。
+          python3 -m venv "$RUNNER_TEMP/ascvenv"
+          PYBIN="$RUNNER_TEMP/ascvenv/bin/python"
+          "$PYBIN" -m pip install --quiet --disable-pip-version-check --upgrade pip pyjwt cryptography
+          "$PYBIN" - <<'PY'
           import json, os, sys, time, glob, urllib.request, urllib.error
           import jwt
 
