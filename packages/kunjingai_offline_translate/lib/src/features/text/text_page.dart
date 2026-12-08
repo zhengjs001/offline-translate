@@ -95,6 +95,12 @@ class _TextPageState extends State<TextPage> {
 
   /// W7：真实翻译。失败按原因给出可定位提示，不静默吞错。
   Future<void> _translate() async {
+    // 点「翻译」立刻收键盘（真机反馈：键盘一直挂着，把译文区挡掉一半）。
+    // 放在最前面才算「点了就收」——包括输入为空只弹 toast 的情况，否则键盘
+    // 会在 toast 底下赖着不走。
+    // 用 primaryFocus 而不是 FocusScope.of(context)：按钮回调时拿到的 scope
+    // 未必是输入框所在那层，收不掉它。
+    FocusManager.instance.primaryFocus?.unfocus();
     final input = _controller.text.trim();
     if (input.isEmpty) {
       showProtoToast(context, context.t('text.emptySrc'));
