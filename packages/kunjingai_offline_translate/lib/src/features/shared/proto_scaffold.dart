@@ -72,6 +72,10 @@ class ProtoTopNav extends StatelessWidget {
       child: Row(
         children: [
           GestureDetector(
+            // 命中区就是这颗 32×32 的方块本身（实测 Flutter 对整块都命中，
+            // 不是只有中间那 18px 箭头）。**方块外侧还有 16pt 左留白 + 52pt 顶留白**，
+            // 点在那片留白里（比如屏幕最左上角）不会有任何反应 —— 这是原型
+            // `.topnav` 的几何，不是 bug；要改就动 padding，别只改这里。
             onTap: () {
               final back = onBack;
               if (back == null) {

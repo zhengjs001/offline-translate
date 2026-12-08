@@ -188,7 +188,10 @@ class AppNav {
         state.markEnteredResViaGate();
         state.batchDownload();
         showProtoToast(context, context.t('toast.downloading'));
-        await _push(navigator, AppRoutes.resources, replacement: true);
+        // **不能 replacement**：那会把用户原来那一页换掉，栈里只剩资源页，
+        // 左上角返回就成了死键（build 27 真机：门控进来的资源页点返回毫无反应）。
+        // 正常 push —— 下完 / 中途想走都退得回原来那一页，下载本来就在后台续着。
+        await _push(navigator, AppRoutes.resources);
       }
       return false;
     }
@@ -240,7 +243,23 @@ class AppNav {
     // 用 pop 而不是 maybePop：四个翻译页都有 `PopScope(canPop: false)` 接管
     // 返回做「离开前收尾」，maybePop 会立刻再触发一次它们的 `_leavePage`，
     // 绕回本方法 —— 无限套娃。PopScope 只拦系统返回，拦不住显式 pop。
-    if (!navigator.canPop()) return false;
+    if (!navigator.canPop()) {
+      // 栈里只剩本页（宿主把 SDK 页当根路由，或旧版门控把上一页 pushReplacement
+      // 换掉了）——以前这里直接 `return false`，用户看到的就是**返回箭头点了没反应**
+      // （build 27 真机反馈）。宁可退一层也不装死：回落首页。
+      //
+      // `_push` 查的是 SDK 页面表，表里**故意没有首页**（首页要带宿主底栏），
+      // 所以走的是宿主命名路由。客户壳里没注册 `/s-home` 会抛
+      // 「Could not find a generator for route」——那种情况保持原行为（不动），
+      // 不能为了一个返回把 App 弄崩。
+      if (current == AppRoutes.home) return false;
+      try {
+        await _push(navigator, AppRoutes.home, replacement: true);
+        return true;
+      } catch (_) {
+        return false;
+      }
+    }
     navigator.pop();
     return true;
   }
