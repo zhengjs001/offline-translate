@@ -4,3 +4,7 @@
 *.yaml text eol=lf
 *.plist text eol=lf
 *.xcconfig text eol=lf
+
+# MLKit OCR 模型（tflite / bincfg / class_lst / *_model）必须逐字节保持：
+# 一旦被当成文本做 LF→CRLF，模型直接报废，表现又是「Invalid model path」或乱码。
+packages/kunjingai_offline_translate/ios/OCRVendor/** -text
