@@ -239,6 +239,94 @@ jobs:
           fi
           echo "==> 上传请求已提交，到 App Store Connect → TestFlight 查看处理状态"
 
+      # **上传成功 ≠ 测试员能看到**：TestFlight 内部组不会自动收新构建，
+      # 必须在 ASC 里手动把 build 挂进组。build 25 就是这么"消失"的 ——
+      # altool 回 upload complete、ASC 里 processingState 已是 VALID，
+      # 但组里还停在 24，手机上自然看不到。每次人工点一下太容易漏，改由 CI 做。
+      - name: Attach build to internal TestFlight group
+        if: ${{ env.UPLOAD_TESTFLIGHT == 'true' && (env.EXPORT_METHOD == 'appstore' || github.event.inputs.signing_mode == 'auto') }}
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          BUNDLE_ID: com.kunjing.yileme
+          BUILD_NO: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if ! python3 -c "import jwt" 2>/dev/null; then
+            python3 -m pip install --quiet --disable-pip-version-check pyjwt cryptography
+          fi
+          python3 - <<'PY'
+          import json, os, sys, time, glob, urllib.request, urllib.error
+          import jwt
+
+          key_id = os.environ["ASC_KEY_ID"]
+          issuer = os.environ["ASC_ISSUER_ID"]
+          bundle_id = os.environ["BUNDLE_ID"]
+          build_no = os.environ["BUILD_NO"]
+
+          key_files = glob.glob(os.path.expanduser(
+              f"~/.appstoreconnect/private_keys/AuthKey_{key_id}.p8"))
+          if not key_files:
+              raise SystemExit("找不到上传步骤写下的 p8 私钥")
+          private_key = open(key_files[0]).read()
+
+          now = int(time.time())
+          token = jwt.encode(
+              {"iss": issuer, "iat": now, "exp": now + 900, "aud": "appstoreconnect-v1"},
+              private_key, algorithm="ES256", headers={"kid": key_id, "typ": "JWT"})
+
+          def api(path, method="GET", body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(
+                  "https://api.appstoreconnect.apple.com" + path, data=data, method=method,
+                  headers={"Authorization": "Bearer " + token,
+                           "Accept": "application/json",
+                           "Content-Type": "application/json"})
+              with urllib.request.urlopen(req) as r:
+                  raw = r.read()
+              return json.loads(raw) if raw else {}
+
+          apps = api("/v1/apps?filter[bundleId]=" + bundle_id)["data"]
+          if not apps:
+              sys.exit("ASC 里没有 " + bundle_id)
+
+          app_id = apps[0]["id"]
+          build_id, state = None, None
+          # 上传后 ASC 要花一会儿索引；最多等 5 分钟。
+          for attempt in range(15):
+              builds = api(f"/v1/builds?filter[app]={app_id}&limit=10"
+                           f"&sort=-uploadedDate&fields[builds]=version,processingState")["data"]
+              for b in builds:
+                  if b["attributes"]["version"] == build_no:
+                      build_id, state = b["id"], b["attributes"]["processingState"]
+                      break
+              if build_id:
+                  break
+              print(f"build {build_no} 还没被 ASC 索引出来，{20}s 后重试（{attempt + 1}/15）")
+              time.sleep(20)
+          if not build_id:
+              print(f"::warning::ASC 里 5 分钟内没出现 build {build_no}，需人工挂到测试组")
+              raise SystemExit(0)
+          print(f"build {build_no} = {build_id}，processingState={state}")
+
+          groups = api(f"/v1/betaGroups?filter[app]={app_id}"
+                       f"&fields[betaGroups]=name,isInternalGroup")["data"]
+          internal = [g["id"] for g in groups if g["attributes"].get("isInternalGroup")]
+          if not internal:
+              print("::warning::没有内部测试组，跳过挂载")
+              raise SystemExit(0)
+
+          for gid in internal:
+              have = api(f"/v1/betaGroups/{gid}/builds?limit=50&fields[builds]=version")["data"]
+              if any(b["id"] == build_id for b in have):
+                  print(f"组 {gid} 已包含 build {build_no}，跳过")
+                  continue
+              api(f"/v1/betaGroups/{gid}/relationships/builds", "POST",
+                  {"data": [{"type": "builds", "id": build_id}]})
+              print(f"已把 build {build_no} 挂进组 {gid}")
+          PY
+          echo "==> 测试组已更新；TestFlight App 里下拉刷新即可看到 build $BUILD_NO"
+
       - name: Publish GitHub Release (tag builds only)
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
