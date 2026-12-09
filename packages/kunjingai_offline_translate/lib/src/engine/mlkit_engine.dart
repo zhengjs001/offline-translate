@@ -9,6 +9,7 @@ import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart
 import 'package:google_mlkit_translation/google_mlkit_translation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../core/languages.dart';
 import 'translator_engine.dart';
 
 /// 应用语种码 → ML Kit 翻译语种（BCP-47）。
@@ -43,7 +44,16 @@ class _RxSample {
 /// - 懒加载：首次 translate 才创建 [OnDeviceTranslator]。
 /// - 语种切换即释放旧实例，避免多 Translator 常驻。
 /// - 无 GMS / 通道不可用 → [TranslateFailure.engineUnavailable]，由 UI 提示暂不支持离线。
-class MlkitTranslatorEngine implements TranslatorEngine {
+class MlkitTranslatorEngine with MtEngineMeta implements TranslatorEngine {
+  /// 引擎标识：资源页/语言表按它取 59 种语种。
+  @override
+  String get id => 'mlkit';
+
+  /// ML Kit 全量 59 种（Qwen3 是 119 种，两者是部分重叠，不是超集）。
+  @override
+  Set<String>? get supportedLangs =>
+      Languages.available().map((l) => l.code).toSet();
+
   /// 单次下载的**总时长上限**，不是「超时就失败」的判据。
   ///
   /// 0.1.0 时这里是 180s 固定 deadline，实测有两个方向的错：
@@ -410,24 +420,70 @@ class MlkitTranslatorEngine implements TranslatorEngine {
 
 /// 基于 ML Kit 的 OCR 实现（W7 拍照链路）。
 ///
-/// 中文 / 日文 / 韩文用 [TextRecognitionScript.chinese]，其余用 latin。
+/// ML Kit 按**文字系统**分了五个识别器，一个模型认不了所有语言：拉丁 / 中文
+/// （含繁体与粤语）/ 日文 / 韩文 / 天城文（印地、马拉地、尼泊尔）。这里按源语种
+/// 选对应识别器，识别为空时换一套兜底再试一次（源语言选错、中英混排都很常见，
+/// 直接返回空会让用户以为自己拍歪了）。
+///
 /// 包围盒归一化为 0~1，供 [TranslationOverlay] 按原图比例叠加。
 class MlkitOcrService implements OcrService {
-  TextRecognizer? _latin;
-  TextRecognizer? _cjk;
+  final Map<TextRecognitionScript, TextRecognizer> _recognizers = {};
 
-  TextRecognizer _recognizerFor(String script) {
-    if (script == 'cjk') {
-      return _cjk ??= TextRecognizer(script: TextRecognitionScript.chinese);
+  /// 语种码 → 脚本识别器。
+  ///
+  /// 五个脚本之外的语种（俄、阿、泰、希伯来…）统一回落拉丁：引擎没有它们的
+  /// 模型，认出来是空，由上层「该语种不支持拍照」的提示拦住，不是靠这里兜。
+  ///
+  /// 注意上游枚举把天城文拼成了 `devanagiri`（少一个 a），Swift 侧却是
+  /// `DevanagariTextRecognizerOptions`（拼写正确）。照官方拼写写这里编译不过。
+  static TextRecognitionScript scriptForLang(String? lang) {
+    final c = (lang ?? '').toLowerCase();
+    // `yue` 粤语与 `zh-Hant` 繁体共用中文识别器（同一套汉字模型）。
+    if (c.startsWith('zh') || c == 'yue') return TextRecognitionScript.chinese;
+    if (c == 'ja') return TextRecognitionScript.japanese;
+    if (c == 'ko') return TextRecognitionScript.korean;
+    if (c == 'hi' || c == 'mr' || c == 'ne') {
+      return TextRecognitionScript.devanagiri;
     }
-    return _latin ??= TextRecognizer(script: TextRecognitionScript.latin);
+    return TextRecognitionScript.latin;
   }
+
+  /// 空结果时的第二套识别器。
+  ///
+  /// 只重试一次——每多跑一遍，拍照到出字的时间就翻倍。拉丁与中文互相救（中文页
+  /// 拍英文招牌、英文页拍中英混排都是常见情况）；日/韩/天城字形差异太大，切了
+  /// 也是空，只回落拉丁。
+  static TextRecognitionScript fallbackFor(TextRecognitionScript s) =>
+      s == TextRecognitionScript.latin
+          ? TextRecognitionScript.chinese
+          : TextRecognitionScript.latin;
+
+  TextRecognizer _recognizerFor(TextRecognitionScript script) =>
+      _recognizers[script] ??= TextRecognizer(script: script);
 
   @override
   Future<bool> isAvailable() async => true;
 
-  /// [script] 传 'cjk' 走中文识别器；默认 latin（中英混排也能识别大部分拉丁字符）。
-  Future<OcrResult> recognizeWithScript(String imagePath, {String script = 'cjk'}) async {
+  /// 按 [lang] 选识别器识别；主识别器结果为空时换一套兜底重试一次。
+  Future<OcrResult> recognizeWithScript(String imagePath, {String? lang}) async {
+    final primary = scriptForLang(lang);
+    final result = await _recognizeOnce(imagePath, primary);
+    if (result.blocks.isNotEmpty) return result;
+
+    final backup = fallbackFor(primary);
+    if (backup == primary) return result;
+    final retry = await _recognizeOnce(imagePath, backup);
+    if (retry.blocks.isEmpty) return result;
+    // 打出来是为了线上看源语言选错的比例，不额外提示用户（他已经拿到结果了）。
+    debugPrint('[OCR] lang=$lang 主识别器 $primary 结果为空，改用 $backup 后成功');
+    return retry;
+  }
+
+  /// 单次识别：指定脚本，一次 processImage。
+  Future<OcrResult> _recognizeOnce(
+    String imagePath,
+    TextRecognitionScript script,
+  ) async {
     final recognizer = _recognizerFor(script);
     final input = InputImage.fromFilePath(imagePath);
 
@@ -489,18 +545,19 @@ class MlkitOcrService implements OcrService {
   }
 
   @override
-  Future<OcrResult> recognize(String imagePath) => recognizeWithScript(imagePath);
+  Future<OcrResult> recognize(String imagePath, {String? lang}) =>
+      recognizeWithScript(imagePath, lang: lang);
 
   /// 内存图片：ML Kit 只接受文件路径，先落临时文件再走同一条链路，用完即删。
   @override
-  Future<OcrResult> recognizeBytes(List<int> bytes) async {
+  Future<OcrResult> recognizeBytes(List<int> bytes, {String? lang}) async {
     final dir = await getTemporaryDirectory();
     final file = File(
       '${dir.path}/ocr_${DateTime.now().microsecondsSinceEpoch}.jpg',
     );
     await file.writeAsBytes(bytes, flush: true);
     try {
-      return await recognizeWithScript(file.path);
+      return await recognizeWithScript(file.path, lang: lang);
     } finally {
       // Windows / 部分 Android 上句柄释放有延迟，删除失败不影响结果。
       for (var i = 0; i < 3; i++) {
@@ -514,13 +571,17 @@ class MlkitOcrService implements OcrService {
     }
   }
 
+  /// 关掉所有已创建的识别器。
+  ///
+  /// 稳态最多两个（主 + 兜底），但用户可能在一次会话里换过多种源语言，
+  /// 所以按 map 全关，不能只关拉丁与中文。
   @override
   Future<void> dispose() async {
-    try {
-      await _latin?.close();
-      await _cjk?.close();
-    } catch (_) {}
-    _latin = null;
-    _cjk = null;
+    for (final r in _recognizers.values) {
+      try {
+        await r.close();
+      } catch (_) {}
+    }
+    _recognizers.clear();
   }
 }

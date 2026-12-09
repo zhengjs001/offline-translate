@@ -64,28 +64,36 @@ post_install do |installer|
         cfg.build_settings['ENABLE_USER_SCRIPT_SANDBOXING'] = 'NO'
       end
 
-      next if target.shell_script_build_phases.any? { |p| p.name == 'Copy MLKit OCR models' }
-
-      phase = target.new_shell_script_build_phase('Copy MLKit OCR models')
+      # 存在同名阶段就**更新它的脚本内容**，不能 `next` 跳过 —— 跳过的话
+      # Podfile 改了也不会进 pbxproj，构建还在跑旧脚本（曾因此只拷到 Latin，
+      # 四个新识别器有符号没模型，运行期必崩 `Invalid model path.`）。
+      phase = target.shell_script_build_phases.find { |p| p.name == 'Copy MLKit OCR models' } ||
+              target.new_shell_script_build_phase('Copy MLKit OCR models')
       phase.shell_path = '/bin/sh'
       phase.shell_script = <<~'SH'
         set -eu
+        # ML Kit 五个脚本识别器的模型权重。少任何一份，创建对应识别器时会抛
+        # `Invalid model path.` → abort()，整机秒退（build 24/25 的教训：
+        # Dart 侧完全看不到这个异常，所以必须在这里就让它构建失败）。
+        BUNDLES="LatinOCRResources ChineseOCRResources JapaneseOCRResources KoreanOCRResources DevanagariOCRResources"
         # 插件源码树里的模型（Flutter 会把它 .symlinks 到 ios/ 下）；
         # 兜底再试仓库内的 packages 路径，避免 .symlinks 缺失时整条链路失效。
-        SRC=""
-        for c in "${SRCROOT}/.symlinks/plugins/kunjingai_offline_translate/ios/OCRVendor/LatinOCRResources.bundle" \
-                 "${SRCROOT}/../packages/kunjingai_offline_translate/ios/OCRVendor/LatinOCRResources.bundle"; do
-          if [ -d "$c" ]; then SRC="$c"; break; fi
+        for b in $BUNDLES; do
+          SRC=""
+          for c in "${SRCROOT}/.symlinks/plugins/kunjingai_offline_translate/ios/OCRVendor/$b.bundle" \
+                   "${SRCROOT}/../packages/kunjingai_offline_translate/ios/OCRVendor/$b.bundle"; do
+            if [ -d "$c" ]; then SRC="$c"; break; fi
+          done
+          if [ -z "$SRC" ]; then
+            echo "error: 找不到 $b.bundle，拍照翻译识别该文字时会因 Invalid model path 秒退" >&2
+            exit 1
+          fi
+          DST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/$b.bundle"
+          rm -rf "$DST"
+          mkdir -p "$(dirname "$DST")"
+          /usr/bin/ditto "$SRC" "$DST"
+          echo "copied $b.bundle"
         done
-        if [ -z "$SRC" ]; then
-          echo "error: 找不到 LatinOCRResources.bundle，拍照翻译会在创建识别器时崩溃" >&2
-          exit 1
-        fi
-        DST="${TARGET_BUILD_DIR}/${UNLOCALIZED_RESOURCES_FOLDER_PATH}/LatinOCRResources.bundle"
-        rm -rf "$DST"
-        mkdir -p "$(dirname "$DST")"
-        /usr/bin/ditto "$SRC" "$DST"
-        echo "copied LatinOCRResources.bundle -> $DST"
       SH
       project.save
     end

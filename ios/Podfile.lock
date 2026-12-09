@@ -1,0 +1,22 @@
+PODS:
+  - Flutter (1.0.0)
+  - kunjingai_offline_translate (0.1.1):
+    - Flutter
+
+DEPENDENCIES:
+  - Flutter (from `Flutter`)
+  - kunjingai_offline_translate (from `.symlinks/plugins/kunjingai_offline_translate/ios`)
+
+EXTERNAL SOURCES:
+  Flutter:
+    :path: Flutter
+  kunjingai_offline_translate:
+    :path: ".symlinks/plugins/kunjingai_offline_translate/ios"
+
+SPEC CHECKSUMS:
+  Flutter: 71a624a5bc0c04062bf19101d501e466baf2fb47
+  kunjingai_offline_translate: 78cdca2138947c0438c6dc5351c946a3e388b42c
+
+PODFILE CHECKSUM: b0ca015b354685ebb7c848be7c84e4030f899a11
+
+COCOAPODS: 1.16.2
