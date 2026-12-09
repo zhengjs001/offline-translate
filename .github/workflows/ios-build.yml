@@ -290,16 +290,19 @@ jobs:
               raise SystemExit("找不到上传步骤写下的 p8 私钥")
           private_key = open(key_files[0]).read()
 
-          now = int(time.time())
-          token = jwt.encode(
-              {"iss": issuer, "iat": now, "exp": now + 900, "aud": "appstoreconnect-v1"},
-              private_key, algorithm="ES256", headers={"kid": key_id, "typ": "JWT"})
+          def auth_token():
+              # 每次调用现签：下面等 build 索引 + 等 beta 关系就绪最长要等十几分钟，
+              # 一次性的 15 分钟 token 会中途过期，报 401 又像另一个 bug。
+              n = int(time.time())
+              return jwt.encode(
+                  {"iss": issuer, "iat": n, "exp": n + 900, "aud": "appstoreconnect-v1"},
+                  private_key, algorithm="ES256", headers={"kid": key_id, "typ": "JWT"})
 
           def api(path, method="GET", body=None):
               data = json.dumps(body).encode() if body is not None else None
               req = urllib.request.Request(
                   "https://api.appstoreconnect.apple.com" + path, data=data, method=method,
-                  headers={"Authorization": "Bearer " + token,
+                  headers={"Authorization": "Bearer " + auth_token(),
                            "Accept": "application/json",
                            "Content-Type": "application/json"})
               with urllib.request.urlopen(req) as r:
@@ -336,13 +339,34 @@ jobs:
               print("::warning::没有内部测试组，跳过挂载")
               raise SystemExit(0)
 
+          def retry_404(fn, what, tries=12, gap=30):
+              # ASC 的 beta 关系端点有延迟索引：build 已经能在 /v1/builds 里查到
+              # （processingState=VALID），POST /v1/betaGroups/{id}/relationships/builds
+              # 仍会回 404「There is no resource of type 'builds' with id …」。
+              # 12-09 run #30 就是这么挂的：m8 上传后 2 分钟挂上了，#30 2.5 分钟不行，
+              # 同一份代码，纯看运气 —— 所以必须重试，404 只代表「还没好」。
+              for i in range(tries):
+                  try:
+                      return fn()
+                  except urllib.error.HTTPError as e:
+                      if e.code == 404 and i < tries - 1:
+                          print(f"{what} 还没就绪（404），{gap}s 后重试（{i + 1}/{tries}）")
+                          time.sleep(gap)
+                          continue
+                      raise
+              raise SystemExit(f"{what} 重试 {tries} 次仍 404")
+
           for gid in internal:
-              have = api(f"/v1/betaGroups/{gid}/builds?limit=50&fields[builds]=version")["data"]
+              have = retry_404(
+                  lambda: api(f"/v1/betaGroups/{gid}/builds?limit=50&fields[builds]=version"),
+                  f"读组 {gid} 的 build 列表")["data"]
               if any(b["id"] == build_id for b in have):
                   print(f"组 {gid} 已包含 build {build_no}，跳过")
                   continue
-              api(f"/v1/betaGroups/{gid}/relationships/builds", "POST",
-                  {"data": [{"type": "builds", "id": build_id}]})
+              retry_404(
+                  lambda: api(f"/v1/betaGroups/{gid}/relationships/builds", "POST",
+                              {"data": [{"type": "builds", "id": build_id}]}),
+                  f"把 build {build_no} 挂进组 {gid}")
               print(f"已把 build {build_no} 挂进组 {gid}")
           PY
           echo "==> 测试组已更新；TestFlight App 里下拉刷新即可看到 build $BUILD_NO"
