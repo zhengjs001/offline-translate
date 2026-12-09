@@ -279,6 +279,45 @@ void main() {
       await srv.stop();
     });
 
+    test('切档位变体后清掉旧权重，但不动清单外的小文件', () async {
+      // 变体共用 <root>/<id> 一个目录：从 int8g 换到 int4 时，旧权重不属于新
+      // 清单，verify 会报 missing（对），但下载只补缺的、从不删多的 ——
+      // 实测两份权重一起躺在盘里，多占 750 MB。
+      final graph = _randomBytes(8 * 1024);
+      final weights = _randomBytes(60 * 1024);
+      final srv = await _MultiServer.start({
+        'model_int4.onnx': graph,
+        'model_int4.onnx.data': weights,
+      });
+
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      final dir = dl.dirFor('mt');
+      await dir.create(recursive: true);
+      // 上一次 int8g 留下的图与权重，外加两个必须保住的文件
+      await File('${dir.path}/model_int8.onnx').writeAsBytes([1, 2, 3]);
+      await File('${dir.path}/model_int8.onnx.data').writeAsBytes([4, 5, 6]);
+      await File('${dir.path}/_unpacked.json').writeAsString('{}');
+      await File('${dir.path}/notes.txt').writeAsString('keep me');
+
+      await dl.start('mt');
+      await _waitFor(dl, 'mt', (x) => x.state == DlState.done);
+
+      expect(await File('${dir.path}/model_int8.onnx').exists(), isFalse,
+          reason: '旧变体的图要删');
+      expect(await File('${dir.path}/model_int8.onnx.data').exists(), isFalse,
+          reason: '旧变体的权重要删');
+      expect(await File('${dir.path}/model_int4.onnx').exists(), isTrue);
+      expect(await File('${dir.path}/model_int4.onnx.data').exists(), isTrue);
+      expect(await File('${dir.path}/_unpacked.json').exists(), isTrue,
+          reason: '解压清单不属于变体，必须保留');
+      expect(await File('${dir.path}/notes.txt').exists(), isTrue,
+          reason: '清单外的其它文件一律不碰，避免将来新增辅助文件被误删');
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
     test('单个文件 SHA 不符：整包 failed，只回滚该文件，已完成文件保留', () async {
       final a = _randomBytes(40 * 1024);
       final b = _randomBytes(40 * 1024);

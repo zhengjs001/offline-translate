@@ -33,9 +33,30 @@ class MicHealth {
   /// 探测窗口里时间戳有没有前进。
   ///
   /// `resume()` 返回成功不代表真有音频：流已经死掉时插件不会抛，只是继续沉默。
+  /// 只有「时间戳有没有前进」能区分。
   /// 用户「暂停再继续」之后彻底没反应，就是因为把 resume 的返回值当成了证据。
   bool advanced(DateTime? before, DateTime? after) =>
       before != null && after != null && after.isAfter(before);
+
+  /// 「首开即断」的判定窗口。
+  ///
+  /// iOS 上音频会话刚 setActive 完时，插件有时会立刻吐一条 done。正常一句话
+  /// 录不到 500 ms 就结束，所以这个窗口不会把「用户说完一句就点停」误判进来。
+  static const Duration firstOpenWindow = Duration(milliseconds: 500);
+
+  /// 这条流是不是「刚打开就结束」。
+  ///
+  /// 与 [isDead] 的区别：那个是「用着用着没了」（要占用重建预算、要弹断开），
+  /// 这个是「第一次激活没成」（重开一条就好，不该消耗预算，否则一次正常会话里
+  /// 来回切几次页面就能把三次预算耗光）。
+  bool diedImmediately(
+    DateTime? openedAt,
+    DateTime now, {
+    Duration window = firstOpenWindow,
+  }) {
+    if (openedAt == null) return false;
+    return now.difference(openedAt) < window;
+  }
 
   /// 定时器比预定时间晚到多少，就认为主 isolate 刚被占住过。
   static const Duration stallGuard = Duration(milliseconds: 600);

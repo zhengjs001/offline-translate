@@ -74,5 +74,25 @@ void main() {
       expect(kSpeechRecordConfig.sampleRate, 16000);
       expect(kSpeechRecordConfig.numChannels, 1);
     });
+
+    test('三份 iOS 配置都不许开 allowBluetooth（会把录音路由到蓝牙麦）', () {
+      // 这是「戴蓝牙耳机时说话完全不出字」的根因：allowBluetooth 不只管输出，
+      // 它让 iOS 可以把**输入**路由到 HFP 麦克风。耳机放回充电盒、手机还没断开
+      // 时，HFP 输入是一条空通道 —— 不报错，只给全零的样本。日志表现为
+      // `帧=500 峰值=0.003 语音帧=0`：流每帧都在推，内容全是静音。
+      // 只留 allowBluetoothA2DP（纯输出），录音就固定走机身麦或有线耳机麦。
+      for (final cfg in {
+        'kSpeechRecordConfig': kSpeechRecordConfig,
+        'kFaceRecordConfig': kFaceRecordConfig,
+        'kSpeechFileRecordConfig': kSpeechFileRecordConfig,
+      }.entries) {
+        expect(
+          cfg.value.iosConfig!.categoryOptions
+              .contains(IosAudioCategoryOption.allowBluetooth),
+          isFalse,
+          reason: '${cfg.key} 开了 allowBluetooth：戴蓝牙耳机时会录到全零音频',
+        );
+      }
+    });
   });
 }

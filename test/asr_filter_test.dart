@@ -49,6 +49,32 @@ Float32List steady(double amp, {int ms = 800, int sampleRate = 16000}) {
   return out;
 }
 
+/// 造一段「稀疏说话」的音频：默认 500ms 一个周期、其中只有 100ms 出声（20%）。
+///
+/// 对应真机日志里那种 4~5 秒的正常句子 —— 中间有换气、弱读、句间停顿，
+/// voiced 占比只有 6%~26%（12-09 10:48 / 10:55 的句子就是这样被丢的）。
+Float32List sparseSpeech(
+  int ms, {
+  double amp = 0.15,
+  int sampleRate = 16000,
+  int periodMs = 500,
+  int voicedMs = 100,
+}) {
+  final n = ms * sampleRate ~/ 1000;
+  final out = Float32List(n);
+  for (var i = 0; i < n; i++) {
+    final t = i / sampleRate;
+    final posMs = (t * 1000) % periodMs;
+    if (posMs >= voicedMs) {
+      out[i] = 0.002;
+      continue;
+    }
+    final a = amp * (0.6 + 0.4 * math.sin(2 * math.pi * 3 * t));
+    out[i] = a * math.sin(2 * math.pi * 180 * t) + 0.002;
+  }
+  return out;
+}
+
 void main() {
   const gate = AsrGate.instance;
 
@@ -93,9 +119,39 @@ void main() {
   });
 
   group('B 音频层：不像人声的段', () {
-    test('提示音「叮」被丢（有效语音占比低）', () {
-      final why = gate.reject(beep(ms: 500), '滴');
-      expect(why, isNotNull);
+    test('提示音段：不再靠 voiced 占比拦，交给文本层兜底', () {
+      // 12-09 起 voiced 占比门槛从 0.35 降到 0.10。提示音（约 20%）和真实
+      // 语音（12%~35%）在这条判据上完全重叠 —— 靠它拦提示音必然误杀真话，
+      // 而误杀的代价是「用户说了句子凭空消失」。所以提示音改由文本层拦它
+      // 那几种典型输出。
+      expect(gate.reject(beep(ms: 500), '嗯'), contains('text:filler'));
+      expect(gate.reject(beep(ms: 500), '。'), 'text:empty');
+      expect(
+        gate.reject(beep(ms: 500), 'Thanks for watching.'),
+        contains('text:phrase'),
+      );
+    });
+
+    test('真实语音的 voiced 只有 20% 也不能丢（回归：10:48 五句全被吞）', () {
+      // 日志现场：4~5 s 的正常句子 voiced 12%~26%，旧阈值 0.35 全判非语音。
+      final why = gate.rejectAudio(sparseSpeech(4700));
+      expect(why, isNull);
+    });
+
+    test('voiced 只有 6% 的真话也不能丢（回归：10:57 剩余那条误杀）', () {
+      // 10:57 新包里仍有一条 `丢 解码前 2.0s audio:transient voiced=9%`；
+      // 旧包 10:55 那批是 6% / 8% / 13%。说话轻、句子长时占比天然很低。
+      final why = gate.rejectAudio(
+        sparseSpeech(2600, periodMs: 1000, voicedMs: 60),
+      );
+      expect(why, isNull);
+    });
+
+    test('整段只有一次爆音（碰麦）仍然拦得住', () {
+      // 4 s 里只有 40 ms 有能量：这才是这条判据真正该拦的东西。
+      final why = gate.rejectAudio(
+        sparseSpeech(4000, periodMs: 4000, voicedMs: 40),
+      );
       expect(why, contains('audio:transient'));
     });
 

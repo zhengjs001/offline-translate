@@ -34,6 +34,27 @@ import 'package:record/record.dart';
 /// （手机放桌上录对方、自己戴耳机听译文）直接废掉。
 ///
 /// 面对面场景相反，那里必须外放，所以单独用 [kFaceRecordConfig]。
+///
+/// ## iOS：**不能**给 `allowBluetooth`（只给 `allowBluetoothA2DP`）
+///
+/// 这两个选项名字像、作用完全不同，混淆的代价是「录音拿到全零」：
+///
+/// * `allowBluetoothA2DP` —— **只影响输出**，让耳机的立体声通道可用（听译文）。
+/// * `allowBluetooth` —— 允许 **HFP/BLE-HFP**，也就是**输入**。加上它，iOS 会
+///   把录音路由到蓝牙耳机麦克风。
+///
+/// 蓝牙耳机一旦是「连着、但听筒/麦克风不在可用态」（最常见：耳机已经放回
+/// 充电盒，手机还没断开），HFP 输入就是一条空通道 —— iOS 不会报错，只会
+/// 一直给你长度为 0 的样本。真机日志里正是这样：`帧=500 峰值=0.003 语音帧=0`，
+/// 流每一帧都在推，内容全是静音；界面显示在录，看门狗也不报（时间戳一直在动）。
+/// 用户说话一个字都进不来，而且过一会儿又自己好了（耳机真的断开时）。
+///
+/// 听译的主场景本来就是「手机放桌上录对方说话、自己戴耳机听译文」，录音该走
+/// 手机麦。所以这里只要 A2DP 输出，输入一律留给机身麦克风或**有线**耳机
+/// （`AVAudioSessionPortHeadsetMic`，不受该选项影响）。
+///
+/// 副作用：戴蓝牙耳机时，耳机麦不会被使用。这是想要的 —— HFP 是 8/16 kHz
+/// 单声道窄带，本来就不该喂给 ASR。
 const RecordConfig kSpeechRecordConfig = RecordConfig(
   encoder: AudioEncoder.pcm16bits,
   sampleRate: 16000,
@@ -46,7 +67,6 @@ const RecordConfig kSpeechRecordConfig = RecordConfig(
   ),
   iosConfig: IosRecordConfig(
     categoryOptions: [
-      IosAudioCategoryOption.allowBluetooth,
       IosAudioCategoryOption.allowBluetoothA2DP,
     ],
   ),
@@ -73,7 +93,6 @@ const RecordConfig kFaceRecordConfig = RecordConfig(
   iosConfig: IosRecordConfig(
     categoryOptions: [
       IosAudioCategoryOption.defaultToSpeaker,
-      IosAudioCategoryOption.allowBluetooth,
       IosAudioCategoryOption.allowBluetoothA2DP,
     ],
   ),
@@ -91,7 +110,6 @@ const RecordConfig kSpeechFileRecordConfig = RecordConfig(
   ),
   iosConfig: IosRecordConfig(
     categoryOptions: [
-      IosAudioCategoryOption.allowBluetooth,
       IosAudioCategoryOption.allowBluetoothA2DP,
     ],
   ),

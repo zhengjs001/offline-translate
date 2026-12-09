@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../app/routes.dart';
 import '../../core/app_state.dart';
 import '../../core/lang_download_hub.dart';
 import '../../core/l10n/app_strings.dart';
@@ -17,9 +18,8 @@ import 'proto_widgets.dart';
 /// （「中文 → English」），那是一个**标签**；这里要拼进一句话，中文界面
 /// 写「缺少 English 语言包」是中式夹英，写「缺少英语语言包」才自然。
 String langDisplayName(BuildContext context, String code) {
-  final hit = Languages.fallback.where((e) => e.code == code).toList();
-  if (hit.isEmpty) return context.t('picker.unknown');
-  final l = hit.first;
+  final l = Languages.byCode(code);
+  if (l == null) return context.t('picker.unknown');
   return AppStrings.of(context).isEn ? l.en : l.zh;
 }
 
@@ -86,6 +86,9 @@ Future<void> showMissingLangDialog(
 /// 返回 false = 现在别开麦。缺包已经弹过窗（用户可能已经点了「去下载」），
 /// 下载期间开麦只会录到一堆翻不出来的句子；等它下完再点一次即可。
 ///
+/// **按引擎分流**（见 FR-8）：ML Kit 是逐语种判定，Qwen3 是整包判定。把整包
+/// 当成逐语种来问，会在包已下好时说「缺中文包」，让用户再下一遍。
+///
 /// 引擎整体不可用（无 GMS / 通道不通）时**直接放行**：那不是「缺包」，推用户
 /// 去下载只会让他下个空。那种情况由各页原有的「设备不支持离线」提示处理。
 Future<bool> ensureLangPacksReady(
@@ -98,6 +101,17 @@ Future<bool> ensureLangPacksReady(
   if (!context.mounted) return false;
   final app = state ?? AppScope.of(context);
   final mt = engine ?? app.translatorEngine;
+
+  // 闸 3：选中 Qwen3 但整包其实用不了（包坏了 / 被系统清了）→ 回退 ML Kit，
+  // 让用户至少还能翻（前提是他下过语种包）。两条都不通时不拦，交给翻译失败
+  // 的既有提示，避免在这里误报。
+  if (engineIdOf(mt) == MtEngineId.qwen3) {
+    if (await mt.isAvailable()) return true;
+    if (!context.mounted) return false;
+    await showMissingMtPackDialog(context, app);
+    return false;
+  }
+
   if (!await mt.isAvailable()) return true;
 
   // 并行问两个：串行要两次通道往返，点麦克风的手感会被拖慢一截。
@@ -112,4 +126,21 @@ Future<bool> ensureLangPacksReady(
   // 用户要的是看懂译文，先把目标侧补上才有意义。
   await showMissingLangDialog(context, ready[1] ? src : tgt, state: app);
   return false;
+}
+
+/// 整包（Qwen3）未就绪时的提示：**不提供「下载」按钮**。
+///
+/// 768 MB 的整包下载要进资源页看进度、可暂停、可断点续传，塞进一个弹窗里
+/// 只会得到「点了没反应」。所以只做一件事：说清缺什么，把人送到资源页。
+Future<void> showMissingMtPackDialog(BuildContext context, [AppState? state]) async {
+  final action = await showGateDialog(
+    context,
+    icon: 'download',
+    title: context.t('mtPack.missingTitle'),
+    subtitle: context.t('mtPack.missingSub'),
+    okText: context.t('mtPack.goto'),
+    result: 'resources',
+  );
+  if (action != 'resources' || !context.mounted) return;
+  await Navigator.of(context).pushNamed(AppRoutes.resources);
 }

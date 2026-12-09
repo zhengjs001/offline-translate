@@ -142,7 +142,7 @@ class KunjingAiTranslateKit {
         bgTransfer: bgTransfer,
       );
 
-      // 机型内存要在选包之前拿到：同一个包 id 有多个档位变体（int8 / int8g），
+      // 机型内存要在选包之前拿到：同一个包 id 有多个档位变体（int4 / int8g / int8），
       // 必须先按内存选定一条再 upsert，否则后写的低配变体会覆盖高配变体。
       final ramMb = await DeviceProbe.totalRamMb();
 

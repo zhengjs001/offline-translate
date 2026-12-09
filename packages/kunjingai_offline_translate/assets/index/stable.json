@@ -68,7 +68,7 @@
       "default": false,
       "priority": 2,
       "preferWhen": {
-        "ramMbMax": 6000
+        "ramMbMax": 5999
       },
       "sources": {
         "cn": {
@@ -77,6 +77,27 @@
         }
       },
       "manifest": "packages/mt/qwen3-0.6b-int8g/1.0.0/manifest.json"
+    },
+    {
+      "id": "mt.qwen3-0.6b",
+      "kind": "mt",
+      "variant": "int4",
+      "version": "1.0.0",
+      "versionCode": 100,
+      "totalBytes": 541837272,
+      "minDeviceRamMb": 3000,
+      "default": false,
+      "priority": 3,
+      "preferWhen": {
+        "ramMbMax": 4095
+      },
+      "sources": {
+        "cn": {
+          "repo": "zhengjs008/yileme-pkgs",
+          "ref": "0fef24e1fe29956b1b3fba74aa0c3c4a2f01ef1a"
+        }
+      },
+      "manifest": "packages/mt/qwen3-0.6b-int4/1.0.0/manifest.json"
     }
   ]
 }

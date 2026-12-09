@@ -51,6 +51,16 @@ dev_dependencies:
     sdk: flutter
   flutter_lints: ^6.0.0
 
+# 拍照 OCR 需要中文/日文/韩文/天城文四套识别器，但上游 1.0.3 的 iOS
+# Package.swift 只声明了拉丁 product，而插件里的 `#if canImport(...)` 是
+# SwiftPM target 级判断——宿主链接没用，必须改插件自己的清单。
+#
+# 改动内容与升级步骤见 third_party/google_mlkit_text_recognition/VENDOR_NOTES.md
+# （每次升级上游都要把四行 product 重新加回去，漏了会静默退回「只能认拉丁」）。
+dependency_overrides:
+  google_mlkit_text_recognition:
+    path: third_party/google_mlkit_text_recognition
+
 flutter:
   uses-material-design: true
   # SDK 自己的资源随包下发（`packages/kunjingai_offline_translate/assets/…`），

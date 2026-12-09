@@ -17,7 +17,6 @@ import '../../engine/asr/asr_filter.dart';
 import '../../engine/asr/asr_service.dart';
 import '../../engine/asr/vad.dart';
 import '../../core/languages.dart';
-import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
 import '../listen/mic_health.dart';
@@ -52,6 +51,11 @@ class FacePage extends StatefulWidget {
 }
 
 class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin {
+  /// 下载完成后自动补一次 ASR 加载（见 [_onPacksChanged]）。
+  bool _asrRetryPending = false;
+  Timer? _asrRetryTimer;
+  AppState? _packsRef;
+
   /// 一行 = 一轮对话。`src` 是说话方原话，`mt` 是译成的对方语言，`lang` 是
   /// `mt` 的语言（左侧行是目标语、右侧行是源语，播报时不能混）。
   final List<({bool right, String src, String mt, String lang})> _rows = [];
@@ -123,7 +127,11 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   AudioRecorder? _recorder;
   AudioRecorder get _rec => _recorder ??= AudioRecorder();
 
-  final TranslatorEngine _mt = MlkitTranslatorEngine();
+  /// 翻译引擎**恒为 ML Kit**，不跟用户选择走 —— 本页要同时常驻 ASR
+  /// （1.05 GB），再叠 Qwen3 的 781 MB 会直接被 jetsam 杀掉闪退。
+  /// 详见 [AppState.voiceTranslatorEngine]。语种也因此恒为 ASR 的 28 种。
+  TranslatorEngine? _mtRef;
+  TranslatorEngine get _mt => _mtRef ??= AppScope.of(context).voiceTranslatorEngine;
   late final PipelineA _pipeline = PipelineA(_mt);
 
   /// 本页已经提示过「缺语言包」的语种（自动模式每句都失败，不节流会弹成一串）。
@@ -166,6 +174,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
+    // 语音页在场期间 ASR 与 Qwen3 MT 是**共存**的（约 1.83 GB）。告诉 AsrService
+    // 别让 Qwen3 加载时把 ASR 踢掉 —— 那是这两页要用的大头，一踢就成乒乓闪退。
+    AsrService.enterVoiceUi();
     // 仅生成商店宣传图时（见 promo_shots.dart，release 默认关闭）预置多轮问答。
     if (kPromoShots) _rows.addAll(kPromoFaceRows);
     // 原型 hasUnsaved()：有对话行就算有未保存内容。
@@ -176,8 +187,10 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       // 宿主从 SDK 外面退出时也要收麦、停播报。
       onLeave: _teardown,
     );
-    // 232MB 的 TTS 会话建起来要 1~3s，进页面就预热，别等要播报才转。
-    TtsService.instance.warmUp();
+    // TTS 会话**不预热**：面对面是双向的，两句话就可能用到两台引擎（中文 Kokoro
+    // 实测 +646 MB、其余语种 Supertonic 380 MB），先建哪台都有一半概率白付。
+    // 语音页里 ASR 1059 + MT 366 已经 1425，再加一台就贴 XS 的 jetsam 线
+    // （12-09 09:29 就是这样被 SIGKILL 的）。首句播报时按语种懒加载，晚 1~3 s。
     // ASR 是进程级共享的（和听译页同一份），这里只负责触发与回灌状态。
     AsrService.instance.addListener(_onAsrChanged);
     // 仅测试用：直接进入「识别中」，跳过需要麦克风插件的 [_beginTurn]。
@@ -192,6 +205,15 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_warmUpTranslate());
     });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final s = AppScope.of(context);
+    if (identical(s, _packsRef)) return;
+    _packsRef?.removeListener(_onPacksChanged);
+    _packsRef = s..addListener(_onPacksChanged);
   }
 
   /// 翻译器是「首次调用才创建」，构造 + 模型加载要 1~3 秒。面对面还是**双向**的，
@@ -218,6 +240,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   Future<void> _warmUpAsr() async {
     final svc = AsrService.instance;
     await svc.warmUp();
+    // 成功才解锁：失败时保持锁定，避免每次包状态变化都再撞一次 OOM。
+    if (svc.ready) _asrRetryPending = false;
     if (!mounted) return;
     // 只有「缺件」才让资源页退回可下载态：加载异常（图与权重不匹配、OOM）
     // 不代表包坏了，把 961MB 的包退回去逼用户重下是更差的选择。
@@ -225,10 +249,33 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     setState(() {});
   }
 
+  /// 下载完成后自动补一次 ASR 加载（与听译页同款，理由见那边的注释）。
+  ///
+  /// 用户停在面对面页时包还没下完 → `_load()` 失败 → 底部一直挂着「资源包
+  /// 不完整」；下载几分钟后跑完 100%，但没人再调 `warmUp()`，界面就永久停在
+  /// 那个结论上，看起来像「下了也没用」。
+  void _onPacksChanged() {
+    if (!mounted || _asrRetryPending) return;
+    final svc = AsrService.instance;
+    if (svc.ready || svc.loading) return;
+    if (_packsRef?.status('asr') != PkgStatus.done) return;
+    _asrRetryPending = true;
+    // 句柄必须留着给 dispose 取消，否则 widget 测试报 pending timer。
+    _asrRetryTimer = Timer(const Duration(seconds: 1), () {
+      if (mounted) unawaited(_warmUpAsr());
+    });
+  }
+
   @override
   void dispose() {
+    // 与 initState 的 enterVoiceUi 成对。最后一个语音页走掉时，由 AppState 决定
+    // 要不要把 ASR 的 1.05 GB 收回去（只有装载了 Qwen3 才需要）。
+    AsrService.exitVoiceUi();
     AppNav.unregisterUnsaved(AppRoutes.face);
     AsrService.instance.removeListener(_onAsrChanged);
+    _packsRef?.removeListener(_onPacksChanged);
+    _packsRef = null;
+    _asrRetryTimer?.cancel();
     _tick?.cancel();
     _hardStop?.cancel();
     _watchdog?.cancel();
@@ -294,7 +341,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         softCutMs: FaceTurn.softCutMs,
       );
       // 切出一句就送识别。onSegment 在 add() 的调用栈里同步触发，只能入队。
-      vad.onSegment = _enqueue;
+      // 面对面页不做切点去重（两边轮流说，两段文本前缀相同就是真的都说了），
+      // 所以第二个参数直接丢弃。
+      vad.onSegment = (seg, _) => _enqueue(seg);
 
       final stream = await _rec
           // 面对面必须外放：两个人对着同一台手机，译文要让对面听见。
@@ -578,6 +627,13 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         if (!mounted) return;
         // 上一段的结果已经并入 _sentences，流式文本要清掉，避免重复显示。
         setState(() => _live = '');
+        // 与听译页同一条：音频层只看 pcm，解码前就能判。提前判掉既省一次
+        // 2~3 s 的空解码，也避免流式把字打到屏幕上、识别完又整条撤回。
+        final audioWhy = AsrGate.instance.rejectAudio(seg);
+        if (audioWhy != null) {
+          debugPrint('[face] 解码前丢弃 $audioWhy');
+          continue;
+        }
         var text = '';
         try {
           final r = await AsrService.instance.engine.transcribe(
@@ -872,11 +928,12 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   }
 
   String _langName(String code) {
-    final l = Languages.fallback.where((e) => e.code == code).toList();
-    if (l.isEmpty) return context.t('picker.unknown');
+    // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
+    final l = Languages.byCode(code);
+    if (l == null) return context.t('picker.unknown');
     // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.first.code == 'en') return l.first.en;
-    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
+    if (l.code == 'en') return l.en;
+    return AppStrings.of(context).isEn ? l.en : l.zh;
   }
 
   /// 麦克风按钮不可用时的提示：加载中 > 包缺失/损坏。
@@ -884,7 +941,11 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     final svc = AsrService.instance;
     if (svc.loading) return 'listen.asrLoading';
     if (svc.ready) return 'listen.start';
-    return svc.broken ? 'listen.asrBroken' : 'listen.asrMissing';
+    return switch (svc.issue) {
+      'broken' => 'listen.asrBroken',
+      'failed' => 'listen.asrFailed',
+      _ => 'listen.asrMissing',
+    };
   }
 
   String get _emptyHint {

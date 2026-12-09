@@ -10,7 +10,7 @@ class DeviceInfo {
 
   DeviceTier get tier {
     if (ramMb < 4500) return DeviceTier.low;   // 4GB：关 ASR / TTS
-    if (ramMb < 6500) return DeviceTier.mid;   // 4~6GB：MT int8g
+    if (ramMb < 6500) return DeviceTier.mid;   // 4~6GB：MT int8g（<4.1GB 走 int4）
     return DeviceTier.high;                     // 6GB+：MT int8
   }
 
@@ -40,6 +40,10 @@ class DeviceInfo {
   /// 避免每个调用点各写一份平台判断。
   bool canUse(int minDeviceRamMb) =>
       ramMb >= minDeviceRamMb * _thresholdScale;
+
+  /// index 门槛折算成本机口径的 MB 值（UI 显示「需 N GB」用同一个数）。
+  int effectiveMinRamMb(int minDeviceRamMb) =>
+      (minDeviceRamMb * _thresholdScale).round();
 }
 
 /// 设备物理内存探测（走 `kunjingai/system` 原生通道）。

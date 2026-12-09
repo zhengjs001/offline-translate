@@ -218,7 +218,7 @@ void main() {
     expect(langBar, findsWidgets);
   });
 
-  testWidgets('TC-RS-05/07：资源页 MT 三选一可切换', (tester) async {
+  testWidgets('TC-RS-05/07：资源页 MT 只剩两档，选 Qwen3 先排队整包', (tester) async {
     final state = AppState()..prepareReady();
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.resources);
@@ -227,9 +227,23 @@ void main() {
     await tester.tap(find.text('ML Kit Translate').first);
     await tester.pumpAndSettle();
     expect(find.text('选择翻译引擎'), findsOneWidget);
+    // 1.7B 已删除：index 里从来没有它的下载源。
+    expect(find.text('Qwen3-1.7B'), findsNothing);
+
+    // 整包没就绪时点选 Qwen3 不会立刻切换（切了也翻不了），而是先排队下载，
+    // 下完由资源页自动生效。这里只验「下载真的开始了」。
     await tester.tap(find.text('Qwen3-0.6B').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(state.selectedMtEngine, MtEngine.mlkit, reason: '包没好之前不切换');
+    expect(state.status('mt1'), isNot(PkgStatus.idle), reason: '应先开始下载整包');
+
+    // 让桩进度跑完（下完会自动切到 Qwen3 并弹一次 toast），再把 toast 的
+    // 1800 ms 定时器走完，否则测试结束会报 pending timer。
+    await tester.pump(const Duration(seconds: 8));
     await tester.pumpAndSettle();
-    expect(find.text('Qwen3-0.6B'), findsWidgets);
+    await tester.pump(const Duration(seconds: 2));
+    expect(state.selectedMtEngine, MtEngine.qwen3, reason: '下完应自动生效');
   });
 
   testWidgets('TC-CM-05：一张照片只写一条历史，重复保存不新增', (tester) async {

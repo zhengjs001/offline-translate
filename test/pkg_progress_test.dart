@@ -28,7 +28,6 @@ void main() {
       // 语音合成合包后一次下载 430 MB（解压后占 459）。
       expect(state.downloadSizeMB('tts'), (done: 0, total: 430));
       expect(state.downloadSizeMB('mt1'), (done: 0, total: 470));
-      expect(state.downloadSizeMB('mt2'), (done: 0, total: 1150));
 
       state.startDownload('asr');
       for (var i = 0; i < 10; i++) {

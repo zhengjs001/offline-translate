@@ -32,13 +32,31 @@ class ListenSpeak {
   /// 有一句在念，或者有句子在等。
   bool get busy => _draining || _text != null;
 
+  /// 单句播报的字符上限。
+  ///
+  /// 合成是三个引擎里最慢的（一个 300 字符的 piece 要 2~3 s），而它占着全局
+  /// 推理闸时，识别只能排队等。12-09 的真机日志：一句长译文被切成多个 piece，
+  /// `tts: 起播 8260ms`，同一时段下一句的识别被压到 `7691ms`。
+  ///
+  /// 同传场景**字比声音重要**（用户盯的是屏幕，声音只是辅助），所以超长只念
+  /// 前面一段，剩下的靠屏幕看。100 字约合 2 s 合成，刚好把最坏等待压住。
+  static const int maxSpeakChars = 100;
+
   /// 提交一句译文。
   ///
   /// [text] 是译文，「—」这种占位符直接忽略 —— 别把破折号念出来。
   /// [tag] 是这条气泡的 id（可空），跟着句子一起排队，不会被后来的句子顶掉。
   void submit(String text, String lang, [Object? tag]) {
-    final t = text.trim();
+    var t = text.trim();
     if (t.isEmpty || t == '—') return;
+    if (t.length > maxSpeakChars) {
+      // 截在标点上更像话：硬切会把一个词念成两半。
+      var cut = maxSpeakChars;
+      final stop = t.lastIndexOf(RegExp('[，。！？,.;!?]'), maxSpeakChars);
+      // +1 把标点本身留下，否则尾字和标点一起被削掉。
+      if (stop > maxSpeakChars ~/ 2) cut = stop + 1;
+      t = t.substring(0, cut);
+    }
     _text = t;
     _lang = lang;
     _tag = tag;

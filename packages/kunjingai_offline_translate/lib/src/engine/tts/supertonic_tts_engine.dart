@@ -7,6 +7,8 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/device_tier.dart';
+import '../../core/diag.dart';
+import '../../core/infer_gate.dart';
 import 'supertonic_text.dart';
 
 /// 一次合成的结果。[samples] 是 44.1 kHz 单声道浮点波形（-1..1）。
@@ -213,6 +215,10 @@ class SupertonicTtsEngine {
     if (_loading) return false;
     _loading = true;
     final sw = Stopwatch()..start();
+    // 380 MB 权重 + 四张图，是语音页里仅次于 ASR 的第二大户。之前一直没有埋点，
+    // 12-09 早上的崩溃只能靠「+355 MB 跳变」反推是它，所以这里必须落数。
+    await diagLog('tts: 开始加载(st) footprint=${await diagFootprintMb()}MB',
+        sync: true);
     try {
       final dir = await resolveModelDir();
       if (dir == null) return false;
@@ -234,11 +240,14 @@ class SupertonicTtsEngine {
 
       _indexer = await _loadIndexer('$onnx/unicode_indexer.json');
       _loadedDir = dir.path;
+      await diagLog('tts: 就绪(st) ${sw.elapsedMilliseconds}ms '
+          'footprint=${await diagFootprintMb()}MB', sync: true);
       if (verbose) {
         debugPrint('[ST] 加载完成 ${sw.elapsedMilliseconds}ms dir=$_loadedDir');
       }
       return true;
     } catch (e) {
+      await diagLog('tts: 加载失败(st) ${e.runtimeType}: $e', sync: true);
       if (verbose) debugPrint('[ST] 加载失败 $e');
       await _closeSessions();
       return false;
@@ -342,7 +351,13 @@ class SupertonicTtsEngine {
       var done = 0;
       for (final piece in pieces) {
         if (_cancelled) break;
-        final r = await _infer(piece, code, style, steps, speed);
+        // 每个 piece 单独进闸：长句会被切成 300 字符一块，块与块之间把线程让给
+        // 识别和翻译。合成是三者里优先级最低的（见 [InferGate]）。
+        final r = await InferGate.instance.run(
+          InferGate.tts,
+          'tts',
+          () => _infer(piece, code, style, steps, speed),
+        );
         if (r == null) break;
         if (out.isNotEmpty) {
           // 段间补 0.3 s 静音：直接拼会让两句话的尾音和首音粘成一个词。

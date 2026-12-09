@@ -47,6 +47,32 @@ void main() {
     expect(taps, 2);
   });
 
+  testWidgets('占位气泡（识别中）不画喇叭、文字用弱色', (tester) async {
+    // 回归：听译页取到一段音频会先挂一条空串占位（字要 1~2 秒才流出来），
+    // 早期实现把它画成「一张空卡片 + 一个点不动的喇叭」，用户报「识别会有
+    // 这样的空页面」。占位态必须是弱色文字、且没有喇叭。
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Column(children: [
+          ChatBubble(src: '识别中…', mt: '', muted: true),
+          ChatBubble(src: '三十岁的生。', mt: 'A thirty-year-old man.', onSpeak: null),
+        ]),
+      ),
+    ));
+
+    // 只有正常那条有喇叭。
+    expect(find.byType(SpeakCircle), findsOneWidget);
+
+    Color? colorOf(String text) => tester
+        .widgetList<Text>(find.text(text))
+        .first
+        .style
+        ?.color;
+    expect(colorOf('识别中…'), isNotNull);
+    expect(colorOf('识别中…'), isNot(colorOf('三十岁的生。')),
+        reason: '占位态的文字必须比正文淡，否则看不出「还没出字」');
+  });
+
   testWidgets('波形在动：两帧之间的柱高不同', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       home: Scaffold(body: Center(child: SpeakingWaves(color: Colors.teal))),

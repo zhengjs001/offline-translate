@@ -61,6 +61,45 @@ void main() {
     expect(out.single.id, 'asr.qwen3-asr-0.6b');
   });
 
+  // 三档（int4 / int8g / int8）的边界。阈值取自 stable.json，任一改动都必须
+  // 让这几条跟着动 —— 否则 4 GB 机会悄悄退回 int8g，语音页三引擎又放不下。
+  group('三档 int4 / int8g / int8 边界', () {
+    final int4 = _spec(
+      id: 'mt.qwen3-0.6b',
+      minRam: 3000,
+      ramMbMax: 4095,
+      variant: 'int4',
+      priority: 3,
+    );
+    final g = _spec(id: 'mt.qwen3-0.6b', minRam: 4000, ramMbMax: 5999, variant: 'int8g', priority: 2);
+    final i8 = _spec(id: 'mt.qwen3-0.6b', minRam: 6000, isDefault: true, variant: 'int8');
+    final all = [i8, g, int4];
+
+    test('iPhone 12（3683）拿 int4', () {
+      expect(resolveVariants(all, ramMb: 3683).single.variant, 'int4');
+    });
+
+    test('iPhone XS（3779）也拿 int4', () {
+      expect(resolveVariants(all, ramMb: 3779).single.variant, 'int4');
+    });
+
+    test('恰好 4096 落到 int8g，不被 int4 抢走', () {
+      expect(resolveVariants(all, ramMb: 4096).single.variant, 'int8g');
+    });
+
+    test('6 GB 机（5857）仍走 int8g', () {
+      expect(resolveVariants(all, ramMb: 5857).single.variant, 'int8g');
+    });
+
+    test('恰好 6000 稳定走 int8（两档上界不能重叠）', () {
+      expect(resolveVariants(all, ramMb: 6000).single.variant, 'int8');
+    });
+
+    test('8 GB 机走 int8', () {
+      expect(resolveVariants(all, ramMb: 8000).single.variant, 'int8');
+    });
+  });
+
   test('不同 id 之间互不影响，并保持 index 原有顺序', () {
     final asr = _spec(id: 'asr.x', minRam: 4500);
     final tts = _spec(id: 'tts.y', minRam: 4500);

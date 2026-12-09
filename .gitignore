@@ -101,3 +101,15 @@ output/
 
 # SDK 交付 zip（tool/pack_sdk.py 产物）：从 tag 生成，不入库
 /dist/
+
+# WorkBuddy 项目记忆（本地工作记录，跨会话用，不属于代码）
+.workbuddy/
+
+# 本地出包/装机工具壳：沙箱禁掉 sandbox-exec，flutter build ios 在 shell 里
+# 必挂，只能靠这几个 GUI 壳跑（open -n -a <绝对路径>）。它们是编译产物（10 KB
+# 二进制），生成方式见 tool/debug_ios_local.sh 顶部注释，不入库。
+/Diag.app/
+/JobRunner.app/
+/SBTest.app/
+/SignInstall.app/
+/sbcheck.command

@@ -12,7 +12,6 @@ import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
-import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
 import '../shared/missing_lang.dart';
@@ -40,8 +39,14 @@ class _TextPageState extends State<TextPage> {
   String _result = '';
   bool _saved = false;
   bool _busy = false;
-  /// W7：真实引擎与管线（懒创建，页面销毁释放，避免常驻内存）。
-  late final TranslatorEngine _engine = widget.engine ?? MlkitTranslatorEngine();
+  /// W7：真实引擎与管线。
+  ///
+  /// **不再自己 new、也不再在页面销毁时 dispose**：引擎现在由 `AppState` 按用户
+  /// 选择统一持有（ML Kit / Qwen3 二选一），页面各建一个会让 Qwen3 的 768 MB
+  /// 被四份实例叠起来。`widget.engine` 仍是最优先的注入口（测试用）。
+  TranslatorEngine? _engineRef;
+  TranslatorEngine get _engine =>
+      _engineRef ??= widget.engine ?? AppScope.of(context).translatorEngine;
   late final PipelineA _pipeline = PipelineA(_engine);
 
   @override
@@ -88,7 +93,7 @@ class _TextPageState extends State<TextPage> {
   @override
   void dispose() {
     AppNav.unregisterUnsaved(AppRoutes.text);
-    _engine.dispose();
+    // 共享引擎不能在这里释放：另一个页面还在用它。
     _controller.dispose();
     super.dispose();
   }
@@ -130,6 +135,13 @@ class _TextPageState extends State<TextPage> {
         await showMissingLangDialog(context, r.missingLang ?? pair.$2);
         return;
       }
+      // 选中 Qwen3 但整包用不了：那不是「设备不支持离线」，是包没下好/坏了，
+      // 引导去资源页下整包（弹窗里说了 768 MB 与可暂停）。
+      if (r.failure == TranslateFailure.engineUnavailable &&
+          AppScope.of(context).selectedMtEngine == MtEngine.qwen3) {
+        await showMissingMtPackDialog(context);
+        return;
+      }
       final msg = switch (r.failure) {
         TranslateFailure.engineUnavailable => context.t('mt.engineUnavailable'),
         TranslateFailure.langUnsupported => context.t('mt.langUnsupported'),
@@ -154,6 +166,8 @@ class _TextPageState extends State<TextPage> {
       context,
       title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: current,
+      // 语种表随引擎变：ML Kit 59 种 / Qwen3 119 种（FR-6）。
+      languages: state.languagesFor(AppRoutes.text, isSource: isSrc),
     );
     if (picked == null || !mounted) return;
     // 选到与另一侧相同的语言时不再弹提示、不再拒绝写入：setLang 会把
@@ -162,11 +176,12 @@ class _TextPageState extends State<TextPage> {
   }
 
   String _langName(String code) {
-    final l = Languages.fallback.where((e) => e.code == code).toList();
-    if (l.isEmpty) return context.t('picker.unknown');
+    // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
+    final l = Languages.byCode(code);
+    if (l == null) return context.t('picker.unknown');
     // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.first.code == 'en') return l.first.en;
-    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
+    if (l.code == 'en') return l.en;
+    return AppStrings.of(context).isEn ? l.en : l.zh;
   }
 
   /// 收尾：停掉正在朗读的译文。**不做导航**。

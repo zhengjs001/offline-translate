@@ -153,7 +153,7 @@ public class SystemBridge: NSObject {
   /// 为什么不用 `task_basic_info.resident_size`：那是 RSS，把共享内存页也算进来，
   /// 且**不含 GPU / IOKit 映射**。jetsam 判的是 footprint —— 一个被 mmap 但从未
   /// 触碰的大模型文件，RSS 可能很小而 footprint 早已爆掉。调内存就得看同一个数。
-  private static func footprintMb() -> Int {
+  static func footprintMb() -> Int {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(
       MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
@@ -165,6 +165,56 @@ public class SystemBridge: NSObject {
     }
     guard kr == KERN_SUCCESS else { return -1 }
     return Int(info.phys_footprint / 1024 / 1024)
+  }
+
+  // MARK: - 内存现场看门狗
+
+  private static var memTimer: DispatchSourceTimer?
+  private static var memPressureSource: DispatchSourceMemoryPressure?
+  private static var memMaxSeen = 0
+
+  /// 打开「内存现场」记录。
+  ///
+  /// **为什么必须有**：iOS 上最致命的那类崩溃是 **SIGKILL** —— jetsam 或
+  /// memorystatus 直接杀进程。它**不产生 crash 报告**、没有
+  /// `didReceiveMemoryWarning`、Dart 侧也看不到任何异常，表现就是「用着用着
+  /// App 突然没了」。事后翻 `diag.log` 只有崩溃前最后一条**业务**日志，
+  /// 完全不知道那一刻吃了多少内存，只能靠猜。
+  ///
+  /// 两个触发源：
+  /// 1. 系统内存压力事件（`warning` / `critical`）—— jetsam 动手前的最后警告；
+  /// 2. 高水位轮询：`phys_footprint` 超过 [highWaterMb] 后每 3 秒采一次，
+  ///    **只在创新高或每 15 秒** 落一行。阈值以下完全不写，正常使用零开销。
+  ///
+  /// 只用 `DiagLog.Fatal`（`queue.sync` + `synchronize()`）：普通 `Info` 是
+  /// `queue.async`，进程被 SIGKILL 时队列里没写的全丢 —— 而那正好是唯一有用的几行。
+  static func installMemWatch(highWaterMb: Int = 400) {
+    guard memTimer == nil else { return }
+
+    let pressure = DispatchSource.makeMemoryPressureSource(
+      eventMask: [.warning, .critical], queue: .global(qos: .utility))
+    pressure.setEventHandler {
+      DiagLog.Fatal("mem: 系统内存压力 → footprint=\(footprintMb()) MB")
+    }
+    pressure.resume()
+    memPressureSource = pressure
+
+    let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+    timer.schedule(deadline: .now() + 6, repeating: 3)
+    timer.setEventHandler {
+      let mb = footprintMb()
+      guard mb >= highWaterMb else { return }
+      let isNewHigh = mb > memMaxSeen
+      if isNewHigh { memMaxSeen = mb }
+      // 创新高必写（能看到爬升的拐点），否则每 15 秒写一行心跳。
+      let tick = Int(Date().timeIntervalSince1970 / 3) % 5
+      if isNewHigh || tick == 0 {
+        DiagLog.Fatal("mem: footprint=\(mb) MB (峰值 \(memMaxSeen))")
+      }
+    }
+    timer.resume()
+    memTimer = timer
+    DiagLog.Info("mem: 看门狗已启动（高水位 \(highWaterMb) MB）")
   }
 
   // MARK: - 存储

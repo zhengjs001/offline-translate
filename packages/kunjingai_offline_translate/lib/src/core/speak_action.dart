@@ -85,8 +85,11 @@ Future<TtsOutcome> speakText(
     case TtsOutcome.busy:
       break; // 新的一句直接打断旧的，不打扰用户
     case TtsOutcome.noModel:
-      // 走到这里说明包状态是 done，但会话建不起来（内存不足 / 文件损坏）。
+      // 走到这里说明包状态是 done，但会话建不起来（文件损坏 / 权限）。
       showProtoToast(context, context.t('toast.ttsMissing'));
+    case TtsOutcome.noMemory:
+      // 包没问题，是进程里放不下第三台引擎：明确说「没声」，别引导去下载。
+      showProtoToast(context, context.t('toast.ttsNoMemory'));
     case TtsOutcome.unsupported:
       showProtoToast(context, context.t('toast.ttsUnsupported'));
     case TtsOutcome.failed:

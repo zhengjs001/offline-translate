@@ -179,7 +179,9 @@ void main() {
     expect(find.byKey(const ValueKey('mt-lang-btn-langs')), findsOneWidget);
     // 原型 L2080：qwen idle 行为 primary「下载」按钮（带 download 图标），不是灰字 Text。
     expect(find.byKey(const ValueKey('mt-lang-btn-1')), findsOneWidget);
-    expect(find.byKey(const ValueKey('mt-lang-btn-2')), findsOneWidget);
+    // 1.7B 已删除：第三行及其按钮不应再出现。
+    expect(find.byKey(const ValueKey('mt-lang-btn-2')), findsNothing);
+    expect(find.text('Qwen3-1.7B'), findsNothing);
     // 按钮高度 34（原型 .lang-btn height:34px），而非纯文本行。
     final btn = tester.widget<Container>(find.byKey(const ValueKey('mt-lang-btn-1')));
     expect(btn.constraints?.maxHeight, 34);

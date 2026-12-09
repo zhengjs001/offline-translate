@@ -23,7 +23,7 @@ class AsrGate {
     this.frameMs = 20,
     this.shortSegmentMs = 1200,
     this.shortTextMaxChars = 4,
-    this.minVoicedRatio = 0.35,
+    this.minVoicedRatio = 0.02,
     this.voicedRelPeak = 0.08,
     this.peakFloor = 0.012,
     this.peakOverNoise = 5.0,
@@ -40,7 +40,22 @@ class AsrGate {
   /// A 的「极短文本」门槛（去掉标点后的字符数）。
   final int shortTextMaxChars;
 
-  /// B：有效语音帧占比下限。提示音是「一下就没」，占比远低于此。
+  /// B：有效语音帧占比下限。**几乎等于不拦，只兜底「单帧爆音」。**
+  ///
+  /// 这个字段的来历值得记一笔，免得以后又被当成可靠判据：
+  /// - 原来 0.35：真机 10:48 连续五句正常说话被全丢（voiced 12%~26%）。
+  /// - 降到 0.10：10:57 仍误丢一句 `voiced=9%`，而旧包那几段是 6%/8%/9%/13%。
+  /// - 最终 0.02：只拦「整段只有一两帧有能量」（碰麦、单次爆音）。
+  ///
+  /// 为什么这条判据不可靠：它是「帧 RMS ≥ **段内峰值**的 8%」。一段 4~5 秒的话
+  /// 里只要有换气、弱读音节、句间停顿，或者段首有个稍响的爆破音把峰值抬高，
+  /// 其余帧就全落到阈值下 —— 正常说话的占比能低到 6%。
+  ///
+  /// 而提示音段大约 20%，**和真实语音完全重叠**，靠占比根本分不开。提示音改由
+  /// 文本层拦它的典型幻觉输出（`text:filler` / `text:phrase` / `text:empty`）；
+  /// 稳态噪声交给 [peakOverNoise]，太轻的段交给 [peakFloor]。
+  ///
+  /// 原则：宁可偶尔多一条「嗯」，不能吞掉用户真正说的话。
   final double minVoicedRatio;
 
   /// B：判定「这一帧有声音」的相对阈值（相对段内峰值）。
@@ -101,6 +116,14 @@ class AsrGate {
     if (audio != null) return audio;
     return null;
   }
+
+  /// 只跑音频层，不需要文本。
+  ///
+  /// 音频层只看 [pcm]，所以**解码前**就能判。放在解码前是纯赚：判死的段本来
+  /// 要白跑一次 2~3 s 的 encoder + decoder（还要占住 [InferGate]），而且那样
+  /// 流式中间态已经把字打到屏幕上了，识别一结束又被丢掉 —— 用户看到的就是
+  /// 「第一句话识别出来，然后又消失」。
+  String? rejectAudio(Float32List pcm) => _audioReject(pcm);
 
   /// 音频层判据。段太短（不足 3 帧）就不判 —— 样本太少，任何比值都不可靠。
   String? _audioReject(Float32List pcm) {

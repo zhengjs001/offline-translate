@@ -8,6 +8,8 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../../core/device_tier.dart';
+import '../../core/diag.dart';
+import '../../core/infer_gate.dart';
 import '../package_unpacker.dart';
 import 'pcm_utils.dart';
 import 'zh_g2p.dart';
@@ -165,6 +167,9 @@ class KokoroTtsEngine {
     if (_loadedDir != null) return true;
     if (_loading) return false;
     _loading = true;
+    final sw = Stopwatch()..start();
+    await diagLog('tts: 开始加载(kk) footprint=${await diagFootprintMb()}MB',
+        sync: true);
     try {
       final dir = await resolveModelDir();
       if (dir == null) return false;
@@ -187,8 +192,11 @@ class KokoroTtsEngine {
       _ort = ort;
       _session = sess;
       _loadedDir = dir.path;
+      await diagLog('tts: 就绪(kk) ${sw.elapsedMilliseconds}ms '
+          'footprint=${await diagFootprintMb()}MB', sync: true);
       return true;
     } catch (e) {
+      await diagLog('tts: 加载失败(kk) ${e.runtimeType}: $e', sync: true);
       debugPrint('KokoroTts: ensureLoaded failed: $e');
       return false;
     } finally {
@@ -220,7 +228,12 @@ class KokoroTtsEngine {
       final out = <double>[];
       for (final chunk in _chunk(ids)) {
         if (_cancelled) return null;
-        final wav = await _runChunk(sess, chunk, style, speed);
+        // 每个 chunk 单独进闸，块间让位给识别/翻译（见 [InferGate]）。
+        final wav = await InferGate.instance.run(
+          InferGate.tts,
+          'tts',
+          () => _runChunk(sess, chunk, style, speed),
+        );
         if (wav.isEmpty) continue;
         if (out.isEmpty) {
           out.addAll(wav);

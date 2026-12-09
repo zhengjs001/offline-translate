@@ -22,7 +22,7 @@ class PackageSpec {
   /// `preferWhen.ramMbMax`：仅当机型内存**不超过**该值时才适用（前端低配变体）。
   ///
   /// index 里同一个包 id 会有多条 —— 那是同一逻辑包的**档位变体**（如
-  /// `mt.qwen3-0.6b` 的 int8 / int8g），不是重复数据，必须按机型选一条。
+  /// `mt.qwen3-0.6b` 的 int4 / int8g / int8），不是重复数据，必须按机型选一条。
   final int? ramMbMax;
 
   const PackageSpec({
@@ -186,7 +186,8 @@ DlTask? buildTask(PackageSpec spec, RepositoryResolver resolver, {String? sha256
 /// - `asr` 只有一个包，沿用旧别名 `asr`；
 /// - `tts` 里 `default: true` 的那条接管旧别名 `tts`（保持既有页面对 `tts` 的引用
 ///   与 [requiredPkgIds] 不变）。现在中文与多语种已经合包成 `tts.all`，只剩这一条；
-/// - `mt` 按 1.7b / 其余分成 `mt1` / `mt2`（三选一的两个选项）。
+/// - `mt` 只有一个整包（`mt.qwen3-0.6b`，按机型分 int4 / int8g / int8 三个档位），
+///   统一映射成旧别名 `mt1`。1.7B 已删除：index 里从来没有它的下载源。
 Map<String, String> buildUiIdMap(List<PackageSpec> specs) {
   final out = <String, String>{};
   for (final spec in specs) {
@@ -196,7 +197,7 @@ Map<String, String> buildUiIdMap(List<PackageSpec> specs) {
       case 'tts':
         out[spec.isDefault ? 'tts' : spec.id] = spec.id;
       case 'mt':
-        out[spec.id.contains('1.7b') ? 'mt2' : 'mt1'] = spec.id;
+        out['mt1'] = spec.id;
     }
   }
   return out;

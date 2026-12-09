@@ -62,9 +62,19 @@ android {
 
 dependencies {
     // google_mlkit_text_recognition 把各语种识别器声明为 compileOnly，
-    // 用到哪种脚本必须由集成方显式引入，否则 R8 报 Missing class、运行期 ClassNotFound。
-    // OCR 只走中文脚本（含日/韩共用中文识别器），故只引 chinese。
+    // 用到哪种脚本必须由集成方显式引入，否则 R8 报 Missing class、运行期
+    // NoClassDefFoundError。
+    //
+    // 五个脚本全引：拉丁由 text-recognition（上面插件的 implementation）自带，
+    // 中/日/韩/天城各一个 AAR。日韩**不能**复用中文识别器——它们是独立的
+    // 模型与独立的 options 类，只引 chinese 会在选日韩时直接崩。
+    //
+    // 代价：每个 AAR 约 +3 MB（内含 tflite 模型），四个共约 +12 MB APK。
+    // 版本必须与插件的 compileOnly 声明一致（16.0.1），否则二进制不兼容。
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-japanese:16.0.1")
+    implementation("com.google.mlkit:text-recognition-korean:16.0.1")
+    implementation("com.google.mlkit:text-recognition-devanagari:16.0.1")
 }
 
 kotlin {

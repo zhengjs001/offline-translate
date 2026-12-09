@@ -131,7 +131,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   static const String _demoSrc = 'No Smoking';
   static const String _demoMt = '禁止吸烟';
 
-  final TranslatorEngine _engine = MlkitTranslatorEngine();
+  /// 翻译引擎由 `AppState` 按用户选择持有，页面只借用（见 text_page 的说明）。
+  TranslatorEngine? _engineRef;
+  TranslatorEngine get _engine =>
+      _engineRef ??= AppScope.of(context).translatorEngine;
   late final PipelineA _pipeline = PipelineA(_engine);
   final OcrService _ocr = MlkitOcrService();
   final ImagePicker _picker = ImagePicker();
@@ -180,7 +183,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     // 全分辨率译文位图不归 GC 管，必须显式回收。
     _renderedImage?.dispose();
     _renderedImage = null;
-    _engine.dispose();
+    // 共享引擎不能在这里释放（另一页还在用），只放 OCR 自己的原生会话。
     _ocr.dispose();
     super.dispose();
   }
@@ -198,6 +201,12 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       return;
     }
     if (_busy || _capturing) return;
+    // 按钮已置灰，这里再判一次：无障碍操作、快捷键、宿主直接调 onTap 都能
+    // 绕过 `enabled`，只靠 UI 拦不住。
+    if (_ocrUnsupported) {
+      showProtoToast(context, context.t('camera.ocrUnsupported'));
+      return;
+    }
     if (_framing) {
       await _capture();
       return;
@@ -397,6 +406,11 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   /// 从系统相册选一张图走同一条识别链路（真机走查用：相机视野暗时可用相册图）。
   Future<void> _pickFromGallery() async {
     if (_busy) return;
+    // 同 _shoot：按钮已置灰，这里兜无障碍与直接调用。
+    if (_ocrUnsupported) {
+      showProtoToast(context, context.t('camera.ocrUnsupported'));
+      return;
+    }
 
     Uint8List? bytes;
     try {
@@ -510,11 +524,17 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         setState(() => _imgSize = size);
       }
 
-      final ocr = await _ocr.recognizeBytes(bytes);
+      // 源语种要传给 OCR：ML Kit 每个文字系统是独立模型，不传只能按拉丁猜，
+      // 而猜错的表现是「拍到了但一个字都没认出来」——不崩、不报错。
+      //
+      // 上面几处 await 之后才取 context，所以要先单独判一次 mounted（lint 只认
+      // 这一种守卫形式，`alive()` 里虽然也判了它看不出来）。
+      if (!mounted) return;
+      final pair = AppScope.of(context).langPair(AppRoutes.camera);
+      final ocr = await _ocr.recognizeBytes(bytes, lang: pair.$1);
       // `!mounted` 单独写出来：lint 只认这一种守卫形式，`alive()` 里虽然也判了，
       // 它看不出来。
       if (!mounted || !alive()) return;
-      final pair = AppScope.of(context).langPair(AppRoutes.camera);
       // 历史 meta 的「N 句」按 OCR 识别到的块数算（不是叠加的块数）。
       final totalBlocks = ocr.blocks.where((b) => b.text.trim().isNotEmpty).length;
 
@@ -589,6 +609,10 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         // 缺语种模型：弹窗点名缺哪个语言并直接可下（与文字页同一套口径）。
         if (r.failure == TranslateFailure.modelMissing) {
           unawaited(showMissingLangDialog(context, r.missingLang ?? pair.$2));
+        } else if (r.failure == TranslateFailure.engineUnavailable &&
+            AppScope.of(context).selectedMtEngine == MtEngine.qwen3) {
+          // 选中整包引擎却没加载起来：去资源页下 768 MB 的整包，别提示「设备不支持」。
+          unawaited(showMissingMtPackDialog(context));
         } else {
           showProtoToast(context, _failureText(r.failure));
         }
@@ -646,6 +670,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       context,
       title: isSrc ? context.t('picker.src') : context.t('picker.tgt'),
       currentCode: isSrc ? pair.$1 : pair.$2,
+      // 语种表随引擎变：ML Kit 59 种 / Qwen3 119 种（FR-6）。
+      languages: state.languagesFor(AppRoutes.camera, isSource: isSrc),
     );
     if (picked == null || !mounted) return;
     // 撞车不提示也不拒绝：setLang 会把另一侧静默换成默认语言。
@@ -653,11 +679,44 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   }
 
   String _langName(String code) {
-    final l = Languages.fallback.where((e) => e.code == code).toList();
-    if (l.isEmpty) return context.t('picker.unknown');
+    // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
+    final l = Languages.byCode(code);
+    if (l == null) return context.t('picker.unknown');
     // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.first.code == 'en') return l.first.en;
-    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
+    if (l.code == 'en') return l.en;
+    return AppStrings.of(context).isEn ? l.en : l.zh;
+  }
+
+  /// 当前源语种的文字系统有没有 OCR 模型。
+  ///
+  /// ML Kit 只按文字系统分了五个脚本包（拉丁/中文/日韩/天城），俄、阿、泰、
+  /// 希伯来这些语种没有模型，拍出来必然是空文本。`AppScope.of` 走
+  /// `dependOnInheritedWidgetOfExactType`，所以换语种后这个 getter 的值会跟着
+  /// 页面重建刷新，不用额外 setState。
+  bool get _ocrUnsupported {
+    final src = AppScope.of(context).langPair(AppRoutes.camera).$1;
+    return !Languages.ocrSupported(src);
+  }
+
+  /// 语种栏下方的一行说明。只在不支持时出现，正常语种下布局与原型一致
+  /// （金标准测试拍的是默认 zh，不受影响）。
+  Widget _ocrHint(Palette p) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.info_outline_rounded, size: 13, color: p.t3),
+          const SizedBox(width: 5),
+          Flexible(
+            child: Text(
+              context.t('camera.ocrUnsupported'),
+              style: TextStyle(fontSize: 12, height: 1.3, color: p.t3),
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   /// 把实拍原图落到 App 私有目录，供历史详情做「拍照前」对比。
@@ -885,6 +944,22 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                           );
                         },
                       ),
+                      // 不支持该文字系统时的一行说明。
+                      //
+                      // 单独挂一个 AnimatedBuilder、正常语种返回 `SizedBox.shrink()`
+                      // （0×0，不占布局），而**不是**把 LangBar 包进 Column ——
+                      // 多包一层会改变语种栏的宽度约束，像素级对比的
+                      // `shot_render_test` 会直接红。
+                      AnimatedBuilder(
+                        animation: AppScope.of(context),
+                        builder: (context, _) {
+                          final pair = AppScope.of(context).langPair(AppRoutes.camera);
+                          if (Languages.ocrSupported(pair.$1)) {
+                            return const SizedBox.shrink();
+                          }
+                          return _ocrHint(p);
+                        },
+                      ),
                       // 预览区吃掉导航与按钮之间的所有剩余高度，框直接填满它；
                       // 按钮行因此**钉死在屏幕底部**，不随图片高度上下浮动。
                       //
@@ -910,7 +985,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                                 primary: false,
                                 p: p,
                                 // 取景中不给进相册：相机正开着，跳过去再回来预览是黑的。
-                                enabled: !_framing && !_capturing,
+                                // 该语种没有 OCR 模型时一并置灰（拍了也认不出）。
+                                enabled: !_framing && !_capturing && !_ocrUnsupported,
                                 onTap: _pickFromGallery,
                               ),
                               const SizedBox(width: 8),
@@ -930,6 +1006,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
                                 icon: 'camera',
                                 primary: true,
                                 p: p,
+                                // 该语种没有 OCR 模型时置灰：连重拍一起拦，否则
+                                // 用户不知道「为什么怎么拍都是空的」。
+                                enabled: !_ocrUnsupported,
                                 onTap: _shot ? _reshoot : _shoot,
                               ),
                               const SizedBox(width: 8),

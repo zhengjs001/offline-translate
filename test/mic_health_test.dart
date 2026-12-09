@@ -111,4 +111,36 @@ void main() {
       expect(health.canRebuild(4), isFalse);
     });
   });
+
+  group('diedImmediately（首开即断）', () {
+    // 实测：页面重建后第一次开麦，流在 3~4 ms 内就 onDone。这条判定把它和
+    // 「用着用着没了」分开处理 —— 前者重开就好、不占预算，后者才要计数。
+    test('3ms 就结束 → 首开即断', () {
+      final opened = t0;
+      expect(
+        health.diedImmediately(opened, opened.add(const Duration(milliseconds: 3))),
+        isTrue,
+      );
+    });
+
+    test('恰好 500ms 不算（边界留给真流）', () {
+      final opened = t0;
+      expect(
+        health.diedImmediately(opened, opened.add(const Duration(milliseconds: 500))),
+        isFalse,
+      );
+    });
+
+    test('活过 2 秒再断 → 正常中断，走计数路径', () {
+      final opened = t0;
+      expect(
+        health.diedImmediately(opened, opened.add(const Duration(seconds: 2))),
+        isFalse,
+      );
+    });
+
+    test('没有开流时刻（文件模式 / 还没开过）→ 不判首开即断', () {
+      expect(health.diedImmediately(null, t0), isFalse);
+    });
+  });
 }

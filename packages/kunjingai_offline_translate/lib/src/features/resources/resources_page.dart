@@ -18,7 +18,7 @@ import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
-/// 高保真原型 s-resources：ASR/TTS 固定引擎包 + MT 三选一，1:1 还原。
+/// 高保真原型 s-resources：ASR/TTS 固定引擎包 + MT 引擎选择，1:1 还原。
 /// 一期下载状态机为桩（原型交互），体积取 manifest.totalBytes。
 class ResourcesPage extends StatefulWidget {
   /// 测试可注入假引擎；生产不传，走 ML Kit。
@@ -31,7 +31,12 @@ class ResourcesPage extends StatefulWidget {
 }
 
 class _ResourcesPageState extends State<ResourcesPage> {
-  int _mt = 0; // 0 ML Kit / 1 Qwen3-0.6B / 2 Qwen3-1.7B
+  /// 0 = ML Kit / 1 = Qwen3-0.6B。**真值在 AppState**（持久化 + 路由），
+  /// 页面只做映射：原来这里是页面级 `setState`，关页就丢、翻译页也读不到。
+  int get _mt => _state.selectedMtEngine.index;
+
+  /// 用户选了 Qwen3 但整包还没下完：下完自动切过去（不用再点一次）。
+  bool _pendingMtSwitch = false;
   bool _doneShown = false; // 「全部下载完成」提示只弹一次
 
   /// 正在做本地完整性校验的包 id / 语种码。1.2 GB 包的 SHA256 要跑几秒，
@@ -225,7 +230,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
       };
 
   /// MT 选项 → AppState 的包 id（index 里 qwen 包按档位选变体，UI 侧用 mt1/mt2）。
-  static String _mtPkgId(int i) => i == 1 ? 'mt1' : 'mt2';
+  /// 引擎选项 → UI 包 id。
+  ///
+  /// 只有两个选项之后不再需要分支：ML Kit 走逐语种下载（没有整包），
+  /// 整包只有 `mt1`（`mt.qwen3-0.6b`）。原来 `i == 0` 映射到不存在的 `mt2`，
+  /// 让「ML Kit」那一行顶着一个永远 idle 的幽灵包。
+  static String _mtPkgId(int i) => 'mt1';
 
   /// 语音合成只有一个包：中文（Kokoro）与 31 语种（Supertonic-3）已经合包成
   /// [kMultiTtsPkgId]（`tts.all`），一张卡一次下载。路由仍是自动的 —— 中文走
@@ -366,7 +376,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
   static const engines = [
     ('ML Kit Translate', ('mt1.m1b', 'mt1.m1i'), ('mt1.m2b', 'mt1.m2i'), ('mt1.m3b', 'mt1.m3i'), 'mt1.desc'),
     ('Qwen3-0.6B', ('mt2.m1b', 'mt2.m1i'), ('mt2.m2b', 'mt2.m2i'), ('mt2.m3b', 'mt2.m3i'), 'mt2.desc'),
-    ('Qwen3-1.7B', ('mt3.m1b', 'mt3.m1i'), ('mt3.m2b', 'mt3.m2i'), ('mt3.m3b', 'mt3.m3i'), 'mt3.desc'),
   ];
 
   @override
@@ -384,6 +393,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                 builder: (context, _) {
                   _maybeShowAllDone();
                   _maybeShowDownloadFailure();
+                  _maybeApplyPendingMt();
                   return SingleChildScrollView(
                     key: _scrollKey,
                     controller: _scrollController,
@@ -402,7 +412,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         _fixedCard(p: p, id: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
-                        SecHeader(title: context.t('res.mt'), chipTag: context.t('res.three')),
+                        // 曾经挂「三选一」小标签（ML Kit / 0.6B / 1.7B）。1.7B 删掉后只剩
+                        // 两个、且已有选择器展示当前引擎，标签只会误导，故去掉。
+                        SecHeader(title: context.t('res.mt')),
                         _mtSelect(p: p),
                         const SizedBox(height: 12),
                         _engineCard(p: p),
@@ -449,7 +461,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     );
   }
 
-  Widget _metaCell({required String b, required String i, required Palette p}) {
+  Widget _metaCell({required String b, required String i, required Palette p, String? rawI}) {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
       decoration: BoxDecoration(
@@ -466,7 +478,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           const SizedBox(height: 6),
           // 原型 .meta i 是单行；Android 中文字体比浏览器宽，10px 下 7 字会换行。
           // 锁 maxLines:1 并给 9px，保证「小语种补音素表」等长词单行显示。
-          Text(context.t(i), style: TextStyle(fontSize: 9, height: 1.5, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
+          Text(rawI ?? context.t(i), style: TextStyle(fontSize: 9, height: 1.5, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
         ],
       ),
     );
@@ -610,7 +622,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
         ),
         child: Row(
           children: [
-            Expanded(child: Text(engines[_mt].$1, style: TextStyle(fontSize: 14, color: p.t1))),
+            Expanded(child: Text(_state.selectedMtEngine.label, style: TextStyle(fontSize: 14, color: p.t1))),
             ProtoIconWidget('chev', size: 14, color: p.t3),
           ],
         ),
@@ -703,7 +715,27 @@ class _ResourcesPageState extends State<ResourcesPage> {
                   : null,
             ),
             const SizedBox(width: 12),
-            Expanded(child: Text(engines[i].$1, style: TextStyle(fontSize: 14, color: p.t1))),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(engines[i].$1, style: TextStyle(fontSize: 14, color: p.t1)),
+                  // 机型内存提示（FR-5）：**不置灰、不拦死**，但让用户在点下去
+                  // 之前就知道本机多少、门槛多少、不够会怎样。
+                  if (_ramHint(i) case final hint?)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(
+                        hint,
+                        style: TextStyle(
+                          fontSize: 10.5,
+                          color: _state.canRun('mt1') ? p.t3 : p.accentDeep,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
             const SizedBox(width: 8),
             _mtStatusBtn(i: i, p: p, navigator: navigator, setDlgState: setDlgState),
           ],
@@ -748,7 +780,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           p: p,
           onTap: () {
             _resumeMt(i);
-            setState(() => _mt = i);
+            _chooseMt(i);
             setDlgState(() {});
           },
         );
@@ -768,9 +800,25 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
   }
 
-  void _chooseMt(int i) {
+  Future<void> _chooseMt(int i) async {
     if (!mounted) return;
-    setState(() => _mt = i);
+    final want = i == 0 ? MtEngine.mlkit : MtEngine.qwen3;
+    if (want == MtEngine.qwen3) {
+      // 闸 1 · 包就绪：整包没下好就切过去，用户会得到一个「已选中但翻不了」的
+      // 状态。改成「先排队下载，下完自动生效」，比让他再点一次清楚。
+      if (_state.status('mt1') != PkgStatus.done) {
+        _pendingMtSwitch = true;
+        showProtoToast(context, context.t('mt.downloadThenApply'));
+        await _startMtDownload(1);
+        return;
+      }
+      // 闸 2 · 机型内存：**不置灰、不拦死**，只把代价讲清楚并要一次确认。
+      if (!await _confirmRamIfNeeded()) return;
+      if (!mounted) return;
+    }
+    _pendingMtSwitch = false;
+    final outcome = _state.setMtEngine(want);
+    _afterSwitch(want, outcome);
     if (i == 0) {
       // TC-RS-07：点整行也要滚到语种列表，不能只切选中态。
       _scrollToMtDetail();
@@ -786,6 +834,80 @@ class _ResourcesPageState extends State<ResourcesPage> {
     } else if (st == PkgStatus.paused) {
       _resumeMt(i);
     }
+  }
+
+  /// MB → 「4」（GB 整数）。用户脑子里的内存是 4 GB / 6 GB，不是 3779 MB。
+  static String _gb(int mb) => '${(mb / 1024).round()}';
+
+  /// 计算引擎选项行下面那行小字；null = 不显示（ML Kit 行没有内存门槛）。
+  ///
+  /// 三态见 FR-5：够用 / 不足 / 探测失败。**门槛值一律来自 index**
+  /// （`ramNeedMb` 内部按平台折算），不在文案里写死，避免和 `canRun` 打架。
+  String? _ramHint(int i) {
+    if (i != 1) return null;
+    final ram = _state.deviceRamMb;
+    if (ram == null) return context.t('mt.ramUnknown');
+    final need = _state.ramNeedMb('mt1');
+    final ramGb = _gb(ram);
+    if (need <= 0 || _state.canRun('mt1')) return context.t('mt.ramOk', {'ram': ramGb});
+    return context.t('mt.ramLow', {'ram': ramGb, 'need': _gb(need)});
+  }
+
+  /// 内存低于建议值时的一次确认。返回 false = 用户放弃切换。
+  Future<bool> _confirmRamIfNeeded() async {
+    final ram = _state.deviceRamMb;
+    final need = _state.ramNeedMb('mt1');
+    if (ram == null || need <= 0 || _state.canRun('mt1')) return true;
+    final vars = {'ram': _gb(ram), 'need': _gb(need)};
+    final ok = await showGateDialog(
+      context,
+      icon: 'info',
+      title: context.t('mt.ramLow', vars),
+      subtitle: context.t('mt.ramConfirm', vars),
+      okText: context.t('mt.ramConfirmOk'),
+      result: 'ok',
+    );
+    return ok == 'ok';
+  }
+
+  /// 切换成功后的提示：语种被回退过就指名说，否则只说切到了哪个引擎。
+  void _afterSwitch(MtEngine want, MtSwitchOutcome outcome) {
+    if (!mounted) return;
+    final isEn = AppStrings.of(context).isEn;
+    if (outcome.dropped.isNotEmpty) {
+      final pair = _state.langPair(AppRoutes.text);
+      showProtoToast(
+        context,
+        context.t('mt.langDropped', {
+          'engine': want.label,
+          'lang': Languages.label(outcome.dropped.first, isEn: isEn),
+          'src': Languages.label(pair.$1, isEn: isEn),
+          'tgt': Languages.label(pair.$2, isEn: isEn),
+        }),
+      );
+      return;
+    }
+    if (want == MtEngine.qwen3) {
+      // 预热：整包首译要 2~4 秒建会话，等用户点了「翻译」再付这笔钱太晚。
+      // 失败不影响选中（真跑不动时翻译会给出明确失败，不是静默空译文）。
+      unawaited(_state.qwen3Engine.warmUp());
+    }
+    showProtoToast(context, context.t('mt.switched', {'engine': want.label}));
+  }
+
+  /// 整包下完了 → 自动切到用户之前选的引擎。
+  ///
+  /// 为什么不在选中的那一刻直接切：整包 768 MB，切过去要等下载完成才能翻译，
+  /// 中间那段时间翻译会一直失败。先排队、下完生效，用户不需要再回来点一次。
+  void _maybeApplyPendingMt() {
+    if (!_pendingMtSwitch) return;
+    if (_state.status('mt1') != PkgStatus.done) return;
+    _pendingMtSwitch = false;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final outcome = _state.setMtEngine(MtEngine.qwen3);
+      _afterSwitch(MtEngine.qwen3, outcome);
+    });
   }
 
   Widget _mtActions(Palette p, int i) {
@@ -827,7 +949,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
       ),
       const Spacer(),
       Text(
-        context.t('res.usedMB', {'n': usedMb?.toString() ?? (i == 1 ? '470' : '1150')}),
+        context.t('res.usedMB', {'n': usedMb?.toString() ?? '470'}),
         style: TextStyle(fontSize: 11, color: p.t2),
       ),
       const SizedBox(width: 8),
@@ -845,9 +967,8 @@ class _ResourcesPageState extends State<ResourcesPage> {
 
   Widget _engineCard({required Palette p}) {
     final e = engines[_mt];
-    // 与 ASR 卡同一个道理：第四格的「可运行」是静态文案，门控真拦下时要改口。
-    // 引擎 2 是 1.7B（走 mt2），其余看 mt1 —— 与 `buildUiIdMap` 的归类一致。
-    final blocked = !_state.canRun(_mt == 2 ? 'mt2' : 'mt1');
+    // 只剩一个整包（mt1）；1.7B 已删除，不再有 mt2 分支。
+    final blocked = !_state.canRun('mt1');
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -878,7 +999,19 @@ class _ResourcesPageState extends State<ResourcesPage> {
             const SizedBox(width: 8),
             Expanded(child: _metaCell(b: e.$3.$1, i: e.$3.$2, p: p)),
             const SizedBox(width: 8),
-            Expanded(child: _metaCell(b: e.$4.$1, i: blocked ? 'res.notRunnable' : e.$4.$2, p: p)),
+            Expanded(
+              child: _metaCell(
+                b: e.$4.$1,
+                // ML Kit 那档不是整包（Google 按语种投递），「需 N GB」对它没有
+                // 意义，维持原来的「内存不足」；只有整包才把门槛写出来 ——
+                // 只说不足、不说差多少，用户也不知道该换什么机器。
+                i: blocked && _mt == 1 ? 'res.needRam' : (blocked ? 'res.notRunnable' : e.$4.$2),
+                rawI: blocked && _mt == 1
+                    ? context.t('res.needRam', {'need': _gb(_state.ramNeedMb('mt1'))})
+                    : null,
+                p: p,
+              ),
+            ),
           ]),
           const SizedBox(height: 12),
           Text(context.t(e.$5), style: TextStyle(fontSize: 11.5, height: 1.6, color: p.t2)),

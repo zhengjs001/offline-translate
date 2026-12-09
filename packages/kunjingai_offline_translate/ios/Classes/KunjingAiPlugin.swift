@@ -10,6 +10,7 @@ import UIKit
 /// | `kunjingai/system` | `KunjingAiPlugin.onMethodCall` | `SystemBridge` | M1 已实现 |
 /// | `kunjingai/bg` | `ModelDownloadService` | `BgBridge` + `BgSession` | M2 / M2b 已实现（见下） |
 /// | `kunjingai/mic` | `MicCaptureService` | ——（**故意不做**） | 录音交给 record_darwin |
+/// | `kunjingai/systts` | 待实现（安卓侧暂无） | `SystemTtsBridge` | iOS 已实现；内存不足时出声用 |
 /// | `kunjingai/melo` | ——（已移除） | ——（**故意不做**） | MeloTTS 退役，中文 TTS 走 Dart 侧 Kokoro |
 ///
 /// 后两个通道在 iOS 上不注册是**设计**而不是欠账：`record_darwin` 2.0.0 已接管
@@ -29,7 +30,11 @@ public class KunjingAiPlugin: NSObject, FlutterPlugin {
     // 排在其他通道前面装：之后任何通道回调里抛的 ObjC 异常都能留下异常名与 reason。
     CrashGuard.install()
     SystemBridge.register(messenger: messenger)
+    SystemBridge.installMemWatch()
     BgBridge.register(messenger: messenger)
+    // 系统发音人后备（`kunjingai/systts`）：内存闸门拒建 Supertonic / Kokoro 时
+    // 用它出声，跑在系统进程，对本进程零内存成本。见 SystemTts.swift 文件头。
+    SystemTtsBridge.register(messenger: messenger)
 
     // M2b：后台下载会话必须在启动早期就建好 —— 系统把事件交还 App 时（冷启动），
     // 只会找「用同一个 identifier 建过的会话」，建晚了这次事件就丢了。

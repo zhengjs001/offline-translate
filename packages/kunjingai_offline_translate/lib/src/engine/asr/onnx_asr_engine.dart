@@ -7,6 +7,8 @@ import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 import 'bpe_decoder.dart';
 import 'token_embedding.dart';
 import 'whisper_mel.dart';
+import '../../core/diag.dart';
+import '../../core/infer_gate.dart';
 
 /// Qwen3-ASR 的 ONNX 推理封装（encoder + decoder + BPE 解码）。
 ///
@@ -94,12 +96,26 @@ class OnnxAsrEngine {
   static const int _nKvHeads = 8;
   static const int _headDim = 128;
 
-  late final OnnxRuntime _ort;
+  // 这几个**必须是可重新赋值的 `late`，不能是 `late final`**：ASR 会话现在会被
+  // 主动卸载（给 Qwen3 MT 让内存，见 AsrService.unload），下次进语音页要走
+  // `ensureLoaded` 重建。`late final` 第二次赋值会抛
+  // `LateInitializationError: Field '_ort' has already been initialized`
+  // —— 而且它发生在 try 里、被上层当成「包坏了」，界面上表现为「下了也没用、
+  // 一直提示资源包不完整」（12-08 真机就是这么卡住的）。
+  late OnnxRuntime _ort;
   late OrtSession _encoder;
   late OrtSession _decoder;
-  late final WhisperMel _mel;
-  late final TokenEmbedding _embedding;
-  late final BpeDecoder _bpe;
+
+  /// 会话**单独**的「已建好」标记。
+  ///
+  /// 不能只看 [_loaded]：它是「整套都齐了」的结论，而加载中途抛异常时它为 false，
+  /// 会话却已经建好 —— 那种状态下再加载一次就会把旧会话的引用覆盖掉，泄漏 660 MB。
+  bool _encoderReady = false;
+  bool _decoderReady = false;
+  bool _embeddingReady = false;
+  late WhisperMel _mel;
+  late TokenEmbedding _embedding;
+  late BpeDecoder _bpe;
 
   bool _loaded = false;
   bool _busy = false;
@@ -132,6 +148,17 @@ class OnnxAsrEngine {
     void Function(String stage, int ms)? trace,
   }) async {
     if (_loaded) return;
+    // 上一次加载**半途抛异常**时留下的会话：`_loaded` 还是 false，但 encoder /
+    // decoder 已经建好了。直接往下走会把字段覆盖掉 —— 引用一丢就再没人 close，
+    // 那一份 660 MB 的 decoder 会话永久留在进程里，而且**没有任何日志**。
+    //
+    // 12-08 语音页「越用越崩」对得上这个形状：单份 ASR 稳态 1061 MB，
+    // 崩溃前是 1736 MB（≈ 1061 + 漏掉的 675），加载耗时也从 6.6 s 涨到 16.6 s。
+    if (_encoderReady || _decoderReady) {
+      await diagLog('asr: 清理半途加载的会话 enc=$_encoderReady dec=$_decoderReady',
+          sync: true);
+      await _closeSessions();
+    }
     _ort = OnnxRuntime();
     final opts = () {
       if (intraOpThreads == null && providers == null) return null;
@@ -147,13 +174,16 @@ class OnnxAsrEngine {
     _encoder = await _ort.createSession(
         _dynEncoder ? dynPath : '$modelDir/asr_encoder_fixed_int8.onnx',
         options: opts);
+    _encoderReady = true;
     trace?.call('encoder', sw.elapsedMilliseconds);
     sw.reset();
     _decoder = await _ort.createSession('$modelDir/asr_decoder_int8.onnx', options: opts);
+    _decoderReady = true;
     trace?.call('decoder', sw.elapsedMilliseconds);
     sw.reset();
     _mel = WhisperMel();
     _embedding = await TokenEmbedding.load('$modelDir/token_embedding.bin');
+    _embeddingReady = true;
     trace?.call('embedding', sw.elapsedMilliseconds);
     sw.reset();
     _bpe = BpeDecoder.fromFiles('$modelDir/vocab.json');
@@ -162,11 +192,41 @@ class OnnxAsrEngine {
   }
 
   Future<void> dispose() async {
-    if (!_loaded) return;
-    await _encoder.close();
-    await _decoder.close();
-    await _embedding.dispose();
+    if (!_loaded && !_encoderReady && !_decoderReady) return;
+    if (_embeddingReady) {
+      _embeddingReady = false;
+      try {
+        await _embedding.dispose();
+      } catch (_) {
+        // 关不掉也不能挡后面的清理。
+      }
+    }
+    await _closeSessions();
     _loaded = false;
+  }
+
+  /// 关掉已建好的会话并把标记归零。**幂等**：没建就什么都不做。
+  ///
+  /// `close()` 是否真的把内存还给系统，取决于 ORT 内部；实测（12-08 自检）
+  /// 单份 ASR 卸载后 footprint 从 1061 MB 掉到 175 MB，说明这条路是通的 ——
+  /// 前提是**必须调到它**，这正是 [_encoderReady]/[_decoderReady] 存在的理由。
+  Future<void> _closeSessions() async {
+    if (_encoderReady) {
+      _encoderReady = false;
+      try {
+        await _encoder.close();
+      } catch (_) {
+        // 关不掉也不能挡后面的清理。
+      }
+    }
+    if (_decoderReady) {
+      _decoderReady = false;
+      try {
+        await _decoder.close();
+      } catch (_) {
+        // 同上。
+      }
+    }
   }
 
   /// 用一段假音频跑一次**极短**的完整推理，把「首次」成本提前付掉。
@@ -246,7 +306,90 @@ class OnnxAsrEngine {
   /// 为什么需要它：解码本身就是 0.28s/token、一句话要 5s+，等到全部解完才上屏，
   /// 用户面对的是十几秒空白。边解边显示，第一个字约 1.5s 就出现，总耗时不变但
   /// 等待感完全不同。
+  /// 单次喂给 encoder 的音频上限（秒）。
+  ///
+  /// 这个数不是拍脑袋定的：19:14 真机实测，ASR 的 footprint 取决于它**见过的最长
+  /// 音频**，而且 arena 涨上去就不还 —— 3 s→1060、6 s→1096、9 s→1151、12 s→1335、
+  /// 16 s→1419、22 s→1856 MB。用户讲一句 20 秒的话，ASR 就被撑到 1856，再叠 MT 的
+  /// 357 MB 必被 jetsam 杀掉（19:56 那次崩溃现场）。8 秒把上限压在 ~1130 MB，
+  /// 代价只是超长句被切成几段分别识别后拼接。
+  static const double maxChunkSeconds = 8;
+
+  /// 超长音频先切段再识别。
+  ///
+  /// 切点落在上限前 1.2 秒内的**最安静**处，而不是硬切 —— 硬切会把一个词劈成两半，
+  /// 前后两段各解出半个字，拼起来是错的。这里的「安静」用 20 ms 窗口的能量均值找。
   Future<AsrResult> transcribe(
+    Float32List pcm16k, {
+    int maxTokens = 96,
+    String? srcLang,
+    void Function(String text, int tokens)? onPartial,
+  }) async {
+    if (!_loaded) throw StateError('ASR engine not loaded');
+    final cap = (WhisperMel.sampleRate * maxChunkSeconds).round();
+    // 每段单独进闸（一段 ≤8 s 音频，解码 ≤3 s）：长音频切成多段时，段与段之间
+    // 把线程让给播报合成，否则一句 20 s 的话会把耳机里的声音饿死 10 秒。
+    if (pcm16k.length <= cap) {
+      return InferGate.instance.run(
+        InferGate.asr,
+        'asr',
+        () => _transcribeCore(pcm16k,
+            maxTokens: maxTokens, srcLang: srcLang, onPartial: onPartial),
+      );
+    }
+    final all = Stopwatch()..start();
+    final texts = <String>[];
+    var tokens = 0;
+    var off = 0;
+    while (off < pcm16k.length) {
+      var end = math.min(off + cap, pcm16k.length);
+      if (end < pcm16k.length) end = _quietCut(pcm16k, off, end, cap);
+      final chunk = Float32List.sublistView(pcm16k, off, end);
+      final prefix = texts.join();
+      final r = await InferGate.instance.run(
+        InferGate.asr,
+        'asr',
+        () => _transcribeCore(
+          chunk,
+          maxTokens: maxTokens,
+          srcLang: srcLang,
+          onPartial: onPartial == null
+              ? null
+              : (t, n) => onPartial(prefix + t, tokens + n),
+        ),
+      );
+      texts.add(r.text);
+      tokens += r.tokens;
+      off = end;
+    }
+    return AsrResult(text: texts.join(), tokens: tokens, elapsed: all.elapsed);
+  }
+
+  /// 在 `[end-floor, end)` 里找能量最低的位置，作为切点。
+  ///
+  /// 找不到（整段都很响，比如连续讲话）就退化成硬切 —— 宁可劈词也不能超上限，
+  /// 超过上限的代价是整机被杀。
+  static int _quietCut(Float32List pcm, int start, int end, int cap) {
+    const win = 320; // 20 ms @16k
+    final floor = end - (WhisperMel.sampleRate * 1.2).round();
+    if (floor <= start + win) return end;
+    var bestAt = end;
+    var bestE = double.infinity;
+    for (var i = floor; i + win <= end; i += win ~/ 2) {
+      var e = 0.0;
+      for (var k = i; k < i + win; k++) {
+        e += pcm[k] * pcm[k];
+      }
+      if (e < bestE) {
+        bestE = e;
+        bestAt = i + win ~/ 2;
+      }
+    }
+    if (bestAt - start < cap ~/ 2) return end; // 切太早不划算
+    return bestAt;
+  }
+
+  Future<AsrResult> _transcribeCore(
     Float32List pcm16k, {
     int maxTokens = 96,
     String? srcLang,

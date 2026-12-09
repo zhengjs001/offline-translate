@@ -124,6 +124,35 @@ abstract class TranslatorEngine {
   Future<void> dispose();
 }
 
+/// 引擎能力元信息（可选混入）。
+///
+/// **故意不放进 [TranslatorEngine]**：接口上已经有十来个测试假引擎
+/// （`implements TranslatorEngine`），往里加成员会让它们全部编译不过，而且
+/// 每加一个假引擎都要补一遍。做成可选混入后，调用方问「这个引擎是谁、支持
+/// 哪些语种」时才需要它，取不到就按 ML Kit 处理（历史行为）。
+mixin MtEngineMeta {
+  /// 引擎标识（`mlkit` / `qwen3`），与 `Languages.forEngine` 同一套词。
+  String get id;
+
+  /// 引擎支持的语种；null = 不限制（按语种粒度由引擎自己判）。
+  Set<String>? get supportedLangs => null;
+
+  /// 整包型引擎的「包已加载」判定；逐语种型恒为 true。
+  bool get packsReady => true;
+}
+
+/// 读引擎标识，未混入 [MtEngineMeta] 的假引擎按 ML Kit 处理。
+String engineIdOf(TranslatorEngine engine) =>
+    engine is MtEngineMeta ? (engine as MtEngineMeta).id : 'mlkit';
+
+/// 读引擎支持的语种集合（null = 不限制）。
+Set<String>? supportedLangsOf(TranslatorEngine engine) =>
+    engine is MtEngineMeta ? (engine as MtEngineMeta).supportedLangs : null;
+
+/// 引擎的模型是否就绪。
+bool packsReadyOf(TranslatorEngine engine) =>
+    engine is MtEngineMeta ? (engine as MtEngineMeta).packsReady : true;
+
 /// 从 cornerPoints 的 P0→P1 向量量化出 0/1/2/3 个四分之一圈。
 ///
 /// 0 = 横排左到右，1 = 竖排上到下，2 = 横排右到左，3 = 竖排下到上。
@@ -182,8 +211,12 @@ class OcrResult {
 abstract class OcrService {
   Future<bool> isAvailable();
   /// 识别本地图片文件的文本。
-  Future<OcrResult> recognize(String imagePath);
+  ///
+  /// [lang] 是**源语种码**（App 语种表里的 code），实现方据此选脚本识别器。
+  /// 传 null 时按拉丁处理。OCR 按文字系统分模型，所以这个参数不是可选的礼貌
+  /// 参数——不传就只能猜，而猜错的表现是「拍到了但一个字都没认出来」。
+  Future<OcrResult> recognize(String imagePath, {String? lang});
   /// 识别内存图片字节（相机返回的 XFile / 内置示例图等无需先落盘给调用方）。
-  Future<OcrResult> recognizeBytes(List<int> bytes);
+  Future<OcrResult> recognizeBytes(List<int> bytes, {String? lang});
   Future<void> dispose();
 }

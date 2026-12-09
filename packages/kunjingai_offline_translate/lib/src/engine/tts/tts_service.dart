@@ -5,10 +5,73 @@ import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../../core/device_tier.dart';
+import '../../core/diag.dart';
 import 'kokoro_tts_engine.dart';
 import 'pcm_utils.dart';
 import 'supertonic_tts_engine.dart';
+import 'system_tts.dart';
 import 'tts_router.dart';
+
+/// 建 TTS 会话后的内存上限（`phys_footprint`，MB）。
+///
+/// **按整机物理内存折算，不能写死**。这个数原来固定 1850，是按 iPhone XS
+/// （3779 MB）测的；12-09 在 iPhone 12（3683 MB，反而小 96 MB）上 2070 就被
+/// SIGKILL（JetsamEvent 12-09 12:26:43：Runner 1578 MB 常驻、系统可用只剩
+/// 38 MB）。同一台机器上 1938 还能活三分钟，所以真正危险区在 1950 往上。
+///
+/// 取 XS 实测线（1850，此时 1854 只能活几秒）反推比例 0.49，再留一档余量到
+/// 0.46：XS → 1738、iPhone 12 → 1694、iPhone 16 Pro（≈7800）→ 3588。
+/// **不按屏幕尺寸、按物理内存** —— 大屏机不一定内存大。
+///
+/// **平台说明**：`diagFootprintMb` 在安卓/桌面返回 -1，取不到读数时一律放行 ——
+/// 安卓那边另有 `minRamMb` 按整机内存判，不靠这个数。
+int _ceilingFor(int? totalRamMb) {
+  // 读不到总内存时退回旧值：宁可保守一点，也别把播报永久关掉。
+  if (totalRamMb == null || totalRamMb <= 0) return 1850;
+  final scaled = (totalRamMb * 0.46).round();
+  // 下限 1400：再小的机器（3 GB）本来就跑不动语音页，卡太死只会让全部静音。
+  return scaled < 1400 ? 1400 : scaled;
+}
+
+/// 现在还能不能建 TTS 会话。[needMb] 是即将加载的引擎的**峰值**增量（不是稳态）。
+///
+/// 拿不到读数时返回 true：宁可试一次，也别因为通道异常把播报永久关掉。
+Future<bool> _ttsMemOk(int needMb) async {
+  final fp = await diagFootprintMb();
+  if (fp < 0) return true;
+  final ceiling = _ceilingFor(await _totalRamMb());
+  if (fp + needMb <= ceiling) return true;
+  await diagLog('tts: 跳过建会话（footprint=${fp}MB + 需要 ${needMb}MB '
+      '> ${ceiling}MB）');
+  return false;
+}
+
+/// 整机物理内存（MB），只读一次。
+///
+/// 走 [DeviceProbe] 而不是自己发通道：同一个数在资源页判「这包能不能下」时
+/// 也用它，两处口径必须一致（iOS 是真实物理内存，安卓是 kernel 预留后的值）。
+int? _ramCache;
+bool _ramProbed = false;
+Future<int?> _totalRamMb() async {
+  if (_ramProbed) return _ramCache;
+  _ramProbed = true;
+  _ramCache = await DeviceProbe.totalRamMb();
+  return _ramCache;
+}
+
+/// 两个引擎建会话的增量（MB），只用于上面的预算。
+///
+/// Kokoro 的 646 是 12-09 09:36 真机量的（86.9 MB 模型 + 2 MB `zh_g2p.json`
+/// 解析出的 Dart 堆 + 并发加载的堆膨胀）。
+///
+/// Supertonic 的 400 是**稳态增量**，12-09 12:23 反解验证过：那一刻
+/// `TTS 就绪 1938` 的构成是 `117(基线) + 883(MT int8) + 823(ASR) + 115(TTS)`，
+/// 随后 TTS 长到 207 就不再动了。**别被 12:22:57 那次 `989 → 1938` 的 +949
+/// 骗了** —— 那段时间 ASR 也在同时 mmap（12:22:54 开加载、12:23:02 就绪），
+/// 949 里 823 是 ASR 的。
+const int _kKokoroMb = 650;
+const int _kSupertonicMb = 400;
 
 /// 播报结果：UI 据此决定提示什么，不在这里弹 toast。
 enum TtsOutcome {
@@ -17,6 +80,14 @@ enum TtsOutcome {
 
   /// 资源包没下载 / 加载失败
   noModel,
+
+  /// 包是好的，但**内存闸门**没放行（[TtsOutcome.noModel] 的近邻，必须分开）。
+  ///
+  /// 12-09 真机踩过：听译页里 ASR + MT 常驻已经把 footprint 顶到 1760~1820，
+  /// 叠加 Supertonic 的 400 必然越线，于是每句都被闸门拦下，而闸门当时复用的
+  /// 是 `noModel` —— 界面弹出「请先下载 TTS 资源包」，用户看着资源页上
+  /// 「已下载 100%」完全无从下手。包在不在和内存够不够是两件事，文案不能共用。
+  noMemory,
 
   /// 文本里没有可读内容，或该语种的引擎还没接入
   unsupported,
@@ -229,24 +300,33 @@ class TtsService {
     final utter = TtsUtterance(content, tag);
     preparing.value = utter;
     final gen = ++_gen;
+    final sw = Stopwatch()..start();
+    var outcome = TtsOutcome.failed;
     try {
       switch (ttsRouteFor(l)) {
         case TtsRoute.zh:
-          return await _speakViaKokoro(content, tag: tag, voice: voice, gen: gen);
+          outcome = await _speakViaKokoro(content, tag: tag, voice: voice, gen: gen);
         case TtsRoute.multi:
-          return await _speakViaSupertonic(content, l,
+          outcome = await _speakViaSupertonic(content, l,
               tag: tag, voice: voice, speed: speed, gen: gen);
         case TtsRoute.unsupported:
-          return TtsOutcome.unsupported;
+          outcome = TtsOutcome.unsupported;
       }
     } catch (e) {
       _lastError = e;
-      return TtsOutcome.failed;
+      outcome = TtsOutcome.failed;
     } finally {
       // 按「是不是我刚挂上去的那一个」比，不能按文本比：同一句话连着播两次时，
       // 前一次收尾会把后一次刚点亮的转圈态清掉。
       if (identical(preparing.value, utter)) preparing.value = null;
     }
+    // 「合成要多久才出声」必须留证：它和 ASR 抢同一个主 isolate，同传里字幕
+    // 卡住的那几秒经常就是它。只在真播出来时记，避免失败分支刷屏。
+    if (outcome == TtsOutcome.playing) {
+      final brief = content.length > 24 ? '${content.substring(0, 24)}…' : content;
+      unawaited(diagLog('tts: 起播 ${sw.elapsedMilliseconds}ms "$brief"'));
+    }
+    return outcome;
   }
 
   /// 中文走 Kokoro。
@@ -254,7 +334,8 @@ class TtsService {
   /// 没有备用中文引擎了（MeloTTS、MOSS 都已退役），所以这里要把「为什么播不了」
   /// 区分清楚：
   /// - 平台不在支持范围（web / 桌面）→ [TtsOutcome.unsupported]
-  /// - 机型内存不够 / 包没下 / 建会话失败 → [TtsOutcome.noModel]
+  /// - 机型内存不够 → [TtsOutcome.noMemory]（包在，只是放不下）
+  /// - 包没下 / 建会话失败 → [TtsOutcome.noModel]
   ///
   /// **不做 [PcmUtils.polishVitsVoice]**：那套（压 250 Hz、切 10.5 kHz）是给
   /// MeloTTS 修的 —— 它 `resampling_rate` 只有 22050，11 kHz 以上全是从 22.05k
@@ -268,6 +349,11 @@ class TtsService {
   }) async {
     if (!KokoroTtsEngine.isPlatformSupported) return TtsOutcome.unsupported;
     if (!await KokoroTtsEngine.isAvailable()) return TtsOutcome.noModel;
+    // 已经建过就直接用；没建过才看内存 —— 不能因为「现在紧了」把已驻留的会话
+    // 连带废掉，那等于每句都要重来。
+    if (!_zh.isLoaded && !await _ttsMemOk(_kKokoroMb)) {
+      return _speakViaSystem(content, lang: 'zh', tag: tag, gen: gen);
+    }
     if (!await _zh.ensureLoaded()) return TtsOutcome.noModel;
 
     _lastError = null;
@@ -291,6 +377,9 @@ class TtsService {
     required int gen,
   }) async {
     if (!await SupertonicTtsEngine.isAvailable()) return TtsOutcome.noModel;
+    if (!_st.isLoaded && !await _ttsMemOk(_kSupertonicMb)) {
+      return _speakViaSystem(content, lang: lang, tag: tag, gen: gen);
+    }
     if (!await _st.ensureLoaded()) return TtsOutcome.noModel;
 
     _lastError = null;
@@ -303,6 +392,47 @@ class TtsService {
     if (gen != _gen) return TtsOutcome.stopped;
     if (pcm == null || pcm.isEmpty) return TtsOutcome.noModel;
     return _playPcm(pcm.samples, pcm.sampleRate, content, tag: tag);
+  }
+
+  /// 内存闸门不放行时的兜底：交给**系统发音人**。
+  ///
+  /// 4 GB 机型上语音页里 ASR（约 830 MB）+ MT int4（约 633 MB）已经在册，总计
+  /// 约 1580 MB，而闸门是 1694 MB —— Supertonic 的 400 MB 无论怎么排都塞不进去，
+  /// 让 MT 让位又会让下一句翻译多等 3 秒重建（同传场景里等于每句都卡）。
+  /// 系统发音人跑在系统进程里，零内存成本、首字延迟约 100 ms，是这个约束下
+  /// 唯一还能出声的选择。音色差一档，但「有声音」比「只有文字」重要。
+  ///
+  /// 结束信号：原生 `onDone` 为主，[SystemTts.estimateMs] 的定时器兜底 ——
+  /// 被打断或通道异常时回调可能丢，丢了气泡会一直转圈。
+  Future<TtsOutcome> _speakViaSystem(
+    String content, {
+    required String lang,
+    Object? tag,
+    required int gen,
+  }) async {
+    if (!await SystemTts.isAvailable()) {
+      // 安卓侧还没实现这个通道：保持加通道之前的行为（只显示文字 + 提示）。
+      return TtsOutcome.noMemory;
+    }
+    if (!await SystemTts.speak(content, lang: lang)) {
+      return TtsOutcome.noMemory;
+    }
+    await diagLog('tts: 内存放不下，改用系统发音人 lang=$lang');
+    SystemTts.onDone(() {
+      if (gen != _gen) return;
+      _markSilent();
+    });
+    speaking.value = TtsUtterance(content, tag);
+    _playStartedAt = DateTime.now();
+    _endTimer?.cancel();
+    _endTimer = Timer(
+      Duration(milliseconds: SystemTts.estimateMs(content, lang) + 800),
+      () {
+        if (gen != _gen) return;
+        _markSilent();
+      },
+    );
+    return TtsOutcome.playing;
   }
 
   /// 两个引擎共用的「归一化 → 滤直流 → 首尾淡变 → 出 WAV → 播放 → 计时复位」。
@@ -334,6 +464,7 @@ class TtsService {
     await _play(wav);
     // 播报中：UI 把这条气泡的喇叭换成波形并禁掉点击。
     speaking.value = TtsUtterance(content, tag);
+    _playStartedAt = DateTime.now();
     // 播放结束靠时长自己算，不依赖 onPlayerComplete —— 上一句被 stop 打断时
     // 那个事件会迟到，正好把下一句的状态清掉，屏幕上就闪一下。
     final ms = shaped.length * 1000 ~/ sampleRate;
@@ -342,10 +473,22 @@ class TtsService {
     return TtsOutcome.playing;
   }
 
+  /// 本次播报的起点，只用于日志（念了多久）。
+  DateTime? _playStartedAt;
+
   void _markSilent() {
     _endTimer?.cancel();
     _endTimer = null;
-    if (speaking.value != null) speaking.value = null;
+    if (speaking.value == null) return;
+    final t = _playStartedAt;
+    speaking.value = null;
+    _playStartedAt = null;
+    // 「播报占了几秒」要和 `listen: 出字` 对齐看：如果每句译文都恰好在这几秒
+    // 之后才上屏，说明是识别被播报挡住；如果只是晚一点点，那就是翻译太慢。
+    if (t != null) {
+      unawaited(diagLog(
+          'tts: 播报结束 ${DateTime.now().difference(t).inMilliseconds}ms'));
+    }
   }
 
   /// 先走内存字节，失败再落临时文件重试。
@@ -383,12 +526,18 @@ class TtsService {
   /// 失败静默，真正点播报时 `speak` 会用同一套判断给出提示。
   Future<void> warmUp({String? lang}) async {
     try {
+      // 语音页里 ASR + MT 已经在册（约 1425 MB），TTS 再进来就是第三个大引擎。
+      // 内存不够时宁可不预热：首句播报会晚 1~3 秒，但不会把进程推到 jetsam 线。
       switch (ttsRouteFor(lang ?? 'zh')) {
         case TtsRoute.zh:
+          if (_zh.isLoaded) return;
           if (!KokoroTtsEngine.isPlatformSupported) return;
+          if (!await _ttsMemOk(_kKokoroMb)) return;
           if (!await KokoroTtsEngine.isAvailable()) return;
           await _zh.ensureLoaded();
         case TtsRoute.multi:
+          if (_st.isLoaded) return;
+          if (!await _ttsMemOk(_kSupertonicMb)) return;
           if (!await SupertonicTtsEngine.isAvailable()) return;
           await _st.ensureLoaded();
         case TtsRoute.unsupported:
@@ -406,9 +555,67 @@ class TtsService {
     // 会直接撞 busy。
     if (_zh.isBusy) _zh.cancel();
     if (_st.isBusy) _st.cancel();
+    // 系统发音人走的是另一条通道，不归 audioplayers 管，必须单独停。
+    unawaited(SystemTts.stop());
     final p = _playerOrNull;
     if (p == null) return;
     await p.stop();
+  }
+
+  /// 把两个引擎的会话还回系统，**保留播放器**（[dispose] 才连播放器一起扔）。
+  ///
+  /// **为什么必须有人调**：TTS 会话建成后没有任何人释放它（[dispose] 全工程没有
+  /// 调用点）。12-09 12:26 的崩溃就是这么来的 —— 12:23 TTS 建在 1938 MB 上，
+  /// 12:26 用户回到语音页，ASR 再加 791 MB 直接 2070，SIGKILL。
+  /// 按设计 TTS 是语音页里**唯一可以牺牲**的引擎，所以让位的是它，不是 ASR。
+  Future<void> releaseSessions({String reason = ''}) async {
+    if (!isReady && !isBusy) return;
+    final before = await diagFootprintMb();
+    _markSilent();
+    _gen++; // 作废正在合成的那一句：拿到结果也不会播
+    if (_zh.isBusy) _zh.cancel();
+    if (_st.isBusy) _st.cancel();
+
+    // 正在合成时**不能直接 close 会话**：`cancel()` 只是置个标记，生成循环要到
+    // 下一个分块边界（Kokoro 一档 100~300 ms、Supertonic 一步最长几百 ms）才会
+    // 退出，此刻 `OrtSession.run` 很可能还在 native 里跑。这时候 `dispose()` 把
+    // 会话关掉就是 use-after-free —— 崩在 .so 里，连 Dart 栈都没有。
+    // 所以有界地等它自己退出来；等不到就放弃这次让位（内存紧一点，总比崩了好）。
+    if (!await _waitIdle()) {
+      await diagLog('tts: 让位放弃（合成还没停）reason=$reason');
+      return;
+    }
+
+    await _zh.dispose();
+    await _st.dispose();
+    await diagLog('tts: 已释放会话 reason=$reason 前=${before}MB '
+        '后=${await diagFootprintMb()}MB');
+  }
+
+  /// 等两台引擎都不在合成。[ms] 是上限 —— 语音页进页不能被这里拖住太久。
+  Future<bool> _waitIdle({int ms = 1500}) async {
+    final sw = Stopwatch()..start();
+    while (isBusy) {
+      if (sw.elapsedMilliseconds >= ms) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return true;
+  }
+
+  /// 大引擎（ASR / MT）mmap 前调：**放不下就先把自己还回去**。
+  ///
+  /// 只在不放不行时才动 —— 内存宽裕的机型不该为了一句「可能不够」白丢 3 秒
+  /// 重建（Supertonic 建会话实测 2.8 s，Kokoro 2.8 s）。
+  ///
+  /// [needMb] 传对方引擎的峰值增量：ASR **790**（12-09 12:26:08 `1194 → 1985`）、
+  /// MT int8 **880**（12-09 12:22:57 `117 → 1000`）。
+  Future<void> releaseIfTight({required int needMb, String reason = ''}) async {
+    if (!isReady) return; // 没有会话可还，别白读一次内存
+    final fp = await diagFootprintMb();
+    if (fp < 0) return;
+    final ceiling = _ceilingFor(await _totalRamMb());
+    if (fp + needMb <= ceiling) return;
+    await releaseSessions(reason: 'yield:$reason');
   }
 
   Future<void> dispose() async {

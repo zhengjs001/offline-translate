@@ -325,6 +325,14 @@ class ChatBubble extends StatelessWidget {
   /// 这条译文的语种只出文字、不能播报：喇叭置灰（仍可点，点了给说明）。
   final bool textOnly;
 
+  /// 占位态：这句还在识别，字还没出来。
+  ///
+  /// 听译页取到一段音频就先把流式气泡挂出来（`_partial = ''`），真正出字要
+  /// 1~2 秒。不区分这个状态的话，屏幕上会是一张**什么都没有的空卡片**，右侧
+  /// 还挂着一个点不动的喇叭 —— 用户的原话是「识别会有这样的空页面」。
+  /// 置成 true 时原文用弱色、并且不画喇叭（没有可念的东西，摆个喇叭只会误导）。
+  final bool muted;
+
   const ChatBubble({
     super.key,
     required this.src,
@@ -333,6 +341,7 @@ class ChatBubble extends StatelessWidget {
     this.tapAnywhere = false,
     this.speakTag,
     this.textOnly = false,
+    this.muted = false,
   });
 
   @override
@@ -365,7 +374,11 @@ class ChatBubble extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(src, style: TextStyle(fontSize: 14, height: 1.5, color: p.t1)),
+                    Text(src,
+                        style: TextStyle(
+                            fontSize: 14,
+                            height: 1.5,
+                            color: muted ? p.t3 : p.t1)),
                     // 译文为空时不画那一行：流式识别的临时气泡只有原文，
                     // 留一个 7px + 空 Text 会让卡片莫名比原文高出一截。
                     if (mt.isNotEmpty) ...[
@@ -375,18 +388,21 @@ class ChatBubble extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(width: 14),
-              SpeakCircle(
-                size: 40,
-                iconSize: 19,
-                playing: playing,
-                preparing: preparing,
-                // tapAnywhere 时手势提到外层，内部不能再挂一份，否则一次点击会
-                // 触发两遍（连续播报同一句）。
-                onTap: tapAnywhere ? null : (canTap ? onSpeak : null),
-                textOnly: textOnly,
-                p: p,
-              ),
+              // 占位态不画喇叭：这一句还没字，没有可播的东西。
+              if (!muted) ...[
+                const SizedBox(width: 14),
+                SpeakCircle(
+                  size: 40,
+                  iconSize: 19,
+                  playing: playing,
+                  preparing: preparing,
+                  // tapAnywhere 时手势提到外层，内部不能再挂一份，否则一次点击会
+                  // 触发两遍（连续播报同一句）。
+                  onTap: tapAnywhere ? null : (canTap ? onSpeak : null),
+                  textOnly: textOnly,
+                  p: p,
+                ),
+              ],
             ],
           ),
         );

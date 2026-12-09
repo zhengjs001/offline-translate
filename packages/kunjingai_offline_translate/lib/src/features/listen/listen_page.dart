@@ -11,6 +11,7 @@ import '../../core/app_nav.dart';
 import '../../core/device_port.dart';
 import '../../core/speak_action.dart';
 import '../../core/app_state.dart';
+import '../../core/diag.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/mic_foreground.dart';
@@ -23,7 +24,6 @@ import '../../engine/asr/asr_service.dart';
 import '../../engine/asr/onnx_asr_engine.dart';
 import '../../engine/asr/vad.dart';
 import '../../engine/asr/wav.dart';
-import '../../engine/mlkit_engine.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_service.dart';
 import 'listen_queue.dart';
@@ -87,10 +87,35 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     softCutMs: 4500,
     maxSegmentMs: 6000,
     overlapMs: 200,
+    // 400 → 280 → 220。默认值是给「一段完整的话」定的，但听译实际用起来大量是
+    // 「你好」「多少钱」「几点」这种两三字的短句。真机日志里被丢的段集中在
+    // `弃最长=160~260ms`，正好卡在 280 下面一点 —— 那是一个「对」「好」的长度，
+    // 不是噪声。碰麦（<100ms）和咳嗽（~150ms）仍在门槛之下，再往上兜底还有
+    // AsrGate 的 filler/empty 文本层。
+    minSpeechMs: 220,
   );
 
   /// 实时 PCM 流；为 null 表示当前走的是「录音到文件」的回退路径。
   StreamSubscription<Uint8List>? _pcmSub;
+
+  /// 流代号。每挂一条新流就 +1，回调里对不上就整条忽略。
+  ///
+  /// 取消订阅是异步的：旧流可能在 cancel 完成前再吐一条 onDone，而那时新流已经
+  /// 挂上了。没有这个守卫，那条迟到的 onDone 会把**好的新流**当死流重建一次。
+  int _streamGen = 0;
+
+  /// 当前这条流是什么时候挂上的，用来识别「刚开就结束」的首次激活失败。
+  DateTime? _streamOpenedAt;
+
+  /// 连续「刚开就结束」已经免费重开了几次。
+  ///
+  /// 免费重开（不计入 [MicHealth.maxRebuilds]）本意是兜住 iOS 首次激活音频会话
+  /// 失败那一下，但它是**无上限**的：音频会话真的坏了以后，每次 startStream 都
+  /// 立刻收到 onDone，于是 stop → 重开 → 立刻结束 → 再 stop……实测 7 秒里刷了
+  /// 6 轮，麦克风彻底不可用，界面还显示在录。超过 [maxInstantRestarts] 次就
+  /// 不再免费，改走正常重建（会消耗预算、最终退到「已暂停」让用户点继续）。
+  int _instantRestarts = 0;
+  static const int maxInstantRestarts = 3;
 
   /// 最后一次收到 PCM 数据的时刻。
   ///
@@ -101,6 +126,24 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   /// 录音流看门狗：录音中每秒核对一次 [_lastPcmAt]。
   Timer? _watchdog;
+
+  /// VAD 观测窗口：每 10 秒落一行「帧数/峰值/阈值/切句/丢弃」。
+  ///
+  /// 独立于看门狗，因为两者回答的问题不同：看门狗管「音频还在不在」，
+  /// 这一行管「音频在、但有没有达到切句的灵敏度」。用户报「经常识别不出来」时，
+  /// 只有这行能区分「麦没开 / 流断了 / 阈值太高」—— 三者界面表现一模一样。
+  Timer? _vadStat;
+
+  /// 连续多少个观测窗口「有帧但一点声音都没有」。
+  ///
+  /// 这是用户完全无感的一类故障：流还在推数据（帧=500）、界面显示在录、
+  /// 看门狗也不报（`_lastPcmAt` 一直在更新），可 PCM 全是 0 —— 录到的是
+  /// 静音。成因在系统层（输入被别的 App/通话抢走、蓝牙耳机 A2DP 不提供输入、
+  /// 麦克风被挡住），代码里只能识别、不能修复，所以至少要说出来。
+  int _silentWindows = 0;
+
+  /// 本轮已经提示过「没有收到声音」，避免每 10 秒弹一次。
+  bool _warnedNoInput = false;
 
   /// 本场录音里自动重建过几次流。
   ///
@@ -119,6 +162,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 当成麦克风坏了去重建 —— 判死只会白停一次流、丢掉用户的话，还把额度耗掉。
   bool _ttsBusy = false;
 
+  /// 这一轮播报里已经记过「录音被掐静音」了吗。
+  ///
+  /// 播报会占住音频路由，输入被掐掉时插件既不报错也不结束流，只是不再推数据。
+  /// 看门狗在播报期间不判死（否则每句都白重建一次），但必须把这件事实记下来 ——
+  /// 用户说的「边听译文边说话，话丢了」就是它。每条播报只记一次，别刷屏。
+  bool _ttsSilentLogged = false;
+
   /// 正在重建流 —— 看门狗和「继续」可能同时发现流死了，别重复重建。
   bool _micRebuilding = false;
 
@@ -128,6 +178,18 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 这中间的 onDone/onError 会被误判成「没在录」而放过。暂停、保存、离开页面
   /// 都会把它置 false，自动重建只在这个标志为 true 时才动手。
   bool _micWanted = false;
+
+  /// 上一次页面销毁时是不是正在录音，以及销毁的时刻（进程级，跨实例）。
+  ///
+  /// 用途只有一个：**页面闪断后把麦接回来**。日志里 17:04:05 离页、
+  /// 17:04:06 就回来了，中间 0.6 秒没人来得及操作 —— 这种重建会把正在进行的
+  /// 录音静默丢掉，界面只是从「暂停」变回「开始」，用户接着说话却一个字不出。
+  /// 用户报的「经常识别不出来」里最像的就是它，所以看一眼时间戳就能自己接管。
+  static bool _wasRecording = false;
+  static DateTime? _disposedAt;
+
+  /// 判定「闪断」的窗口：真的离开页面不会在 3 秒内又回来。
+  static const Duration _resumeWindow = Duration(seconds: 3);
 
   /// 多久没有 PCM 就判定流已死、一场录音最多自动重建几次。
   ///
@@ -139,7 +201,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   /// 待识别的句子队列。ASR 会话是单例（同时只能跑一句、且要串行用 KV 缓存），
   /// 所以只能排队，不能并发。
-  final List<Float32List> _segments = [];
+  ///
+  /// [continued] 跟着段一起排：它决定识别结果能不能做「切点去重」。软切/硬切
+  /// 造出来的段开头叠着上一段 200 ms 音频，才可能出现同一个字识别两遍；自然停顿
+  /// 切出来的段没有重叠，两段前缀相同是用户真的重复说话。这个标记从 VAD 一路
+  /// 传到文本层，中间不能丢，否则就会重演「你要快速死，给我！」被裁成
+  /// 「死，给我！」—— 内容凭空少一半，比留一处重复难看得多。
+  final List<({Float32List pcm, bool continued})> _segments = [];
   Future<void>? _worker;
   int _queued = 0;
 
@@ -162,7 +230,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 各建一个会白占 750MB。
   OnnxAsrEngine get _asr => AsrService.instance.engine;
 
-  final TranslatorEngine _mt = MlkitTranslatorEngine();
+  /// 翻译引擎**恒为 ML Kit**，不跟用户选择走 —— 本页要同时常驻 ASR
+  /// （1.05 GB），再叠 Qwen3 的 781 MB 会直接被 jetsam 杀掉闪退。
+  /// 详见 [AppState.voiceTranslatorEngine]。语种也因此恒为 ASR 的 28 种。
+  TranslatorEngine? _mtRef;
+  TranslatorEngine get _mt => _mtRef ??= AppScope.of(context).voiceTranslatorEngine;
   late final PipelineA _pipeline = PipelineA(_mt);
 
   /// 本页已经提示过「缺语言包」的语种。
@@ -187,6 +259,14 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 为什么必须接耳机（和面对面页同一条）：外放出来的译文会被同一台手机的
   /// 麦克风收进去，下一句就变成「自己念给自己听」，识别结果一路自我复读。
   late final ListenSpeak _speaker = ListenSpeak((text, lang, tag) async {
+    // **合成不必再手动让路。**
+    //
+    // 早先这里靠「等识别队列清空（上限 2.5 s）」来避免和 ASR 抢线程，但连续
+    // 说话时队列永远不空，于是每次都白等满 2.5 s —— 播报固定晚 2.5 秒，却仍
+    // 然挡不住并发（合成跑到一半新句子才切出来）。
+    //
+    // 现在改成引擎层的一把全局推理闸（`InferGate`）：ASR / MT / TTS 同一时刻
+    // 只跑一路，ASR 优先级最高。这里只管提交，排不排队由闸决定。
     final r = await TtsService.instance.speak(text, lang: lang, tag: tag);
     _warnOnce(r);
     // `speak` 在**开始播放**时就返回了，不等念完。这句不等，下一句一提交就会
@@ -231,6 +311,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     if (_speakWarned || !mounted) return;
     final String? key = switch (r) {
       TtsOutcome.noModel => 'toast.ttsMissing',
+      // 包在、只是这台机器同时跑 ASR + MT + TTS 放不下：说「请先下载」等于骗人。
+      TtsOutcome.noMemory => 'toast.ttsNoMemory',
       TtsOutcome.unsupported => 'toast.ttsUnsupported',
       TtsOutcome.failed => 'toast.ttsFail',
       _ => null,
@@ -250,9 +332,22 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   String get _asrIssue => AsrService.instance.issue;
   String? _recPath;
 
+  /// 资源包下载完成后自动重试一次 ASR 加载（见 [_onPacksChanged]）。
+  ///
+  /// 为什么需要：用户停在听译页时包还没下完，`_load()` 走完就失败、`_issue`
+  /// 停在 `broken`，底部一直挂着「资源包不完整」。而下载其实正在后台跑，
+  /// 几分钟后 100% 落盘 —— 但**没有任何人再去调一次 `warmUp()`**，界面就
+  /// 永久停在那个结论上，看起来像「下了也没用」。
+  bool _asrRetryPending = false;
+  Timer? _asrRetryTimer;
+  AppState? _packsRef;
+
   @override
   void initState() {
     super.initState();
+    // 语音页在场期间 ASR 与 Qwen3 MT 是**共存**的（约 1.83 GB）。告诉 AsrService
+    // 别让 Qwen3 加载时把 ASR 踢掉 —— 那是这两页要用的大头，一踢就成乒乓闪退。
+    AsrService.enterVoiceUi();
     // 后台/锁屏期间麦克风可能被系统掐掉，回到前台要能自检并重建。
     WidgetsBinding.instance.addObserver(this);
     // 之前只注册了「有没有未保存内容」，保存时落到 AppNav 的桩数据 ——
@@ -273,19 +368,67 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       AsrService.instance.markReady();
     } else {
       _warmUpAsr();
+      // 页面闪断后接管：刚才在录音、而且 3 秒内就回来了（说明不是用户真的
+      // 离开），就把麦自己拿回来。**只在「本来就在录」时才动** —— 用户只是
+      // 进来看看历史、没开过麦的情况一律不碰，不会突然抢麦克风。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_wasRecording) return;
+        final at = _disposedAt;
+        _wasRecording = false;
+        if (at == null || DateTime.now().difference(at) > _resumeWindow) return;
+        unawaited(diagLog('listen: 页面闪断后自动恢复录音 '
+            '(${DateTime.now().difference(at).inMilliseconds}ms)'));
+        unawaited(_startRecording(quiet: true));
+      });
     }
-    // 播报用的 TTS 是另一个 232MB 的会话，和 ASR 并行预热，别等点喇叭才建。
-    TtsService.instance.warmUp();
-    // 翻译器也提前建好（见 [_warmUpTranslate]）。放到首帧之后：它要读 AppScope，
-    // 而 initState 阶段还拿不到 InheritedWidget。
+    // 播报用的 TTS 等翻译器建完再预热：三个引擎同时建会话会互相抢 CPU（ASR
+    // 曾从 6.6 s 拖到 16.8 s），而 TTS 又是最占内存的一个（Kokoro 实测 +646 MB）。
+    // 按**目标语种**预热 —— 中译英就把 Supertonic 建起来，别再把中文那台也点着。
+    // 内存不够时 `warmUp` 自己会跳过，首句播报晚 1~3 秒而已。
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) unawaited(_warmUpTranslate());
+      if (!mounted) return;
+      unawaited(_warmUpTranslate().then((_) async {
+        if (!mounted) return;
+        await TtsService.instance.warmUp(
+            lang: AppScope.of(context).langPair(AppRoutes.listen).$2);
+      }));
     });
     // 共享的 ASR 实例可能在别的页面被预热/加载失败，状态变了这里要重绘
     // （底部提示行、按钮可用性都依赖它）。
     AsrService.instance.addListener(_onAsrChanged);
     // 播报开始/结束都要知道：播报期间不判录音死活，播报一结束立刻自检。
     TtsService.instance.speaking.addListener(_onTtsSpeaking);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final s = AppScope.of(context);
+    if (identical(s, _packsRef)) return;
+    _packsRef?.removeListener(_onPacksChanged);
+    _packsRef = s..addListener(_onPacksChanged);
+  }
+
+  /// 包状态一变就看看是不是「ASR 刚下完但还没加载」。
+  ///
+  /// 只在 `done` 且引擎没就绪时补一次。
+  ///
+  /// 不会死循环靠两道闸：① `_asrRetryPending` 一旦置位本次页面生命周期内不再
+  /// 自动重试；② 加载失败只会写 `issue='failed'`，**不再** `invalidatePackage`
+  /// 把包退回 idle —— 退回会触发整包重下，而重下完照样建不起来（包本来是好的）。
+  void _onPacksChanged() {
+    if (!mounted || _asrRetryPending) return;
+    final svc = AsrService.instance;
+    if (svc.ready || svc.loading) return;
+    if (_packsRef?.status('asr') != PkgStatus.done) return;
+    _asrRetryPending = true;
+    // 留一秒收尾窗口：下载器把最后一个文件 rename 到位、或 iOS 后台会话
+    // 回报 done 与 Dart 侧可见之间还有一点延迟，立刻 stat 可能正好扑空。
+    // **存句柄在 dispose 里取消** —— 裸 `Future.delayed` 会让 widget 测试报
+    // 「A Timer is still pending even after the widget tree was disposed」。
+    _asrRetryTimer = Timer(const Duration(seconds: 1), () {
+      if (mounted) unawaited(_warmUpAsr());
+    });
   }
 
   /// 播报状态翻转。
@@ -297,7 +440,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     final busy = TtsService.instance.speaking.value != null;
     if (busy == _ttsBusy) return;
     _ttsBusy = busy;
-    if (busy) return;
+    if (busy) {
+      _ttsSilentLogged = false;
+      return;
+    }
+    // 播报期间**不再**每跳刷新 [_lastPcmAt]（那会掩盖输入到底有没有被掐掉），
+    // 结束时重新起算：真哑了交给下面这次探测去发现，它比看门狗快 2~3 秒。
+    _lastPcmAt = DateTime.now();
     if (!_micWanted || _recState != 'recording' || _micRebuilding) return;
     unawaited(_healAfterTts());
   }
@@ -413,9 +562,19 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // 记下「销毁时是不是在录」，供闪断后的自动接管判断（见 [_wasRecording]）。
+    // 必须在下面把 _recState 改掉之前取。
+    _wasRecording = _recState == 'recording';
+    _disposedAt = DateTime.now();
+    // 与 initState 的 enterVoiceUi 成对。最后一个语音页走掉时，由 AppState 决定
+    // 要不要把 ASR 的 1.05 GB 收回去（只有装载了 Qwen3 才需要）。
+    AsrService.exitVoiceUi();
     WidgetsBinding.instance.removeObserver(this);
     AppNav.unregisterUnsaved(AppRoutes.listen);
     AsrService.instance.removeListener(_onAsrChanged);
+    _packsRef?.removeListener(_onPacksChanged);
+    _packsRef = null;
+    _asrRetryTimer?.cancel();
     TtsService.instance.speaking.removeListener(_onTtsSpeaking);
     _timer?.cancel();
     // 先撤意图再停看门狗：页面销毁时 cancel 流会触发 onDone，
@@ -448,6 +607,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     final svc = AsrService.instance;
     // 并发调用共享同一个 Future，重复调用无副作用（面对面页可能同时在预热）。
     await svc.warmUp();
+    // 成功就解锁，允许下次「包又被删了再下」时继续自动补加载；
+    // 失败保持锁定 —— 否则每次 notify 都会再撞一次，白烧几秒 CPU 和一次 OOM 风险。
+    if (svc.ready) _asrRetryPending = false;
     if (!mounted) return;
     // 只有「文件缺失 / 不完整」才把包退回可下载态：加载异常（图与权重不匹配、
     // OOM）不代表包坏了，不能把 961MB 的包退回去逼用户重下。
@@ -489,11 +651,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   }
 
   String _langName(String code) {
-    final l = Languages.fallback.where((e) => e.code == code).toList();
-    if (l.isEmpty) return context.t('picker.unknown');
+    // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
+    final l = Languages.byCode(code);
+    if (l == null) return context.t('picker.unknown');
     // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.first.code == 'en') return l.first.en;
-    return AppStrings.of(context).isEn ? l.first.en : l.first.zh;
+    if (l.code == 'en') return l.en;
+    return AppStrings.of(context).isEn ? l.en : l.zh;
   }
 
   void _startTimer() {
@@ -522,9 +685,16 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 完整文件才能识别。
   bool get _fileMode => _pcmSub == null && _recPath != null;
 
-  Future<void> _startRecording() async {
+  /// [quiet] 用于「页面闪断后自动接管」：这条路径不该弹任何提示 ——
+  /// 用户没点任何按钮，屏幕上突然冒出「请先下载语言包」只会莫名其妙。
+  /// 拦不住就静默退回「未在录」，等用户真的点麦时再走完整流程。
+  Future<void> _startRecording({bool quiet = false}) async {
     if (!_asrReady) {
-      _toast(context.t(_asrHintKey));
+      // 开麦被拦是「说了话没反应」的第一大类成因，必须能事后对账 ——
+      // 用户只会说「点了麦不说话」，日志里得有这一行才能排除它。
+      unawaited(diagLog('listen: 开麦被拦 ASR 未就绪 '
+          'issue=${AsrService.instance.issue} loading=${AsrService.instance.loading}'));
+      if (!quiet) _toast(context.t(_asrHintKey));
       if (!_asrLoading) _warmUpAsr();
       return;
     }
@@ -532,19 +702,24 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 白说了（气泡里留个「—」，用户还得重说）。拍照 / 文字页在点「翻译」时
     // 就拦，这里对齐成「点麦就拦」。返回 false 时弹窗已经弹过，用户去下载
     // 期间不开麦 —— 录了也是白录。
-    final precheckPair = AppScope.of(context).langPair(AppRoutes.listen);
-    if (!await ensureLangPacksReady(
-      context,
-      src: precheckPair.$1,
-      tgt: precheckPair.$2,
-      engine: _mt,
-    )) {
-      return;
+    //
+    // 自动接管跳过这一步：刚才就在录，说明包一定齐；再弹一次只会打断用户。
+    if (!quiet) {
+      final precheckPair = AppScope.of(context).langPair(AppRoutes.listen);
+      if (!await ensureLangPacksReady(
+        context,
+        src: precheckPair.$1,
+        tgt: precheckPair.$2,
+        engine: _mt,
+      )) {
+        return;
+      }
     }
     if (!mounted) return;
     try {
       if (!await _rec.hasPermission()) {
-        if (mounted) _toast(context.t('listen.micDenied'));
+        unawaited(diagLog('listen: 开麦被拦 无麦克风权限'));
+        if (!quiet && mounted) _toast(context.t('listen.micDenied'));
         return;
       }
       _segments.clear();
@@ -555,16 +730,38 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       _micWanted = true;
       _micRebuilds = 0;
       _lastRebuildAt = null;
+      _instantRestarts = 0;
+      _silentWindows = 0;
+      _warnedNoInput = false;
 
       // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
-      try {
-        final stream = await _rec.startStream(kSpeechRecordConfig);
+      //
+      // 失败要重试一次再降级。iOS 上 startStream 抛错的头号原因是上一路录音
+      // 还没释放干净（用户反复点麦、页面刚重建），此时 stop 一次再开就好；
+      // 直接降级成「录到文件」是最糟的结果 —— 文件模式没有 VAD，界面照样显示
+      // 在录，却要等用户点暂停才整段识别，用户看到的就是「怎么一个字都不出」。
+      Stream<Uint8List>? stream;
+      Object? firstErr;
+      for (var attempt = 0; attempt < 2 && stream == null; attempt++) {
+        try {
+          stream = await _rec.startStream(kSpeechRecordConfig);
+        } catch (e) {
+          firstErr = e;
+          unawaited(diagLog('listen: 流式开麦失败 #${attempt + 1} $e'));
+          try {
+            await _rec.stop();
+          } catch (_) {}
+          await Future<void>.delayed(const Duration(milliseconds: 150));
+        }
+      }
+      if (stream != null) {
         _attachStream(stream);
         // 上一次可能走过文件回退，路径不清会让 [_fileMode] 误判。
         _recPath = null;
-      } catch (_) {
+      } else {
         // 少数机型 / 定制 ROM 不提供流式录音：退回「录到文件、结束时整段识别」。
-        // 体验降级但不至于完全不能用。
+        // 体验降级但不至于完全不能用；必须留痕，否则「只有整段才出字」会被当成 bug。
+        unawaited(diagLog('listen: 降级为文件模式（流式两次都失败）$firstErr'));
         _pcmSub = null;
         final tmp = await getTemporaryDirectory();
         final path = '${tmp.path}/listen_${DateTime.now().millisecondsSinceEpoch}.wav';
@@ -573,6 +770,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
           path: path,
         );
         _recPath = path;
+        // 必须让用户知道：这条路径没有 VAD，界面照样显示「在录」，但要等他点
+        // 暂停才整段识别。不提示的话这就是纯的「怎么一个字都不出」。
+        if (mounted) _toast(context.t('toast.fileMode'));
       }
       if (!mounted) return;
       setState(() {
@@ -585,18 +785,26 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       // Android 14 起，应用不可见时启动这类服务会被系统直接拒绝。
       // 晚一步就只能录到前台这一段，切后台立刻哑掉。
       unawaited(MicForeground.start(text: '正在同声传译'));
-    } catch (_) {
+      unawaited(diagLog('listen: 开麦 模式=${_fileMode ? 'file' : 'pcm'}'));
+    } catch (e) {
       _micWanted = false;
-      if (mounted) _toast(context.t('listen.recFailed'));
+      unawaited(diagLog('listen: 开麦失败 $e'));
+      if (!quiet && mounted) _toast(context.t('listen.recFailed'));
     }
   }
 
   /// VAD 收出一句：入队，交给串行 worker 识别。
-  void _enqueueSegment(Float32List seg) {
-    _segments.add(seg);
+  void _enqueueSegment(Float32List seg, bool continued) {
+    _segments.add((pcm: seg, continued: continued));
     _dropBacklog();
     _queued = _segments.length;
     if (mounted) setState(() {});
+    // 这行是时间线的起点。用户反馈「播报念完才出字」有两类成因 —— 麦克风在
+    // 播报期间哑掉（切句本身就晚了）、或者译文把上屏堵住（切句正常、出字晚）。
+    // 日志自带时间戳，对着 `tts:` / `listen: 出字` 一比就能分辨，不用再猜。
+    // `叠=` 是去重放行标记，出字被裁时靠它分辨「切点重叠」还是「误裁」。
+    unawaited(diagLog('listen: 切句 ${(seg.length / 16000).toStringAsFixed(1)}s '
+        '排=$_queued 叠=${continued ? 1 : 0}'));
     _pump();
   }
 
@@ -605,7 +813,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 丢的是「还没开始识别」的，正在识别的那一句不受影响 —— 打断它等于白烧一遍
   /// CPU，结果还会丢。
   void _dropBacklog() {
-    final drop = _queue.dropCount([for (final s in _segments) s.length]);
+    final drop = _queue.dropCount([for (final s in _segments) s.pcm.length]);
     if (drop == 0) return;
     _segments.removeRange(0, drop);
     if (!_skipToastShown && mounted) {
@@ -639,7 +847,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
           _partial = '';
         });
       }
-      await _recognizeOne(seg);
+      await _recognizeOne(seg.pcm, overlapped: seg.continued);
       if (mounted) setState(() => _queued = _segments.length);
     }
     if (mounted) setState(() => _partial = null);
@@ -667,11 +875,32 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   }
 
   /// 识别一句 → 翻译 → 上屏。任何一步失败都只影响这一句，不打断后面的队列。
-  Future<void> _recognizeOne(Float32List pcm) async {
+  ///
+  /// [overlapped] 来自 VAD：这一段开头叠着上一段的音频尾巴（软切/硬切造成）。
+  /// 只有它为真时才允许做切点去重 —— 自然停顿切出来的两段不存在音频重叠，
+  /// 文本前缀相同只可能是用户真的重复说了同一句。
+  Future<void> _recognizeOne(Float32List pcm, {bool overlapped = false}) async {
     // 源语必须在识别**之前**拿到：它要传给 ASR 强制出字（说了泰语也按英语解），
     // 翻译那一层同样用它，两处用同一份 pair，避免中途改语言时两边不一致。
     final pair = AppScope.of(context).langPair(AppRoutes.listen);
+    // **解码前先过音频层。**
+    //
+    // 音频层只看 pcm，不需要文本，所以能提前判。这一步是纯赚：
+    // 1. 判死的段不再白跑 2~3 s 的 encoder + decoder，也不再占 [InferGate]
+    //    让后面的真句子排队；
+    // 2. 更要紧的是**不会再有「字出来又消失」** —— 以前解码时会流式把字打到
+    //    屏幕上，识别结束才判非语音、整条撤回，用户看到的就是「识别出来，
+    //    然后又消失」。
+    final audioWhy = AsrGate.instance.rejectAudio(pcm);
+    if (audioWhy != null) {
+      unawaited(diagLog('listen: 丢 解码前 '
+          '${(pcm.length / 16000).toStringAsFixed(1)}s $audioWhy'));
+      return;
+    }
+    final t0 = DateTime.now();
     String src;
+    var tokens = 0;
+    var asrMs = 0;
     try {
       final r = await _transcribeWithRetry(
         pcm,
@@ -685,28 +914,73 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         },
       );
       src = r.text;
+      tokens = r.tokens;
+      asrMs = r.elapsed.inMilliseconds;
     } catch (e) {
       // 以前这里是空 catch，一句话凭空消失、连日志都没有。留痕才能区分
       // 「模型没听清」和「引擎真的报错了」。
+      unawaited(diagLog('listen: 丢 异常 ${e.runtimeType}: $e', sync: true));
       debugPrint('[listen] asr failed: $e');
       return;
     }
-    if (!mounted || src.isEmpty) return;
+    // **每一段都留一行，不管后面是否被丢弃。** 连续说话时最伤人的是「说了
+    // 半天没字、日志里也一片空白」—— 缺口正是靠这行补上的：段长、token 数、
+    // 解码耗时三个数一对，就能分清是「模型没出字」还是「我们把它丢了」。
+    unawaited(diagLog('listen: 识别 ${asrMs}ms '
+        '${(pcm.length / 16000).toStringAsFixed(1)}s ${tokens}tok '
+        '"${src.length > 24 ? '${src.substring(0, 24)}…' : src}"'));
+    if (!mounted) return;
+    if (src.isEmpty) {
+      unawaited(diagLog('listen: 丢 空文本 '
+          '${(pcm.length / 16000).toStringAsFixed(1)}s ${tokens}tok'));
+      return;
+    }
     // 软切/硬切点上有 200ms 重叠音频，切点那个字会被识别两遍（上一句结尾 +
     // 本句开头）。按「上一句后缀 == 本句前缀」裁掉重复的那一半；
     // 整句都是重复的（切点恰好落在同一处）就丢掉，别再上屏一条同样的。
+    //
+    // **只在 VAD 说「这段叠了上一段」时才裁。** 判据换成音频事实而不是文本巧合：
+    // 12-09 19:30:25 实测，用户连着说「你要快速。」「你要快速死，给我！」，
+    // 第二句被当重叠裁成「死，给我！」—— 上屏少了 6 个字，只因前一句结尾碰巧
+    // 相同。自然停顿切出来的段没有重叠，这种情况一律不裁。
+    // 重叠上限也只给 3 字：200 ms 音频正常也就 1~2 个字，8 字的重叠不可能存在。
     final prev = _bubbles.isEmpty ? '' : _bubbles.last.src;
-    final trimmed = TextUtils.stripRepeatedPrefix(prev, src);
-    if (trimmed.isEmpty) return;
+    final trimmed = overlapped
+        ? TextUtils.stripRepeatedPrefix(prev, src, maxLen: 3)
+        : src;
+    if (trimmed.isEmpty) {
+      unawaited(diagLog('listen: 丢 全重复 '
+          '"${src.length > 24 ? '${src.substring(0, 24)}…' : src}"'));
+      return;
+    }
     src = trimmed;
     // VAD 只判能量，而生成式 ASR 对「有声但没字」的段也必吐一串字
     // （「嗯」「系统」这类高频词）。段特征 + 文本两层兜住，别让幻觉进翻译和播报。
     final why = AsrGate.instance.reject(pcm, src);
     if (why != null) {
+      unawaited(diagLog('listen: 丢 非语音 $why ← "$src"'));
       debugPrint('[listen] 丢弃非语音段 $why ← "$src"');
       return;
     }
+    // **识别一到就上屏，不等翻译。**
+    //
+    // 原来这里是「ASR → 翻译 → 一起上屏」，而语音页里 Qwen3 MT 和 ASR 是串行
+    // 的两段重活（各 1~3 s）：用户在耳机里听着上一句译文时，这一句其实早就
+    // 听出来了、字却还在等翻译，看到的就是「播报完了才出字」。现在先落一条只有
+    // 原文的气泡（译文位留空，和流式中间态同一套占位样式），译文回来再按 [id]
+    // 原地补进同一条 —— 用户先看到字，再看到译文。
+    final id = _nextBubbleId++;
+    setState(() {
+      _bubbles.add((id: id, src: src, mt: ''));
+      _partial = null;
+    });
+    // 新记录必须露出来：即使用户正在往上翻，这一句也要给到眼前。
+    _followEnd(force: true);
+    unawaited(diagLog('listen: 出字 ${DateTime.now().difference(t0).inMilliseconds}ms '
+        '"${src.length > 40 ? '${src.substring(0, 40)}…' : src}"'));
+
     var mt = '';
+    final t1 = DateTime.now();
     try {
       final t = await _pipeline.translateText(
         src,
@@ -719,18 +993,28 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         _promptMissingLang(t.missingLang ?? pair.$2);
       }
       mt = t.translation ?? '';
-    } catch (_) {
+      // 译文空 = 气泡只会显示「—」，和「没翻译」在界面上完全一样。落一行带上
+      // 失败码，免得下次又只能靠猜（引擎侧另有 mt: 行记录具体原因）。
+      if (mt.isEmpty) {
+        await diagLog('listen: 译文空 failure=${t.failure} ${pair.$1}→${pair.$2}');
+      }
+    } catch (e) {
       // 无 GMS / 引擎异常：保留原文，译文留空由气泡占位。
+      await diagLog('listen: 翻译异常 ${e.runtimeType}: $e', sync: true);
     }
     if (!mounted) return;
     final text = mt.isEmpty ? '—' : mt;
-    final id = _nextBubbleId++;
     setState(() {
-      _bubbles.add((id: id, src: src, mt: text));
-      _partial = null;
+      final i = _bubbles.indexWhere((b) => b.id == id);
+      // 找不到（被裁掉 / 已清空）就补一条，绝不让这句凭空消失。
+      if (i >= 0) {
+        _bubbles[i] = (id: id, src: src, mt: text);
+      } else {
+        _bubbles.add((id: id, src: src, mt: text));
+      }
     });
-    // 新记录必须露出来：即使用户正在往上翻，这一句也要给到眼前。
-    _followEnd(force: true);
+    unawaited(diagLog('listen: 译文 ${DateTime.now().difference(t1).inMilliseconds}ms '
+        '总 ${DateTime.now().difference(t0).inMilliseconds}ms'));
     _autoSpeak(text, pair.$2, id);
   }
 
@@ -788,6 +1072,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     _micWanted = false;
     _stopWatchdog();
     setState(() => _recState = 'paused');
+    // 停麦必须留痕：用户回来接着说话却没反应时，先要能分清「麦是停着的」
+    // 还是「麦开着但没切句」。
+    unawaited(diagLog('listen: 停麦 已录=${_seconds}s 队列=${_segments.length}'));
 
     try {
       await _rec.pause();
@@ -832,6 +1119,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 失败次数进来。
     _micRebuilds = 0;
     _lastRebuildAt = null;
+    _instantRestarts = 0;
     final ok = await _reopenMic();
     if (!mounted) return;
     if (!ok) {
@@ -843,6 +1131,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     _startTimer();
     _startWatchdog();
     unawaited(MicForeground.update('正在同声传译'));
+    unawaited(diagLog('listen: 继续（复用流）'));
   }
 
   /// 订阅一条新的 PCM 流。
@@ -851,12 +1140,21 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 都走同一套恢复逻辑。**旧实现只写了 `onError: (_) {}`**，等于把「录音已经
   /// 死了」这件事整个吞掉 —— 用户看到的是「界面还在录，却再也不出字」。
   void _attachStream(Stream<Uint8List> stream) {
+    // 代号守卫：`_pcmSub?.cancel()` 是异步的，旧流在被取消完成前仍可能吐一条
+    // onDone。那时新流已经挂上，回调却会去 `_recoverMic` 把**好的新流**停掉 ——
+    // 实测每次「页面重建后第一次开麦」都会在 3~4 ms 后冒出 `重建麦 #1
+    // reason=done`，白丢 0.8 s 探测音频，用户表现为「刚点麦就断一下」。
+    final gen = ++_streamGen;
+    _streamOpenedAt = DateTime.now();
     unawaited(_pcmSub?.cancel());
     _lastPcmAt = DateTime.now();
     _pcmSub = stream.listen(
       (bytes) {
+        if (gen != _streamGen) return;
         final now = DateTime.now();
         _lastPcmAt = now;
+        // 有音频进来 = 这次开流是真的成了，把「刚开就结束」的连续计数销掉。
+        if (_instantRestarts != 0) _instantRestarts = 0;
         // 音频真的回来了：撑过 [MicHealth.forgetAfter] 就把重建次数清零。
         // 这是「用着用着突然停了」的核心修复 —— 没有衰减，三次抖动就终身用完。
         if (_micHealth.shouldForget(_micRebuilds, _lastRebuildAt, now)) {
@@ -870,11 +1168,30 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       // 单块解码失败不该终止整场录音，VAD 会自然地把这段当静音；
       // 但整条流报错就别装作没看见了。
       onError: (Object err) {
+        if (gen != _streamGen) return;
         debugPrint('[listen] pcm stream error: $err');
         unawaited(_recoverMic('error'));
       },
       onDone: () {
+        if (gen != _streamGen) return;
         debugPrint('[listen] pcm stream done');
+        final openedAt = _streamOpenedAt;
+        // 刚打开就结束：iOS 上音频会话还没激活完就收到了收尾事件，重开一条就好。
+        // 这种「首开即断」不该消耗「一场最多救三次」的预算 —— 它不是流坏了，
+        // 是第一次激活没成，紧跟着重开基本都成功（实测 800 ms 内就出音频）。
+        if (_micHealth.diedImmediately(openedAt, DateTime.now())) {
+          final aliveMs = openedAt == null
+              ? -1
+              : DateTime.now().difference(openedAt).inMilliseconds;
+          // 免费重开必须有上限（见 [_instantRestarts]）：连着几次都是「开完立刻
+          // 结束」说明音频会话是真坏了，再免费重开只是原地打转。
+          final free = _instantRestarts < maxInstantRestarts;
+          _instantRestarts++;
+          unawaited(diagLog('listen: 流刚开就结束 ${aliveMs}ms，'
+              '${free ? '立即重开' : '连续 $maxInstantRestarts 次，改走重建'}'));
+          unawaited(_recoverMic('done-fast', free: free));
+          return;
+        }
         unawaited(_recoverMic('done'));
       },
       cancelOnError: false,
@@ -937,8 +1254,15 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       nextTick = now.add(_watchdogTick);
       if (!mounted || !_micWanted || _saving || _micRebuilding) return;
       if (_ttsBusy) {
-        // 正在念译文：这段静音是播报造成的，不是麦克风坏了。
-        _lastPcmAt = now;
+        // 正在念译文：这段静音是播报造成的，不是麦克风坏了，不能判死。
+        // 但「哑了多久」要记下来 —— 只有这个数字能证明输入是否真被播报掐掉。
+        if (!_ttsSilentLogged) {
+          final gap = now.difference(_lastPcmAt ?? now).inMilliseconds;
+          if (gap >= 1500) {
+            _ttsSilentLogged = true;
+            unawaited(diagLog('listen: 播报期间录音已静音 ${gap}ms'));
+          }
+        }
         return;
       }
       if (_micHealth.stalled(scheduled, now)) {
@@ -949,25 +1273,62 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       if (!_micHealth.isDead(_lastPcmAt, now)) return;
       unawaited(_recoverMic('silent'));
     });
+
+    // 观测窗口：只读 VAD 的计数，不影响任何判定。
+    _vadStat?.cancel();
+    _vad.resetStats();
+    _vadStat = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (!mounted || !_micWanted) return;
+      final s = _vad.stats;
+      final last = _lastPcmAt;
+      final gapMs = last == null ? -1 : DateTime.now().difference(last).inMilliseconds;
+      unawaited(diagLog('vad: 10s 帧=${s.frames} 峰值=${s.peak.toStringAsFixed(3)} '
+          '阈值=${s.threshold.toStringAsFixed(3)} 噪声=${s.noise.toStringAsFixed(3)} '
+          '语音帧=${s.voicedFrames} 切句=${s.segments} 弃=${s.dropped} '
+          '弃最长=${s.droppedMs}ms '
+          '上次音频=${gapMs < 0 ? '无' : '${gapMs}ms 前'}'));
+      // 「有帧但全静音」：正常说话峰值 ≥ 0.02，环境静音只有 0.003~0.006，
+      // 0.01 这条线两头都不会踩。连续两个窗口（约 20 秒）都这样才算，
+      // 免得把「刚开麦还没说话」误判成故障。
+      if (s.frames > 0 && s.peak < 0.01) {
+        _silentWindows++;
+        if (_silentWindows >= 2 && !_warnedNoInput) {
+          _warnedNoInput = true;
+          unawaited(diagLog('listen: 连续 ${_silentWindows * 10}s 无音频输入 '
+              '峰值=${s.peak.toStringAsFixed(4)} 帧=${s.frames} → 提示用户'));
+          if (mounted) _toast(context.t('listen.noAudioInput'));
+        }
+      } else {
+        _silentWindows = 0;
+        _warnedNoInput = false;
+      }
+      _vad.resetStats();
+    });
   }
 
   void _stopWatchdog() {
     _watchdog?.cancel();
     _watchdog = null;
+    _vadStat?.cancel();
+    _vadStat = null;
   }
 
   /// 录音流没了：能救就救，救不动就明说断开。
   ///
   /// 触发来源三种：看门狗发现长时间没数据、流报错、流正常结束。都走同一条路，
   /// 因为对用户来说没区别 —— 都是「麦克风不出声了」。
-  Future<void> _recoverMic(String reason) async {
+  ///
+  /// [free] 用于「流刚打开就结束」：那是首次激活音频会话失败，重开一条即可，
+  /// 不该占用 [MicHealth.maxRebuilds] 的预算，也不该在日志里冒充一次「重建」。
+  Future<void> _recoverMic(String reason, {bool free = false}) async {
     if (!mounted || !_micWanted || _saving || _micRebuilding) return;
     // 文件回退模式没有流可重建，交给 stop() 时整段识别。
     if (_fileMode) return;
 
-    if (!_micHealth.canRebuild(_micRebuilds)) {
+    if (!free && !_micHealth.canRebuild(_micRebuilds)) {
       // 连续救不回来：停止假装在录，让用户自己决定要不要继续。
       debugPrint('[listen] mic lost after $_micRebuilds rebuilds ($reason)');
+      unawaited(diagLog('listen: 麦放弃 reason=$reason 已重建=$_micRebuilds → 退到「已暂停」'));
       _micWanted = false;
       _stopWatchdog();
       unawaited(_pcmSub?.cancel());
@@ -986,9 +1347,14 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     }
 
     _micRebuilding = true;
-    _micRebuilds++;
-    _lastRebuildAt = DateTime.now();
-    debugPrint('[listen] mic recover #$_micRebuilds ($reason)');
+    if (!free) {
+      _micRebuilds++;
+      _lastRebuildAt = DateTime.now();
+    }
+    debugPrint('[listen] mic recover #$_micRebuilds ($reason) free=$free');
+    unawaited(diagLog(free
+        ? 'listen: 立即重开 reason=$reason'
+        : 'listen: 重建麦 #$_micRebuilds reason=$reason'));
     try {
       unawaited(_pcmSub?.cancel());
       _pcmSub = null;
@@ -996,11 +1362,15 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       try {
         await _rec.stop();
       } catch (_) {}
+      // 给 AVAudioSession 一点释放时间。stop 返回不等于系统已经把会话交还，
+      // 紧接着 startStream 会拿到一条「立刻就结束」的流（就是上面 done-fast 的成因）。
+      await Future<void>.delayed(const Duration(milliseconds: 120));
       if (await _startFreshStream()) {
         // `startStream` 不抛 ≠ 真有音频，探一小段把结论写进日志：
         // 下次再出现「自动停」，日志能直接区分「重建失败」还是「重建成功但没声音」。
         final live = await _probeAudio(const Duration(milliseconds: 800));
         debugPrint('[listen] mic recovered #$_micRebuilds live=$live');
+        unawaited(diagLog('listen: 重建麦结果 live=$live'));
         if (live) {
           // **救活了就把账销掉**。give-up 要防的是「怎么救都救不回来」，
           // 不是「救回来了但过一会儿又哑」—— 后者是播报/路由的正常副作用，
@@ -1183,11 +1553,19 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                               separatorBuilder: (_, _) => const SizedBox(height: 14),
                               itemBuilder: (_, i) {
                                 if (i >= _bubbles.length) {
+                                  // 这一句还在识别：`_partial` 是空串（占位），字要
+                                  // 1~2 秒才流出来。直接画空串就是一张空白卡片，
+                                  // 所以这里换成「识别中…」的弱色占位，并去掉喇叭。
+                                  final text = _partial!.trim();
+                                  final waiting = text.isEmpty;
                                   return ChatBubble(
-                                    src: _partial!,
+                                    src: waiting
+                                        ? context.t('listen.recognizing')
+                                        : _partial!,
                                     // 译文还没出来：留空由原型占位样式兜住，
                                     // 不要写「…」——那会被念成一句话。
                                     mt: '',
+                                    muted: waiting,
                                     onSpeak: null,
                                   );
                                 }
@@ -1196,6 +1574,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                                 final b = _bubbles[i];
                                 // 目标语是「仅文字」那 4 种时喇叭置灰，点击仍弹说明。
                                 final tgtLang = AppScope.of(context).langPair(AppRoutes.listen).$2;
+                                // 译文还在路上（先上屏的那一步）：没有可念的文本，
+                                // 喇叭必须哑掉 —— 否则点下去是拿空串去合成。
+                                final pending = b.mt.isEmpty;
                                 return ChatBubble(
                                   src: b.src,
                                   mt: b.mt,
@@ -1203,13 +1584,15 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                                   // 按 id 匹配播报状态：同一句出现两条时，
                                   // 只有真正在念的那条会变成波形。
                                   speakTag: b.id,
-                                  onSpeak: () => speakText(
-                                    context,
-                                    b.mt,
-                                    // 译文是目标语言，拉丁系靠这个提示才分得出 en/es/fr/it/pt。
-                                    lang: tgtLang,
-                                    tag: b.id,
-                                  ),
+                                  onSpeak: pending
+                                      ? null
+                                      : () => speakText(
+                                            context,
+                                            b.mt,
+                                            // 译文是目标语言，拉丁系靠这个提示才分得出 en/es/fr/it/pt。
+                                            lang: tgtLang,
+                                            tag: b.id,
+                                          ),
                                 );
                               },
                             ),
@@ -1239,7 +1622,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   String get _asrHintKey {
     if (_asrLoading) return 'listen.asrLoading';
     if (_asrReady) return 'listen.start';
-    return _asrIssue == 'broken' ? 'listen.asrBroken' : 'listen.asrMissing';
+    return switch (_asrIssue) {
+      'broken' => 'listen.asrBroken',
+      'failed' => 'listen.asrFailed',
+      _ => 'listen.asrMissing',
+    };
   }
 
 }

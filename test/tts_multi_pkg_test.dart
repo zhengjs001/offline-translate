@@ -53,14 +53,14 @@ void main() {
       final map = buildUiIdMap([
         _spec(id: 'asr.qwen3-asr-0.6b', kind: 'asr'),
         _spec(id: 'mt.qwen3-0.6b', kind: 'mt'),
-        _spec(id: 'mt.qwen3-1.7b', kind: 'mt'),
         _spec(id: 'tts.kokoro-zh', kind: 'tts', isDefault: true),
       ]);
 
       expect(map['asr'], 'asr.qwen3-asr-0.6b');
       expect(map['mt1'], 'mt.qwen3-0.6b');
-      expect(map['mt2'], 'mt.qwen3-1.7b');
-      expect(map.length, 4);
+      // 1.7B 已删除：index 里本来就没有它的包，不再有 mt2 别名。
+      expect(map.containsKey('mt2'), isFalse);
+      expect(map.length, 3);
     });
   });
 

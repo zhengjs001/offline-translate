@@ -132,4 +132,33 @@ void main() {
     expect(q.hasPending, isFalse);
     fake.releaseAll();
   });
+
+  group('超长译文截断（合成太慢会压住下一句的识别）', () {
+    test('超过上限只念前面一段，且截在标点上', () async {
+      final fake = _FakeSpeaker();
+      final q = ListenSpeak(fake.call);
+
+      // 120 字，第 60 字处有句号 —— 应截到句号，而不是硬切在第 100 字。
+      final head = '${'很' * 59}。';
+      final tail = '然' * 60;
+      q.submit('$head$tail', 'zh');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(fake.said.single, 'zh:$head',
+          reason: '截在句号上，别把词劈成两半');
+      fake.releaseAll();
+    });
+
+    test('上限以内的句子一个字都不动', () async {
+      final fake = _FakeSpeaker();
+      final q = ListenSpeak(fake.call);
+
+      final text = '${'好' * 99}。';
+      q.submit(text, 'zh');
+      await Future<void>.delayed(Duration.zero);
+
+      expect(fake.said.single, 'zh:$text');
+      fake.releaseAll();
+    });
+  });
 }

@@ -236,13 +236,11 @@ void main() {
   // ---------------------------------------------------------------------------
 
   testWidgets('TC-RS-07 点 ML Kit 整行：选中后滚动到语种列表', (tester) async {
-    await _pumpPage(tester, AppState());
-
-    // 先切到 Qwen，确保后面确实发生了引擎切换。
-    await tester.tap(find.text('ML Kit Translate').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Qwen3-0.6B').last);
-    await tester.pumpAndSettle();
+    // 先把引擎置为 Qwen（走 AppState，避免依赖「点选即切换」——整包没下好时
+    // 点选只会排队下载，不会立刻切），再验「点 ML Kit 整行会滚到语种列表」。
+    final state = AppState();
+    await state.setMtEngine(MtEngine.qwen3);
+    await _pumpPage(tester, state);
     expect(find.text('搜索语言名称或代码'), findsNothing);
 
     // 再点弹窗里 ML Kit 的整行空白（不是「按语种下载」按钮）。

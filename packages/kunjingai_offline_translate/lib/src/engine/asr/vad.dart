@@ -86,7 +86,12 @@ class VadSegmenter {
 
   /// 一句话（或一句话的尾巴）完成时回调。**在 [add]/[flush] 的调用栈里同步触发**，
   /// 所以回调里不要做重活，入队即可。
-  void Function(Float32List segment)? onSegment;
+  ///
+  /// [continued] 表示这一段**开头叠着上一段的尾巴**（软切 / 硬切留下的 [overlapMs]
+  /// 音频）。只有这种段才可能在切点上出现「同一个字被识别两遍」，文本层的去重
+  /// 必须据此放行 —— 自然停顿切出来的段没有重叠，两段前缀相同是用户真的重复说话，
+  /// 裁掉就是吞字（实测把「你要快速死，给我！」裁成「死，给我！」）。
+  void Function(Float32List segment, bool continued)? onSegment;
 
   int get _frameSamples => sampleRate * frameMs ~/ 1000;
   int get _hangoverFrames => math.max(1, hangoverMs ~/ frameMs);
@@ -109,6 +114,10 @@ class VadSegmenter {
   bool _inSpeech = false;
   int _voiceRun = 0;
   int _silenceRun = 0;
+
+  /// 当前这段的开头是不是上一段被切下来的尾巴（[overlapMs] 重叠）。
+  /// 收句时随 [onSegment] 一起交出去，让文本层知道「这里允许去重」。
+  bool _segHasOverlap = false;
 
   /// 当前句里「判定为语音」的样本数。
   ///
@@ -140,6 +149,48 @@ class VadSegmenter {
   /// 当前阈值（调试/测试用）。
   double get threshold => math.max(thresholdFloor, _noise * noiseFactor);
 
+  // ---- 诊断计数（12-09 加）----
+  //
+  // 「说了话但一个字都不出」有三条完全不同的成因：麦克风没开（根本没有帧）、
+  // 音频断流（帧停了）、灵敏度不够（有帧但 RMS 顶不到阈值 → 不切句）。
+  // 用户在界面上看到的都是「不说话」，靠猜永远分不清。这组计数每 10 秒落一行
+  // 日志，[peak] 与 [threshold] 一比就能定死是哪一条。
+  //
+  // 只是累加，没有内存分配，也不改变任何判定。
+  int _statFrames = 0;
+  double _statPeak = 0;
+  int _statVoicedFrames = 0;
+  int _statSegments = 0;
+  int _statDropped = 0;
+  /// 被丢弃的那一段里**最长**的有声时长（毫秒）。
+  ///
+  /// 只有计数没有长度，看到「弃=3」也判断不出是「用户真在说话但门槛太高」
+  /// 还是「咳嗽碰麦」—— 这两个的正确处理完全相反（前者该降门槛，后者该忽略）。
+  int _statDroppedMs = 0;
+
+  /// 观测窗口内的 VAD 统计（读取后调 [resetStats] 开下一个窗口）。
+  ({int frames, double peak, int voicedFrames, int segments, int dropped,
+    int droppedMs, double threshold, double noise}) get stats => (
+        frames: _statFrames,
+        peak: _statPeak,
+        voicedFrames: _statVoicedFrames,
+        segments: _statSegments,
+        dropped: _statDropped,
+        droppedMs: _statDroppedMs,
+        threshold: threshold,
+        noise: _noise,
+      );
+
+  /// 只清计数，**不动**噪声底与当前句 —— 观测不能影响判定。
+  void resetStats() {
+    _statFrames = 0;
+    _statPeak = 0;
+    _statVoicedFrames = 0;
+    _statSegments = 0;
+    _statDropped = 0;
+    _statDroppedMs = 0;
+  }
+
   /// 喂一段 16k 单声道样本（-1..1）。
   void add(Float32List chunk) {
     for (var i = 0; i < chunk.length; i++) {
@@ -170,6 +221,7 @@ class VadSegmenter {
     _silenceRun = 0;
     _voicedSamples = 0;
     _speechRms = 0;
+    _segHasOverlap = false;
   }
 
   /// 重置到初始状态（换一次录音会话时调用）。
@@ -183,6 +235,7 @@ class VadSegmenter {
     _noiseInit = false;
     _voicedSamples = 0;
     _speechRms = 0;
+    _segHasOverlap = false;
   }
 
   void _drainFrames({required bool flush}) {
@@ -215,6 +268,9 @@ class VadSegmenter {
     }
 
     final voice = rms > threshold;
+    _statFrames++;
+    if (rms > _statPeak) _statPeak = rms;
+    if (voice) _statVoicedFrames++;
 
     if (!_inSpeech) {
       if (voice) {
@@ -227,8 +283,13 @@ class VadSegmenter {
             ..addAll(_pre);
           _pre.clear();
           _seg.addAll(frame);
-          // 只把确认之后的帧计入语音样本，onset 帧可能只是起音瞬态。
-          _voicedSamples = frame.length;
+          // onset 的**全部**确认帧都要计入语音样本。
+          //
+          // 原来只算最后这一帧，等于把前面 onsetFrames-1 帧（默认 2 帧 = 40 ms）
+          // 白扔了。40 ms 看着少，但它正好卡在「短句到底算不算一句话」的门槛上：
+          // 一句 440 ms 的「你好」被记成 400 ms，再被句尾 trim 一扣就落到
+          // [minSpeechMs] 以下当噪声丢掉 —— 用户看到的就是「说了话，一个字没出」。
+          _voicedSamples = frame.length * onsetFrames;
           _speechRms = rms;
         } else {
           _pushPre(frame);
@@ -276,6 +337,8 @@ class VadSegmenter {
   /// 否则下一帧会被当句首重新做 onset 判定，中间那段白丢；同时把最后
   /// [overlapMs] 塞进新句的开头，避免切点上的字两边都听不全。
   void _closeSegment({bool force = false, bool continueSpeech = false}) {
+    // 这一段的开头是否叠着上一段的尾巴 —— 必须在重建 `_seg` 之前取。
+    final overlapped = _segHasOverlap;
     var end = _seg.length;
     if (!force) {
       // 只扣到「静音长度 − tailPad」为止，句尾留一点静音给 ASR 收尾。
@@ -286,7 +349,15 @@ class VadSegmenter {
     }
     if (end >= _minSamples && _voicedSamples >= _minSamples) {
       final seg = Float32List.fromList(_seg.sublist(0, end));
-      onSegment?.call(seg);
+      onSegment?.call(seg, overlapped);
+      _statSegments++;
+    } else {
+      // 收出来但太短：当噪声丢掉。这类是「说了半句、一个字都没出」的常见成因
+      // 之一，必须计数，否则用户问起来无从对账。同时记下有声时长，让日志能区分
+      // 「差一点（380 ms）」和「根本没有声（60 ms）」。
+      _statDropped++;
+      final voicedMs = _voicedSamples * 1000 ~/ sampleRate;
+      if (voicedMs > _statDroppedMs) _statDroppedMs = voicedMs;
     }
     if (continueSpeech) {
       final keep = math.min(_overlapSamples, _seg.length);
@@ -296,6 +367,7 @@ class VadSegmenter {
         ..addAll(tail);
       _voicedSamples = tail.length;
       _silenceRun = 0;
+      _segHasOverlap = keep > 0;
       return;
     }
     _seg.clear();
@@ -304,6 +376,7 @@ class VadSegmenter {
     _silenceRun = 0;
     _voicedSamples = 0;
     _speechRms = 0;
+    _segHasOverlap = false;
   }
 
   void _pushPre(List<double> frame) {

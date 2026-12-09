@@ -144,10 +144,10 @@ class FaceTurn {
   }
 
   static String _label(String code, bool isEn) {
-    final l = Languages.fallback.where((e) => e.code == code);
-    if (l.isEmpty) return code;
+    final l = Languages.byCode(code);
+    if (l == null) return code;
     // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.first.code == 'en') return l.first.en;
-    return isEn ? l.first.en : l.first.zh;
+    if (l.code == 'en') return l.en;
+    return isEn ? l.en : l.zh;
   }
 }

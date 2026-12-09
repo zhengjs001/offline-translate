@@ -59,7 +59,7 @@ void main() {
     final state = AppState()
       ..configureDeviceLimits(
         ramMb: ramMb,
-        minRamByUiId: const {'asr': 4500, 'tts': 5000, 'mt1': 4000, 'mt2': 8000},
+        minRamByUiId: const {'asr': 4500, 'tts': 5000, 'mt1': 4000},
       );
 
     await tester.pumpWidget(AppScope(
@@ -81,14 +81,23 @@ void main() {
     return state;
   }
 
-  testWidgets('低内存机型：ASR 与 MT 卡改口成「内存不足」，不再声称可运行', (tester) async {
+  testWidgets('低内存机型：ASR 与 ML Kit 卡改口成「内存不足」', (tester) async {
     await pumpResources(tester, ramMb: 2000); // 低于所有门槛
     await tester.pumpAndSettle();
 
     expect(find.text('可运行'), findsNothing,
         reason: '被门控拦下时不能还写着可运行');
-    expect(find.text('内存不足'), findsNWidgets(2),
-        reason: 'ASR 卡与 MT 卡各一处');
+    // ASR 卡与 MT 卡（当前选中 ML Kit）各一处。
+    expect(find.text('内存不足'), findsNWidgets(2));
+  });
+
+  testWidgets('低内存机型 + 选中 Qwen3：MT 卡写出门槛数字', (tester) async {
+    final state = await pumpResources(tester, ramMb: 2000);
+    await state.setMtEngine(MtEngine.qwen3);
+    await tester.pumpAndSettle();
+
+    // 整包才有「需 N GB」：只写「内存不足」用户不知道自己差多少（FR-5）。
+    expect(find.text('需 4 GB'), findsOneWidget, reason: 'mt1 门槛 4000 MB');
   });
 
   testWidgets('内存充足：仍显示「可运行」，不无谓地打成不可用', (tester) async {

@@ -797,6 +797,10 @@ class ModelDownloader {
     await _persist();
 
     if (complete) {
+      // 先清旧变体残留，再解压：同一个包 id 的档位变体共用 `<root>/<id>` 一个
+      // 目录（[dirFor] 只按 id 分），从 int8g 换到 int4 时旧权重不属于新清单，
+      // 没人认领也就没人删，两份权重会一起躺在盘里（实测多占 750 MB）。
+      await _pruneStaleGraphs(t);
       // 下完立刻解压（后台 isolate），让「准备中」发生在看不见的时候，
       // 而不是用户点进翻译页才卡 5~15 秒。失败这里不处理：引擎加载模型时
       // 还会再走一次 PackageUnpacker.ensure。
@@ -804,6 +808,35 @@ class ModelDownloader {
         PackageUnpacker.ensure(dirFor(t.id)).catchError((Object _) => 0),
       );
     }
+  }
+
+  /// 删掉上一次档位变体留在包目录里的 ONNX 图与权重。
+  ///
+  /// 只认 `model_int4.onnx` / `model_int8.onnx` 这两个已知族（含 `.data` /
+  /// `.xz` 后缀），**不做通用清理**：清单之外的其它文件可能是将来新增的词表、
+  /// 配置或解压清单（`_unpacked.json`），按「不在清单里就删」会一并误删。
+  ///
+  /// 失败一律吞掉 —— 这是收尾优化，删不掉最多多占点空间，不能让它把刚下完
+  /// 的包判成失败。
+  Future<void> _pruneStaleGraphs(DlTask t) async {
+    if (!t.isMultiFile || t.files.isEmpty) return;
+    final keep = {for (final f in t.files) f.path.split('/').last};
+    try {
+      final dir = dirFor(t.id);
+      if (!await dir.exists()) return;
+      await for (final e in dir.list(followLinks: false)) {
+        if (e is! File) continue;
+        final name = e.path.split('/').last;
+        if (keep.contains(name)) continue;
+        if (!RegExp(r'^model_int[48]\.onnx(\.data|\.xz)?$').hasMatch(name)) {
+          continue;
+        }
+        try {
+          await e.delete();
+          debugPrint('[dl] 清掉旧变体残留 $name（${t.id}）');
+        } catch (_) {}
+      }
+    } catch (_) {}
   }
 
   /// 下载单个文件：带「断流 → 续传重试」外壳。
