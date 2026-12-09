@@ -94,7 +94,7 @@
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-pkgs",
-          "ref": "0fef24e1fe29956b1b3fba74aa0c3c4a2f01ef1a"
+          "ref": "24f1cce8abcbbb2e246497967756a2ee55dd41b2"
         }
       },
       "manifest": "packages/mt/qwen3-0.6b-int4/1.0.0/manifest.json"

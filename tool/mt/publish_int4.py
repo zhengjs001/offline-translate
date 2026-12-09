@@ -51,6 +51,31 @@ def ensure_token() -> None:
     raise SystemExit("[FAIL] 找不到 MODELSCOPE_API_TOKEN")
 
 
+TEXT_SUFFIXES = (".json", ".jinja", ".txt")
+
+
+def normalize_newlines(path: str) -> None:
+    """把 CRLF 归一成 LF（原地改写）。
+
+    踩过的坑（2026-12-09 实机卡 99%）：Windows 上生成的 config.json /
+    chat_template.jinja 是 CRLF，本地按 CRLF 算的 size/sha256 进了 manifest，
+    而 ModelScope 存的是 LF 版本 —— 客户端每轮校验都判「大小不符」，删掉重下，
+    进度永远停在 99%，界面上还只是「不动了」。归一后再算哈希，清单才和服务端
+    真正的字节一致。
+    """
+    if not path.endswith(TEXT_SUFFIXES):
+        return
+    with open(path, "rb") as f:
+        raw = f.read()
+    if b"\r\n" not in raw:
+        return
+    fixed = raw.replace(b"\r\n", b"\n")
+    with open(path, "wb") as f:
+        f.write(fixed)
+    print(f"      [normalize] {os.path.basename(path)} CRLF→LF "
+          f"{len(raw)}→{len(fixed)} B")
+
+
 def sha256(path: str) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -76,6 +101,7 @@ def main() -> int:
         p = os.path.join(SRC, name)
         if not os.path.exists(p):
             raise SystemExit(f"[FAIL] 缺文件 {p}")
+        normalize_newlines(p)
         size = os.path.getsize(p)
         entries.append({"path": name, "size": size, "sha256": sha256(p)})
         print(f"      {name:28s} {size/2**20:8.1f} MiB  {entries[-1]['sha256'][:16]}…")

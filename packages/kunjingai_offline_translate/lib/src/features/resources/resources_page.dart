@@ -416,6 +416,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         // 两个、且已有选择器展示当前引擎，标签只会误导，故去掉。
                         SecHeader(title: context.t('res.mt')),
                         _mtSelect(p: p),
+                        _mtPackProgress(p: p),
                         const SizedBox(height: 12),
                         _engineCard(p: p),
                         const SizedBox(height: 28),
@@ -630,6 +631,34 @@ class _ResourcesPageState extends State<ResourcesPage> {
     );
   }
 
+  /// MT 段落下面常驻的「Qwen3 翻译整包」下载进度。
+  ///
+  /// 只在**没选中 Qwen3** 时显示：选中它的卡片里本来就有进度条，摆两处是重复。
+  ///
+  /// 存在的理由：整包 768 MB，选中态要等下载完才变（见 [_maybeApplyPendingMt]），
+  /// 中间那段既非选中、也别处看不到进度，用户会以为「点了没反应」；中途改主意
+  /// 选回 ML Kit 时它还在——下载归下载，切换的承诺已经撤销，两件事分开显示。
+  Widget _mtPackProgress({required Palette p}) {
+    if (_mt == 1) return const SizedBox.shrink();
+    final st = _state.status('mt1');
+    if (st != PkgStatus.downloading && st != PkgStatus.paused) return const SizedBox.shrink();
+    final pct = _state.progress('mt1').round();
+    return Container(
+      margin: const EdgeInsets.only(top: 10),
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+      decoration: BoxDecoration(
+        color: p.panel2,
+        border: Border.all(color: p.line),
+        borderRadius: BorderRadius.circular(14),
+      ),
+      child: PkgProgress(
+        progress: pct / 100,
+        pctText: '$pct%',
+        sizeText: context.t(st == PkgStatus.paused ? 'res.mtPackPaused' : 'res.mtPackDl'),
+      ),
+    );
+  }
+
   /// 原型 L1023-1030 居中 .dlg-mask；L2074-2081 mtStatusHtml 右侧为可点击 .lang-btn；
   /// L2123-2134：点行空白 / 按钮各有独立语义（按钮 e.stopPropagation）。
   void _showMtPicker(Palette p) {
@@ -803,12 +832,19 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Future<void> _chooseMt(int i) async {
     if (!mounted) return;
     final want = i == 0 ? MtEngine.mlkit : MtEngine.qwen3;
+    // 用户改主意（排队切 Qwen3 后又选回 ML Kit）：撤销「下完自动切换」。
+    // **不打断下载、也不弹任何提示** —— 整包进度一直挂在 MT 段落下面
+    // （见 [_mtPackProgress]），用户看得见它还在下；想停自己点暂停。
+    if (_pendingMtSwitch && want != MtEngine.qwen3) _pendingMtSwitch = false;
     if (want == MtEngine.qwen3) {
       // 闸 1 · 包就绪：整包没下好就切过去，用户会得到一个「已选中但翻不了」的
       // 状态。改成「先排队下载，下完自动生效」，比让他再点一次清楚。
+      //
+      // 这件事**不用 toast 喊一遍**：toast 只活 1.8 秒，用户改主意之后它还留在
+      // 屏幕上说「下完会自动切换」，就成了假话。改成把状态挂在 MT 段落里常驻
+      // （[_mtPackProgress]），撤销排队时它自己消失。
       if (_state.status('mt1') != PkgStatus.done) {
         _pendingMtSwitch = true;
-        showProtoToast(context, context.t('mt.downloadThenApply'));
         await _startMtDownload(1);
         return;
       }
