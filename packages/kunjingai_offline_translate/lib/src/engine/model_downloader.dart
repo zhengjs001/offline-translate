@@ -965,6 +965,12 @@ class ModelDownloader {
       } catch (_) {}
 
       NativeFileEvent? ev;
+      var lastProbe = DateTime.now();
+      // 探测间隔取 stallTimeout 的三分之一（下限 1 s，上限 10 s）：判死之前
+      // 至少探过两次，又不至于把通道刷爆。生产值 30 s → 每 10 s 一次。
+      final probeEvery = Duration(
+        milliseconds: (stallTimeout.inMilliseconds ~/ 3).clamp(1000, 10000),
+      );
       while (ev == null) {
         ev = await Future.any<NativeFileEvent?>([
           waiter.future,
@@ -974,28 +980,46 @@ class ModelDownloader {
           ),
         ]);
         if (ev != null) break;
-        if (!runner.cancelled && !runner.paused) {
-          // 原生这条链路**没有断流超时**（见 [stallTimeout] 的注释：那一套只在
-          // `HttpClient` 路线里）。后台会话默认资源超时 7 天，系统「有网但不动」
-          // 时既不完成也不报错，事件永远不来 —— 12-10 现场就是同一个文件
-          // 100% 卡在 7%（36 MB / 528 MB），界面、日志、状态全都静止。
-          // 所以这里自己当看门狗：字节停止增长超过 [stallTimeout] 就认为死了。
-          if (DateTime.now().difference(lastMoveAt) > stallTimeout) {
-            break;
-          }
-          continue;
+        if (runner.cancelled || runner.paused) {
+          await bg.cancel(ids: [nid]);
+          await sub.cancel();
+          t.state = runner.paused ? DlState.paused : DlState.idle;
+          // 原生分片随系统临时文件一起丢，进度只剩前面已完整的那些文件。
+          t.receivedBytes = baseBytes;
+          t.error = null;
+          if (runner.cancelled) t.interrupted = false;
+          _emit(t);
+          await _persist();
+          return false;
         }
 
-        await bg.cancel(ids: [nid]);
-        await sub.cancel();
-        t.state = runner.paused ? DlState.paused : DlState.idle;
-        // 原生分片随系统临时文件一起丢，进度只剩前面已完整的那些文件。
-        t.receivedBytes = baseBytes;
-        t.error = null;
-        if (runner.cancelled) t.interrupted = false;
-        _emit(t);
-        await _persist();
-        return false;
+        // 原生这条链路**没有断流超时**（见 [stallTimeout] 的注释：那一套只在
+        // `HttpClient` 路线里）。后台会话默认资源超时 7 天，系统「有网但不动」
+        // 时既不完成也不报错，事件永远不来 —— 12-10 现场就是同一个文件卡在
+        // 7%（36 MB / 528 MB），界面、日志、状态全都静止。
+        //
+        // 判死之前先向原生对一次真值：App 在后台时 Dart 整个被冻住，事件处理
+        // 不到，`lastMoveAt` 会假性过期 —— 只凭它判死会把一条健康的下载误杀。
+        // 每 5 s 拉一次 `bgState`（原生那边的真实字节数），它涨了就说明还活着。
+        if (DateTime.now().difference(lastProbe) >= probeEvery) {
+          lastProbe = DateTime.now();
+          try {
+            final snap = await bg.snapshot();
+            final tasks = (snap['nativeTasks'] as List?) ?? const [];
+            bg.drainWaiters(tasks);
+            for (final raw in tasks) {
+              if (raw is! Map || '${raw['id']}' != nid) continue;
+              final d = (raw['done'] as num?)?.toInt() ?? 0;
+              if (d > lastDone) {
+                lastDone = d;
+                lastMoveAt = DateTime.now();
+              }
+            }
+          } catch (_) {
+            // 拉不到真值就当它没动，交给 stallTimeout 判。
+          }
+        }
+        if (DateTime.now().difference(lastMoveAt) > stallTimeout) break;
       }
       await sub.cancel();
 
