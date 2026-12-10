@@ -782,14 +782,34 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   /// 所以那边仍然必须接耳机。**不要把两页的播报门控「对齐」**。
   /// [tag] 是这条气泡的身份（行下标；[_rows] 只追加不删除，所以稳定）。
   /// 不传的话同屏出现两行一样的译文会一起亮成波形。
+  /// 自动播报的失败提示**每个语种只弹一次**（和听译页同一口径）。
+  ///
+  /// 面对面场景里用户往往是「把手机递给对方」的那一方，屏幕被转过去了，
+  /// 不弹提示的话双方都以为「就是没声音」，没人知道该去装发音人。
+  final Set<String> _speakWarnedLangs = <String>{};
+
   Future<void> _autoSpeak(String text, String lang, Object tag) async {
     if (text.isEmpty || text == '—') return;
     if (!mounted) return;
-    // 4 种仅文字语种（th/ms/tl/fa）没有合成引擎：直接跳过，不进 TtsService
-    // 白等 1~2s。文字已经落在屏幕上，对话成立；喇叭禁用态在气泡旁标出来。
+    // 2 种仅文字语种（tl/fa）+ 安卓上的 th/ms 没有合成路径：直接跳过，
+    // 不进 TtsService 白等 1~2s。文字已经落在屏幕上，对话成立；
+    // 喇叭禁用态在气泡旁标出来。
     if (!canSpeakLang(lang)) return;
     try {
-      await TtsService.instance.speak(text, lang: lang, tag: tag);
+      final r = await TtsService.instance.speak(text, lang: lang, tag: tag);
+      if (!mounted) return;
+      final String? key = switch (r) {
+        TtsOutcome.noModel => 'toast.ttsMissing',
+        TtsOutcome.noMemory => 'toast.ttsNoMemory',
+        TtsOutcome.noVoice => 'toast.ttsNoVoice',
+        TtsOutcome.unsupported => 'toast.ttsUnsupported',
+        TtsOutcome.failed => 'toast.ttsFail',
+        _ => null,
+      };
+      if (key == null) return;
+      final primary = lang.contains('-') ? lang.split('-').first : lang.toLowerCase();
+      if (!_speakWarnedLangs.add(primary)) return;
+      showProtoToast(context, context.t(key));
     } catch (_) {
       // 播报失败不该影响对话，文字已经在屏幕上了。
     }

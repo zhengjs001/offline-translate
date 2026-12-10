@@ -288,6 +288,7 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         when (call.method) {
             "hasGms" -> result.success(hasGms())
             "totalRamMb" -> result.success(totalRamMb())
+            "memInfo" -> result.success(memInfo())
             "rxBytes" -> result.success(TrafficStats.getTotalRxBytes())
             "freeBytes" -> result.success(freeBytes())
             "online" -> result.success(isOnline())
@@ -335,6 +336,33 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         val info = ActivityManager.MemoryInfo()
         am.getMemoryInfo(info)
         return (info.totalMem / (1024 * 1024)).toInt()
+    }
+
+    /**
+     * 整机可用内存与 LMK 阈值（MB），给 TTS 的「还剩多少」判定用。
+     *
+     * iOS 那边问的是 `phys_footprint`（我用了多少），安卓没有等价物：
+     * `Debug.MemoryInfo.totalPss` 只算已触碰的页，mmap 进来还没落页的模型文件
+     * 不算，于是「模型装下了但一跑就被杀」这种失败它预测不到。真正决定会不会
+     * 被杀的是 kernel 自己：`availMem` 逼近 `threshold` 就触发 LMK。
+     *
+     * **`availMem` 是全系统的，不是本进程的** —— 其它 App 占得多，本 App 的预算
+     * 就小，这正是我们要的语义（和 iOS 的整机比例门槛同一个思路）。
+     *
+     * 返回 null 表示读不到；Dart 侧按「放行」处理，不锁死功能。
+     */
+    private fun memInfo(): Map<String, Int>? = try {
+        val am = appContext.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val info = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(info)
+        mapOf(
+            "totalMb" to (info.totalMem / (1024 * 1024)).toInt(),
+            "availMb" to (info.availMem / (1024 * 1024)).toInt(),
+            "thresholdMb" to (info.threshold / (1024 * 1024)).toInt(),
+            "lowMemory" to if (info.lowMemory) 1 else 0,
+        )
+    } catch (_: Exception) {
+        null
     }
 
     /**

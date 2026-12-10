@@ -512,19 +512,31 @@ class AppState extends ChangeNotifier {
   /// 返回的是 **UI id** 而不是包 id：`_pkgs` 的键来自 `buildUiIdMap` 的 key，
   /// 合包后那里只有 `tts`（`default: true` 那条接管别名），写 `tts.all` 会永远
   /// 查不到、导致外语播报被静默判成「未就绪」。
-  /// - 不支持的 27 种 → 空集。空集**不等于**「可以播」，所以 [canSpeakLang] 会
+  /// - 不支持的 29 种 → 空集。空集**不等于**「可以播」，所以 [canSpeakLang] 会
   ///   单独把「不支持」判成 false，避免调用方只看到「依赖已满足」就放行。
-  Set<String> requiredForLang(String lang) => switch (ttsRouteFor(lang)) {
+  /// - [TtsRoute.system] → 也是空集，但含义相反：**真的不需要任何包**。系统
+  ///   发音人在系统进程里，App 不装任何资源。两者的区别由 [canSpeakLang] 按
+  ///   路由判，不靠集合是否为空 —— 这正是当初留的那个坑，别再踩一遍。
+  Set<String> requiredForLang(String lang) => switch (resolveTtsRoute(lang)) {
         TtsRoute.zh => const {'tts'},
         TtsRoute.multi => const {'tts'},
+        TtsRoute.system => const {},
         TtsRoute.unsupported => const {},
       };
 
-  /// 该语种现在能不能播（包已就绪且语种本身被支持）。
+  /// 该语种现在能不能播（路由支持 + 机型放行 + 包已就绪）。
   ///
   /// 注意 `_pkgs` 里可能没有这个 key（index 没配这个包）—— 那种情况视为「未就绪」，
   /// 否则会放行到一个永远不会出声的路径上。
   bool canSpeakLang(String lang) {
+    final route = resolveTtsRoute(lang);
+    // 系统发音人不需要资源包，只问本机装没装这个语种的声音。
+    if (route == TtsRoute.system) return true;
+    if (route == TtsRoute.unsupported) return false;
+    // 整机内存不够（安卓 < 5 GB，从 index 的 `tts.all.minDeviceRamMb` 来）：
+    // 一条也不给播。喇叭置灰比「点了必崩」诚实 —— 4 GB 机上 ASR + MT 之后
+    // 已经放不下任何一台神经 TTS。
+    if (!canRun('tts')) return false;
     final need = requiredForLang(lang);
     if (need.isEmpty) return false;
     return need.every((id) => _pkgs[id] == PkgStatus.done);

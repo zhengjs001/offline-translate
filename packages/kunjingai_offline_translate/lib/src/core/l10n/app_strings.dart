@@ -156,6 +156,9 @@ class AppStrings {
     // 自建取景（形态 1）：框里变成实时画面后的几句状态文案。
     'camera.starting': '正在启动相机…',
     'camera.exitFraming': '退出取景',
+    // 取景态叠在九宫格上的一行引导：提醒用户把要识别的文字压在参考线上，
+    // 别对着空白或斜角拍（OCR 最容易空结果的就是这两种）。
+    'camera.framingHint': '文字对准参考线',
     'camera.permTitle': '相机权限未开启',
     'camera.permBody': '去系统设置里允许「译了么」使用相机，再回来拍摄',
     'camera.permGo': '去设置',
@@ -338,6 +341,7 @@ class AppStrings {
     'toast.ttsMissing': '请先下载 TTS 资源包',
     'toast.fileMode': '实时识别不可用，将整段识别（说完请点暂停）',
     'toast.ttsNoMemory': '内存不足，这句只显示文字',
+    'toast.ttsNoVoice': '系统未安装该语种发音人，仅显示文字',
     'toast.ttsLoading': '正在加载语音引擎…',
     'toast.ttsUnsupported': '该语种暂不支持语音播报',
     'toast.ttsTextOnly': '该语言仅支持文字，暂不支持语音播报',
@@ -527,6 +531,7 @@ class AppStrings {
     'camera.save': 'Save',
     'camera.starting': 'Starting camera…',
     'camera.exitFraming': 'Exit',
+    'camera.framingHint': 'Align text with the guide lines',
     'camera.permTitle': 'Camera permission is off',
     'camera.permBody': 'Allow camera access for this app in Settings, then come back',
     'camera.permGo': 'Settings',
@@ -704,6 +709,7 @@ class AppStrings {
     'toast.ttsMissing': 'Download the TTS package first',
     'toast.fileMode': 'Live captioning unavailable — full clip is recognized after you pause',
     'toast.ttsNoMemory': 'Not enough memory — showing text only',
+    'toast.ttsNoVoice': 'No system voice for this language — text only',
     'toast.ttsLoading': 'Loading speech engine…',
     'toast.ttsUnsupported': 'Speech is not available for this language',
     'toast.ttsTextOnly': 'Text only — voice playback is not available for this language',

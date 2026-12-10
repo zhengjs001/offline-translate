@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/core/device_tier.dart';
 import 'package:kunjingai_offline_translate/src/core/languages.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/system_tts.dart';
 import 'package:kunjingai_offline_translate/src/engine/tts/tts_router.dart';
 
 /// 语种 → 引擎路由回归（方案 B §2.1）。
@@ -34,6 +36,68 @@ void main() {
       expect(ttsRouteFor(null), TtsRoute.unsupported);
       expect(ttsRouteFor(''), TtsRoute.unsupported);
       expect(ttsRouteFor('xx'), TtsRoute.unsupported);
+    });
+  });
+
+  group('resolveTtsRoute（叠加平台与已装发音人）', () {
+    tearDown(() {
+      SystemTts.debugReset();
+      DeviceProbe.debugSetCachedRamMb(null);
+    });
+
+    test('安卓：没有发音人通道，th / ms 一路判不支持', () {
+      SystemTts.debugPlatformOverride = false;
+      SystemTts.debugSetVoiceLangs({'th-th', 'ms-my'}); // 即使塞了也读不到
+      expect(resolveTtsRoute('th'), TtsRoute.unsupported);
+      expect(resolveTtsRoute('ms'), TtsRoute.unsupported);
+      // 有模型的照旧走神经引擎
+      expect(resolveTtsRoute('en'), TtsRoute.multi);
+      expect(resolveTtsRoute('zh'), TtsRoute.zh);
+    });
+
+    test('iOS：装了发音人就第一层命中，连中文也不建神经会话', () {
+      SystemTts.debugPlatformOverride = true;
+      SystemTts.debugSetVoiceLangs({'th-th', 'ms-my', 'en-us', 'zh-cn'});
+      // kIosPreferSystemVoice 决定这一层：它要是被改成 false，这里会全变回
+      // multi / zh —— 那正是「音色优先」与「零内存优先」的分水岭。
+      expect(resolveTtsRoute('th'), TtsRoute.system);
+      expect(resolveTtsRoute('en'), TtsRoute.system);
+      expect(resolveTtsRoute('zh'), TtsRoute.system);
+      // 没发音人且没模型：tl / fa 依旧不支持
+      expect(resolveTtsRoute('tl'), TtsRoute.unsupported);
+      expect(resolveTtsRoute('fa'), TtsRoute.unsupported);
+    });
+
+    test('iOS：没装发音人就退回神经引擎，不假装能播', () {
+      SystemTts.debugPlatformOverride = true;
+      SystemTts.debugSetVoiceLangs({});
+      expect(resolveTtsRoute('en'), TtsRoute.multi);
+      expect(resolveTtsRoute('zh'), TtsRoute.zh);
+      expect(resolveTtsRoute('th'), TtsRoute.unsupported);
+    });
+
+    test('发音人还没探测完时：不许命中 system 路由', () {
+      SystemTts.debugPlatformOverride = true;
+      // 不调用 debugSetVoiceLangs —— _probed 仍是 false
+      expect(SystemTts.isProbed, isFalse);
+      expect(resolveTtsRoute('en'), TtsRoute.multi);
+      expect(resolveTtsRoute('th'), TtsRoute.unsupported);
+    });
+
+    test('安卓小内存机（< 5 GB）一条神经 TTS 都不给播', () {
+      SystemTts.debugPlatformOverride = false;
+      DeviceProbe.debugSetCachedRamMb(3800); // 标称 4 GB 机实测值
+      expect(resolveTtsRoute('zh'), TtsRoute.unsupported);
+      expect(resolveTtsRoute('en'), TtsRoute.unsupported);
+      // 6 GB 机照旧
+      DeviceProbe.debugSetCachedRamMb(5600);
+      expect(resolveTtsRoute('en'), TtsRoute.multi);
+    });
+
+    test('探不到整机内存时放行（不能因为量不到就锁死功能）', () {
+      SystemTts.debugPlatformOverride = false;
+      DeviceProbe.debugSetCachedRamMb(null);
+      expect(resolveTtsRoute('en'), TtsRoute.multi);
     });
   });
 

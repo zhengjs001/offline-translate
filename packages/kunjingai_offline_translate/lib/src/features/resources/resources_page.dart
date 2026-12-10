@@ -409,7 +409,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         // 一次下载、一张卡、一条进度。路由仍是自动的（中文走 Kokoro、其余
                         // 走 Supertonic，用户不选引擎），所以不该再摆两张卡各下一次。
                         SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kTtsModel),
-                        _fixedCard(p: p, id: 'tts', meta: [
+                        // `runsUiId: 'tts'` —— 这张卡也要过整机内存门槛：
+                        // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时按钮置灰、
+                        // 第三格写「需 5 GB」。不给下 517 MB 的包，比下完发现
+                        // 一句都念不出来好。iOS 走系统发音人的语种本来不需要这个包，
+                        // 门槛仍按 index 折算（5000 × 0.6 = 3000），不会误伤 4 GB 的 iPhone。
+                        _fixedCard(p: p, id: 'tts', runsUiId: 'tts', meta: [
                           ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
                         ]),
                         // 曾经挂「三选一」小标签（ML Kit / 0.6B / 1.7B）。1.7B 删掉后只剩
@@ -433,13 +438,20 @@ class _ResourcesPageState extends State<ResourcesPage> {
   }
 
   /// [runsUiId] 非空时，第三格那句能力声明（如「可运行」）随机型档位变化：
-  /// 真被 `canRun` 拦下就改口成「内存不足」。
+  /// 真被 `canRun` 拦下就改口成「内存不足」，能算出门槛就写「需 N GB」。
   ///
   /// 为什么必须改：那句「可运行」是 l10n 里的静态文案，与门控无关。低内存机型上
   /// 会出现同一张卡一边写「可运行」、一边点下载弹「设备内存不足」——iOS 3779
   /// 撞安卓口径门槛时就是这么互相打脸（见 `DeviceInfo.canUse` 的平台折算）。
+  ///
+  /// 为什么还要写出门槛：只说「内存不足」，用户不知道差多少、该换什么机器；
+  /// 写「需 5 GB」他至少知道「这台 4 GB 的不行」。值来自 index（`ramNeedMb`
+  /// 内部折算平台口径），不在文案里写死 —— 包换版本时数字要跟着变。
   Widget _fixedCard({required Palette p, required String id, required List<(String, String)> meta, String? runsUiId}) {
     final blocked = runsUiId != null && !_state.canRun(runsUiId);
+    // 只有 TTS 卡写出门槛数字（13-语音播报方案 §二）：ASR / MT 的文案沿用原型
+    // 「内存不足」，改它们的措辞属于另一个需求，混在一次改动里会打乱既有用例。
+    final needMb = blocked && id == 'tts' ? _state.ramNeedMb(runsUiId!) : 0;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(Tokens.r)),
@@ -450,13 +462,24 @@ class _ResourcesPageState extends State<ResourcesPage> {
           Row(
             children: [
               for (final m in meta) ...[
-                Expanded(child: _metaCell(b: m.$1, i: blocked && m == meta.last ? 'res.notRunnable' : m.$2, p: p)),
+                Expanded(
+                  child: _metaCell(
+                    b: m.$1,
+                    i: blocked && m == meta.last
+                        ? (needMb > 0 ? 'res.needRam' : 'res.notRunnable')
+                        : m.$2,
+                    rawI: blocked && m == meta.last && needMb > 0
+                        ? context.t('res.needRam', {'need': _gb(needMb)})
+                        : null,
+                    p: p,
+                  ),
+                ),
                 if (m != meta.last) const SizedBox(width: 8),
               ],
             ],
           ),
           const SizedBox(height: 12),
-          _pkgActions(p: p, id: id),
+          _pkgActions(p: p, id: id, blocked: blocked),
         ],
       ),
     );
@@ -537,11 +560,18 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
   }
 
-  Widget _pkgActions({required Palette p, required String id}) {
+  Widget _pkgActions({required Palette p, required String id, bool blocked = false}) {
     final status = _state.status(id);
     if (status == PkgStatus.idle) {
       return Row(children: [
-        _Btn(label: context.t('res.download'), icon: 'download', primary: true, p: p, onTap: () => _startPkg(id)),
+        _Btn(
+          label: context.t('res.download'),
+          icon: 'download',
+          primary: true,
+          enabled: !blocked,
+          p: p,
+          onTap: () => _startPkg(id),
+        ),
       ]);
     }
     if (status == PkgStatus.downloading || status == PkgStatus.paused) {

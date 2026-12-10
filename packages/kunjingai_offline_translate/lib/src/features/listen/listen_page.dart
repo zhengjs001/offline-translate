@@ -268,7 +268,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 现在改成引擎层的一把全局推理闸（`InferGate`）：ASR / MT / TTS 同一时刻
     // 只跑一路，ASR 优先级最高。这里只管提交，排不排队由闸决定。
     final r = await TtsService.instance.speak(text, lang: lang, tag: tag);
-    _warnOnce(r);
+    _warnOnce(r, lang);
     // `speak` 在**开始播放**时就返回了，不等念完。这句不等，下一句一提交就会
     // 直接打断当前这句（同一个 AudioPlayer，play 会先 stop），用户听到的是
     // 每句只念半个字。所以这里等到真的念完再让队列取下一句。
@@ -299,26 +299,33 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     }
   }
 
-  /// 自动播报的失败提示只弹一次。
+  /// 自动播报的失败提示**每个语种只弹一次**。
   ///
   /// 自动播报最大的坑是**静默失败**：资源包没下、目标语种没有可用引擎 ——
   /// 全都表现为「识别翻译都正常，就是没声音」，用户完全
   /// 无从判断该去修什么。手动喇叭按钮会弹 toast，自动路径没人点按钮，就得
   /// 自己说一次；但不能每句都弹（一场会几十句，屏幕会被 toast 糊满）。
-  bool _speakWarned = false;
+  ///
+  /// 按语种记账而不是一个总开关：一场会里换过一次语言对（中→英，中→泰），
+  /// 用总开关的话泰语没声音这件事永远没人告诉用户 —— 而它恰恰是能修的
+  /// （去系统设置装发音人）。
+  final Set<String> _speakWarnedLangs = <String>{};
 
-  void _warnOnce(TtsOutcome r) {
-    if (_speakWarned || !mounted) return;
+  void _warnOnce(TtsOutcome r, String lang) {
+    if (!mounted) return;
     final String? key = switch (r) {
       TtsOutcome.noModel => 'toast.ttsMissing',
       // 包在、只是这台机器同时跑 ASR + MT + TTS 放不下：说「请先下载」等于骗人。
       TtsOutcome.noMemory => 'toast.ttsNoMemory',
+      // 本机没装该语种的系统发音人：内存够、包也在，用户去系统设置就能修。
+      TtsOutcome.noVoice => 'toast.ttsNoVoice',
       TtsOutcome.unsupported => 'toast.ttsUnsupported',
       TtsOutcome.failed => 'toast.ttsFail',
       _ => null,
     };
     if (key == null) return;
-    _speakWarned = true;
+    final primary = lang.contains('-') ? lang.split('-').first : lang.toLowerCase();
+    if (!_speakWarnedLangs.add(primary)) return;
     _toast(context.t(key));
   }
 

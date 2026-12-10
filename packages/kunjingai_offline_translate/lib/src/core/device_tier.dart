@@ -4,6 +4,14 @@ import 'package:flutter/services.dart';
 /// 机型档位（03 §7.2 / §13.5：按内存过滤包、MT 档位短路）。
 enum DeviceTier { low, mid, high }
 
+/// 安卓神经 TTS 的整机内存门槛（MB，kernel 预留后的口径）。
+///
+/// 真源是 index 里 `tts.all.minDeviceRamMb = 5000`，这个常量只是给
+/// [resolveTtsRoute] 用的同步副本 —— 那个函数在 build 期被调用，不能 await
+/// 读 index。两边改动必须同步：index 调门槛而这里没调，界面就会放行到一台
+/// 注定播放失败的机器上。
+const int kNeuroTtsMinRamMb = 5000;
+
 class DeviceInfo {
   final int ramMb;
   const DeviceInfo(this.ramMb);
@@ -53,13 +61,48 @@ class DeviceInfo {
 class DeviceProbe {
   static const _channel = MethodChannel('kunjingai/system');
 
+  /// 上次读到的整机内存（MB）。同一次进程里物理内存不会变，读一次就够。
+  ///
+  /// 为什么放在这里而不是各调用点自己缓存：`resolveTtsRoute` 是**同步**函数
+  /// （build 期要判喇叭灰不灰），没法 await 通道；它只能读这个缓存。启动时
+  /// 资源页 / `configureDeviceLimits` 都会走一次 [totalRamMb]，缓存自然就有了。
+  static int? _cachedRamMb;
+  static int? get cachedTotalRamMb => _cachedRamMb;
+
+  @visibleForTesting
+  static void debugSetCachedRamMb(int? mb) => _cachedRamMb = mb;
+
   /// 读取总内存（MB）。探测失败返回 null —— 调用方必须按「放行」处理，
   /// 不能因为拿不到内存就把功能锁死（老 ROM / 通道异常都可能失败）。
   static Future<int?> totalRamMb() async {
     try {
-      return await _channel
+      final v = await _channel
           .invokeMethod<int>('totalRamMb')
           .timeout(const Duration(seconds: 2));
+      if (v != null && v > 0) _cachedRamMb = v;
+      return v;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 安卓整机可用内存与 LMK 阈值（MB）。**只用于「还剩多少」型判定**。
+  ///
+  /// 为什么不用 `Debug.MemoryInfo.totalPss` 代替 iOS 的 `phys_footprint`：
+  /// - PSS 是本进程**已触碰**的内存，mmap 进来但没落页的模型文件不计；
+  /// - iOS 的闸门问「我用了多少」，安卓真正会杀你的是 kernel 的 LMK，
+  ///   它看的是整机剩余与 `threshold` 的关系 —— 判据必须跟杀人机制一致。
+  ///
+  /// 读不到（非安卓 / 老 ROM / 通道异常）返回 null，调用方按「放行」处理。
+  static Future<({int availMb, int thresholdMb})?> androidMemInfo() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>('memInfo')
+          .timeout(const Duration(seconds: 2));
+      final avail = m?['availMb'];
+      final thr = m?['thresholdMb'];
+      if (avail is! int || thr is! int) return null;
+      return (availMb: avail, thresholdMb: thr);
     } catch (_) {
       return null;
     }

@@ -21,16 +21,19 @@ import 'l10n/app_strings.dart';
 /// 同一屏可能出现两段一模一样的译文（同传里用户常把同一句说两遍），
 /// 不传就会两条一起亮、一起禁点。
 
-/// 该语种在端侧能不能播报。
+/// 该语种在**这台设备**上能不能播报。
 ///
-/// 语音场景收窄到 28 种后，其中 4 种（th/ms/tl/fa）只出文字、没有合成引擎。
-/// 这些语种走 [TtsService.speak] 会先加载 1~2s 再静默失败 —— 自动播报不该
-/// 付这段无谓的等待，手动点则给明确文案。统一走这里判，别在各页各写一遍。
+/// 语音场景收窄到 28 种后，其中 2 种（tl/fa）任何平台都只出文字；`th`/`ms`
+/// 则**看平台**——iOS 有系统发音人能念，安卓没有路径。所以这里不能只查
+/// [Languages.voiceTextOnly]（那是静态表），必须走 [resolveTtsRoute]。
+///
+/// 不判的话，`th` 在安卓上会先加载 1~2 s 再静默失败 —— 自动播报不该付这段
+/// 无谓的等待，手动点则给明确文案。统一走这里判，别在各页各写一遍。
 bool canSpeakLang(String? lang) {
   if (lang == null || lang.isEmpty) return false;
   final primary = lang.contains('-') ? lang.split('-').first : lang.toLowerCase();
   if (Languages.voiceTextOnly.contains(primary)) return false;
-  return ttsRouteFor(primary) != TtsRoute.unsupported;
+  return resolveTtsRoute(primary) != TtsRoute.unsupported;
 }
 
 Future<TtsOutcome> speakText(
@@ -74,8 +77,14 @@ Future<TtsOutcome> speakText(
 
   // 首次播报要先建 ONNX 会话（1~3s），这段时间屏幕上什么都没有，
   // 用户会以为按钮坏了。先给一句「正在加载」，再进合成。
+  //
+  // 走系统发音人的不用等：原生那头是个常驻的 synthesizer，首字约 100 ms，
+  // 弹「正在加载语音引擎」反而让用户以为卡了。而且这句话会把「系统发音人
+  // 不需要资源包」这件事说反 —— 没装包也能出声，别吓人。
   final cold = !TtsService.instance.isReady;
-  if (cold) showProtoToast(context, context.t('toast.ttsLoading'));
+  if (cold && resolveTtsRoute(l) != TtsRoute.system) {
+    showProtoToast(context, context.t('toast.ttsLoading'));
+  }
 
   final outcome = await TtsService.instance.speak(content, lang: l, tag: tag);
   if (!context.mounted) return outcome;
@@ -90,6 +99,10 @@ Future<TtsOutcome> speakText(
     case TtsOutcome.noMemory:
       // 包没问题，是进程里放不下第三台引擎：明确说「没声」，别引导去下载。
       showProtoToast(context, context.t('toast.ttsNoMemory'));
+    case TtsOutcome.noVoice:
+      // 这台设备没装这个语种的系统发音人。**不能**说「内存不足」（用户会去清
+      // 后台），也**不能**说「暂不支持」（其实是能修的）。
+      showProtoToast(context, context.t('toast.ttsNoVoice'));
     case TtsOutcome.unsupported:
       showProtoToast(context, context.t('toast.ttsUnsupported'));
     case TtsOutcome.failed:

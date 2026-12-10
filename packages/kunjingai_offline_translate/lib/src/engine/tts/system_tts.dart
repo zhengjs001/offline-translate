@@ -1,21 +1,29 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 /// 系统发音人（iOS `AVSpeechSynthesizer` / 安卓 `TextToSpeech`）的 Dart 侧门面。
 ///
-/// 用途只有一个：**神经网络 TTS 放不下内存时的兜底**。跑在系统进程里，
-/// 对本进程零内存成本，代价是音色与韵律差一档。
+/// 用途有两个：
+/// - **没有神经语音的语种**（28 种语音语种里的 th / ms）在 iOS 上用它朗读；
+/// - **神经网络 TTS 放不下内存时**的兜底。跑在系统进程里，对本进程零内存
+///   成本，代价是音色与韵律差一档。
 ///
 /// 通道 `kunjingai/systts`：
-/// - `available` → bool
-/// - `speak {text, lang, rate}` → int（本次播报的代号）
+/// - `available` → bool（通道是否存在）
+/// - `voices` → `List<String>`（**本机已安装**的发音人语言码）
+/// - `speak {text, lang, rate}` → int：>0 本次播报代号；-1 = 没有该语种发音人；0 = 没播起来
 /// - `stop` → nil
 /// - 原生 → Dart：`onDone {gen, cancelled}`，播完或被打断时回调
 ///
-/// **安卓侧暂未实现**：这个方法在安卓上抛 `MissingPluginException`，
-/// [isAvailable] 返回 false，调用方按「放不下就只显示文字」回落 —— 与加这个
-/// 通道之前的行为完全一致，不会引入新问题。
+/// **安卓侧暂未实现**：通道在安卓上抛 `MissingPluginException`，
+/// [platformSupported] 直接判 false，调用方按「只显示文字」回落 —— 与加这个
+/// 通道之前的行为完全一致，不会引入新问题。真要做也得先确认各家 ROM 自带
+/// TTS 引擎的语种覆盖（国产 ROM 常见只有中英），否则界面标签同样会撒谎。
 class SystemTts {
   static const _ch = MethodChannel('kunjingai/systts');
+
+  /// 原生「拿不到该语种发音人」的返回码，与 `SystemTts.swift` 里的 `-1` 对齐。
+  static const int noVoice = -1;
 
   /// 一次性探测结果。通道不存在（桌面 / 安卓 / 单测）时永久置 false，
   /// 免得每句播报都白跑一次通道往返（约 1 ms，但在每句的路径上）。
@@ -23,8 +31,46 @@ class SystemTts {
   static bool _hooked = false;
   static void Function()? _onDone;
 
+  /// 本机已安装的发音人语言码（小写 BCP-47 全码，如 `th-th` / `zh-cn`）。
+  static Set<String> _voiceLangs = const <String>{};
+  static bool _probed = false;
+  static Future<Set<String>>? _probing;
+
+  /// 单测 / 预览用：强制假定平台，绕过 `defaultTargetPlatform`。
+  @visibleForTesting
+  static bool? debugPlatformOverride;
+
+  /// 这个平台能不能走系统发音人。**只有 iOS**：安卓通道没实现。
+  ///
+  /// 用 [defaultTargetPlatform] 而不是 `dart:io` 的 `Platform`：后者在 web
+  /// 上编译期就不存在，而这个 SDK 需要能编到 web 预览。
+  static bool get platformSupported =>
+      debugPlatformOverride ?? (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS);
+
+  /// 探测跑完了没有。**没跑完时调用方一律按「不支持」处理** —— 宁可少承诺，
+  /// 也不能先贴一个「iOS 系统发音」的标签，再被用户点出一片静音。
+  static bool get isProbed => _probed;
+
+  static Set<String> get cachedVoiceLangs => _voiceLangs;
+
+  @visibleForTesting
+  static void debugSetVoiceLangs(Set<String>? langs) {
+    _probed = true;
+    _voiceLangs = {for (final l in langs ?? const <String>[]) l.toLowerCase()};
+  }
+
+  @visibleForTesting
+  static void debugReset() {
+    _unsupported = false;
+    _probed = false;
+    _voiceLangs = const <String>{};
+    _probing = null;
+    debugPlatformOverride = null;
+  }
+
   static Future<bool> isAvailable() async {
     if (_unsupported) return false;
+    if (!platformSupported) return false;
     try {
       final ok = await _ch.invokeMethod<bool>('available');
       _hook();
@@ -37,6 +83,59 @@ class SystemTts {
       _unsupported = true;
       return false;
     }
+  }
+
+  /// 本机装有哪些语言的发音人。结果缓存；[refresh] 用于用户去系统设置装完
+  /// 发音人回来时重新取一次（一次通道往返，<1 ms）。
+  ///
+  /// 并发调用共用同一个 Future：App 启动预热一次，语言列表弹层打开时可能
+  /// 再问一次，不该跑两遍通道。
+  static Future<Set<String>> voiceLangs({bool refresh = false}) {
+    if (!refresh && _probed) return Future.value(_voiceLangs);
+    final pending = _probing;
+    if (!refresh && pending != null) return pending;
+    final f = _probe();
+    _probing = f;
+    return f;
+  }
+
+  static Future<Set<String>> _probe() async {
+    if (_unsupported || !platformSupported) {
+      _probed = true;
+      return _voiceLangs;
+    }
+    try {
+      final list = await _ch.invokeListMethod<String>('voices') ?? const <String>[];
+      _voiceLangs = {for (final l in list) l.toLowerCase()};
+      _probed = true;
+      _hook();
+    } on MissingPluginException {
+      _unsupported = true;
+      _probed = true;
+    } catch (_) {
+      // 通道偶发异常不永久否定：下次 refresh 还能再试。
+      _probed = true;
+    } finally {
+      _probing = null;
+    }
+    return _voiceLangs;
+  }
+
+  /// 这台设备现在能不能用系统发音人念 [lang]。
+  ///
+  /// 读 [voiceLangs] 的缓存，**同步**判定：`canSpeakLang` 一类的门控在构建期
+  /// 调用，不能 await。缓存空就等于不能。
+  static bool canSpeak(String? lang) {
+    if (lang == null || lang.isEmpty) return false;
+    if (!platformSupported || !_probed) return false;
+    final l = lang.toLowerCase();
+    if (_voiceLangs.contains(l)) return true;
+    // `zh` / `zh-CN` / `zh-Hans` 都要能命中已装的 `zh-cn`。
+    final base = l.split('-').first;
+    for (final v in _voiceLangs) {
+      if (v == base || v.startsWith('$base-')) return true;
+    }
+    return false;
   }
 
   /// 原生回报「播完了」。同一时刻只有一个播报，所以回调不需要排队。
@@ -54,20 +153,23 @@ class SystemTts {
     });
   }
 
-  /// 开始播报。返回 false 表示没播起来（通道缺失、发音人不可用、空文本）。
+  /// 开始播报。返回值就是原生代号：
+  /// - `> 0`：播起来了，`onDone` 会带回同一个号；
+  /// - [noVoice]：该语种在这台设备上没有发音人（用户只能读文字）；
+  /// - `0`：通道异常 / 参数无效，没播起来。
   ///
   /// [rate] 是 0~1 的抽象语速（iOS 默认 0.5），不是字/分钟。
-  static Future<bool> speak(String text, {required String lang, double rate = 0.5}) async {
-    if (text.trim().isEmpty) return false;
+  static Future<int> speak(String text, {required String lang, double rate = 0.5}) async {
+    if (text.trim().isEmpty) return 0;
     try {
       final id = await _ch.invokeMethod<int>('speak', {
         'text': text,
         'lang': lang,
         'rate': rate,
       });
-      return (id ?? 0) > 0;
+      return id ?? 0;
     } catch (_) {
-      return false;
+      return 0;
     }
   }
 
