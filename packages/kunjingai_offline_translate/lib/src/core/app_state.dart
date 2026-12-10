@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../api/kunjingai_platform.dart';
 import '../engine/model_downloader.dart';
 import '../engine/asr/asr_service.dart';
 import '../engine/mt/legacy_mt_pack.dart';
@@ -885,7 +886,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// 必装资源包是否全部就绪（不含 MT —— MT 是三选一的引擎选择）。
-  bool get resourcesReady => packagesReady(requiredPkgIds);
+  ///
+  /// iOS 不计 tts：系统发音人用不上神经包、资源页也不显示那张卡（Q6），
+  /// 若把 tts 算进来，iOS 上永远等不到「全部下载完成」提示。
+  bool get resourcesReady =>
+      packagesReady(isIOS ? requiredPkgIds.where((id) => id != 'tts').toSet() : requiredPkgIds);
 
   /// 指定资源包是否全部就绪（资源门控按屏取子集，见 AppNav.resNeeds）。
   ///
@@ -1239,6 +1244,19 @@ class AppState extends ChangeNotifier {
   void markEnteredResViaGate() => _enteredResViaGate = true;
   void clearEnteredResViaGate() => _enteredResViaGate = false;
 
+  /// iOS 走系统发音人（AVSpeechSynthesizer），神经 TTS 包用不上、资源页也不显示
+  /// （15 号文档 Q6）。判定统一走 KunjingAiPlatform.isIOS（可测试注入）。
+  bool get isIOS => KunjingAiPlatform.isIOS;
+
+  /// 测试专用：直接把某个包推到指定状态，用于精确构造门控场景
+  /// （门控依赖「哪个包缺、MT 处于 idle/dl/paused 哪态」，公开 API 只能粗粒度模拟）。
+  @visibleForTesting
+  void setPkgStatusForTest(String id, PkgStatus status) {
+    _pkgs[id] = status;
+    _progress[id] = status == PkgStatus.done ? 100 : 0;
+    notifyListeners();
+  }
+
   /// 开始下载。返回 false 表示被拦下：`lastDownloadBlock` 说明原因
   /// （`ram` 机型档位不足 / `source` 该包没有配置下载源，如仓库仍是占位符）。
   ///
@@ -1298,7 +1316,10 @@ class AppState extends ChangeNotifier {
   /// downloading 不重复启动（[startDownload] 也拦着）；done 无需再动。
   void batchDownload() {
     // 只批量下载必装包；MT 是引擎选择，等用户选定再下。
+    // iOS 跳过 tts：系统发音人不需要神经包（Q6），资源页也不显示那张卡，
+    // 若照下会产生一个用户永远看不到、也无法在界面控制的隐藏下载任务。
     for (final id in requiredPkgIds) {
+      if (id == 'tts' && isIOS) continue;
       switch (_pkgs[id]) {
         case PkgStatus.idle:
           startDownload(id);
@@ -1516,8 +1537,11 @@ class AppState extends ChangeNotifier {
   /// 测试辅助：一键置为「已连接 + 资源就绪」，跳过门控。
   void prepareReady() {
     _deviceConnected = true;
-    // 只把必装包置为完成：MT 保持原状，避免改变资源页引擎卡的既有呈现。
-    for (final id in requiredPkgIds) {
+    // 全部资源就绪：asr / tts + MT 整包。
+    // 2026-12-10 起 MT 是四页翻译的唯一引擎，也是资源门控的必需依赖（15 号文档），
+    // prepareReady 的语义是「两道门控都过、四页都能进」，若 MT 仍 idle 则文字/拍照
+    // 会被新门控拦下，与这个方法名的承诺不符。iOS 的 tts 包虽然用不上，置 done 也无害。
+    for (final id in {...requiredPkgIds, 'mt1'}) {
       _pkgs[id] = PkgStatus.done;
       _progress[id] = 100;
     }

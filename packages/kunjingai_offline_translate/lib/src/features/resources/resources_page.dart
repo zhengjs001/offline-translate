@@ -254,15 +254,20 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         // 中文（Kokoro）与 31 语种（Supertonic-3）已合包成一个 `tts.all`：
                         // 一次下载、一张卡、一条进度。路由仍是自动的（中文走 Kokoro、其余
                         // 走 Supertonic，用户不选引擎），所以不该再摆两张卡各下一次。
-                        SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kTtsModel),
-                        // `runsUiId: 'tts'` —— 这张卡也要过整机内存门槛：
-                        // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时按钮置灰、
-                        // 第三格写「需 5 GB」。不给下 517 MB 的包，比下完发现
-                        // 一句都念不出来好。iOS 走系统发音人的语种本来不需要这个包，
-                        // 门槛仍按 index 折算（5000 × 0.6 = 3000），不会误伤 4 GB 的 iPhone。
-                        _fixedCard(p: p, id: 'tts', runsUiId: 'tts', meta: [
-                          ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
-                        ]),
+                        //
+                        // Q6（15 号文档）：iOS 第一层 TTS 路由就命中系统发音人，
+                        // 这个 517 MB 的神经包在 iOS 上用不上 → 整张卡（含小节标题）不显示。
+                        // 安卓照常显示、照常下载。
+                        if (!_state.isIOS) ...[
+                          SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kTtsModel),
+                          // `runsUiId: 'tts'` —— 这张卡也要过整机内存门槛：
+                          // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时按钮置灰、
+                          // 第三格写「需 5 GB」。不给下 517 MB 的包，比下完发现
+                          // 一句都念不出来好。
+                          _fixedCard(p: p, id: 'tts', runsUiId: 'tts', meta: [
+                            ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
+                          ]),
+                        ],
                         // 2026-12-10 起 MT 只剩 Qwen3-0.6B int4 单档：
                         // 不再有引擎选择器，也不再有 ML Kit 按语种下载列表。
                         SecHeader(title: context.t('res.mt')),

@@ -416,29 +416,30 @@ void main() {
     expect(find.text('添加设备'), findsNothing, reason: '已经离开首页，进到听译页');
   });
 
-  testWidgets('W8 门控：文字翻译按引擎自检放行，不再被「资源未下载」拦截', (tester) async {
-    await pumpPhone(tester);
+  testWidgets('W8 门控：MT + TTS 就绪后文字翻译放行，不再被资源门控拦截', (tester) async {
+    // 2026-12-10 起 Android 文字页依赖 MT + TTS 整包（15 号文档），两者就绪才放行。
+    final state = AppState()..prepareReady();
+    await pumpPhone(tester, state: state);
 
     await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
-    // 文字翻译依赖的是翻译引擎，不是 asr/tts 包；硬按「全部包 done」卡门控，
-    // 会让无 GMS 机型永远进不去（也永远看不到引擎降级提示）。
-    expect(find.text('离线资源未下载'), findsNothing);
-    expect(find.byType(TextField), findsOneWidget, reason: '应直接进入文字翻译页');
+    expect(find.text('翻译模型未下载'), findsNothing);
+    expect(find.byType(TextField), findsOneWidget, reason: 'MT 就绪应直接进入文字翻译页');
 
     // 冲掉可能残留的 toast 定时器
     await tester.pump(const Duration(milliseconds: 2000));
   });
 
-  testWidgets('W8 门控：听译仍按资源包拦截（asr + tts 未下载）', (tester) async {
+  testWidgets('W8 门控：听译仍按资源包拦截（MT / asr / tts 未下载）', (tester) async {
     // 只连设备、不 prepareReady：包保持 idle，才测得到资源门控
     final state = AppState()..connectDevice();
     await pumpPhone(tester, state: state);
 
     await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
-    expect(find.text('离线资源未下载'), findsOneWidget);
-    expect(find.text('去下载'), findsOneWidget);
+    // 2026-12-10 起门控文案按缺口选：缺 MT + tts，弹合并文案（15 号文档 §4.4）
+    expect(find.text('翻译模型未下载'), findsOneWidget);
+    expect(find.text('去资源包'), findsOneWidget);
   });
 
   testWidgets('白噪音页 10 场景与定时四档', (tester) async {
@@ -667,7 +668,7 @@ void main() {
   });
 
   testWidgets('文字翻译：切换「翻译中…」时按钮不变宽，清空不被挤走', (tester) async {
-    await pumpPhone(tester);
+    await pumpPhone(tester, state: AppState()..prepareReady());
     await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), '你好');
