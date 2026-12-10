@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
-import '../engine/mlkit_engine.dart';
 import '../engine/translator_engine.dart';
 import 'lang_retry_queue.dart';
 import 'network_probe.dart';
@@ -225,10 +224,9 @@ class LangDownloadHub {
     _notify();
     try {
       if (!await engine.isAvailable()) {
-        // 把「整台设备不可用」摊开来说：没装 GMS 只能换方案，装了但不应答
-        // 还能让用户去更新 Google Play 服务 —— 两者处置完全不同。
-        final e = engine;
-        _block = e is MlkitTranslatorEngine ? e.blockReason : null;
+        // 单引擎时代不再区分厂商通道故障：整包没就绪由 AppState 引导下载，
+        // 这里只把探测标记为「未通过」，不伪造一个厂商专属原因。
+        _block = null;
         return;
       }
       _probed = true;

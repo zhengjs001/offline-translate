@@ -235,29 +235,15 @@ void main() {
   // 页面层：TC-RS-07 / 检查更新
   // ---------------------------------------------------------------------------
 
-  testWidgets('TC-RS-07 点 ML Kit 整行：选中后滚动到语种列表', (tester) async {
-    // 先把引擎置为 Qwen（走 AppState，避免依赖「点选即切换」——整包没下好时
-    // 点选只会排队下载，不会立刻切），再验「点 ML Kit 整行会滚到语种列表」。
+  testWidgets('TC-RS-07 资源页不再有引擎选择器与按语种下载', (tester) async {
     final state = AppState();
-    await state.setMtEngine(MtEngine.qwen3);
     await _pumpPage(tester, state);
+
+    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('选择翻译引擎'), findsNothing);
+    expect(find.text('ML Kit Translate'), findsNothing);
     expect(find.text('搜索语言名称或代码'), findsNothing);
-
-    // 再点弹窗里 ML Kit 的整行空白（不是「按语种下载」按钮）。
-    await tester.tap(find.text('Qwen3-0.6B').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('ML Kit Translate').last);
-    await tester.pumpAndSettle();
-
-    expect(find.text('搜索语言名称或代码'), findsOneWidget);
-    // SingleChildScrollView 未显式传 controller 时 widget.controller 为 null，
-    // 真正的滚动位置在 Scrollable 上。
-    final scrollable = tester.widget<Scrollable>(find.byType(Scrollable).first);
-    expect(scrollable.controller?.offset ?? 0, greaterThan(0), reason: '整行点击应滚动到语种列表');
-    // 选 Qwen 时触发了桩进度 AppState._ensureTicker（350ms × 20 次），
-    // 先让它跑到 done 自行取消，否则测试结束会报 pending timer。
-    await tester.pump(const Duration(seconds: 8));
-    await _drainToast(tester);
+    expect(find.text('按语种下载'), findsNothing);
   });
 
   testWidgets('检查更新：校验损坏时给出明确提示', (tester) async {
@@ -335,61 +321,16 @@ void main() {
     await _drainToast(tester);
   });
 
-  testWidgets('TC-RS-21/22 语种模型被清理后退回下载态', (tester) async {
+  testWidgets('资源页不再有按语种下载入口（方案 14）', (tester) async {
     final state = AppState();
     addTearDown(state.dispose);
     final engine = _FakeEngine()..modelDownloaded = true;
     await _pumpPage(tester, state, engine: engine);
 
-    // 走「按语种下载」触发探测，59 个语种应有已下载态与「检查更新」。
-    await tester.tap(find.text('ML Kit Translate').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('mt-lang-btn-langs')));
-    await tester.pumpAndSettle();
-    final before = find.text('检查更新').evaluate().length;
-    expect(before, greaterThan(0));
-
-    // 模拟模型被 GMS 清理：重查返回 false。
-    engine.modelDownloaded = false;
-    await tester.tap(find.text('检查更新').first);
-    await tester.pump();
-
-    expect(find.text('本地文件缺失，请重新下载'), findsOneWidget);
-    expect(find.text('检查更新').evaluate().length, before - 1,
-        reason: '该语种应退回可重新下载态');
-    await _drainToast(tester);
-  });
-
-  testWidgets('TC-RS-23 已下载的语种：进页面就显示已下载，不用先点一键下载全部', (tester) async {
-    final state = AppState();
-    addTearDown(state.dispose);
-    final engine = _FakeEngine()..modelDownloaded = true;
-    await _pumpPage(tester, state, engine: engine);
-
-    // 真机反馈的 bug：语种其实已经下过了，重新打开资源页却满屏「下载」按钮，
-    // 用户以为没下成功反复点。根因是探测只在「一键下载全部」里跑。
-    // 进页面（探针走 postFrame）就该把已下载态渲染出来。
-    expect(find.text('已下载'), findsWidgets, reason: '已下载语种应直接标已下载');
-    expect(find.text('检查更新'), findsWidgets, reason: '已下载语种的操作按钮是「检查更新」');
-  });
-
-  testWidgets('TC-RS-24 全部语种已装时，一键下载全部直接提示且不重下', (tester) async {
-    final state = AppState();
-    addTearDown(state.dispose);
-    final engine = _FakeEngine()..modelDownloaded = true;
-    await _pumpPage(tester, state, engine: engine);
-
-    // 资源页加了多语种 TTS 卡后，「一键下载全部」落到首屏之外，先滚进视口再点。
-    final batch = find.text('一键下载全部');
-    await tester.scrollUntilVisible(batch, 300,
-        scrollable: find.byType(Scrollable).first);
-    await tester.pumpAndSettle();
-    await tester.tap(batch);
-    await tester.pumpAndSettle();
-
-    expect(find.text('所有语种都已下载'), findsOneWidget);
-    // 探测是权威快照：全部已装 → todo 为空，不能把 59 个语种再下一遍。
-    expect(find.textContaining('下载中'), findsNothing, reason: '不该起批量下载');
-    await _drainToast(tester);
+    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('搜索语言名称或代码'), findsNothing);
+    expect(find.text('按语种下载'), findsNothing);
+    expect(find.text('一键下载全部'), findsNothing);
+    expect(find.text('选择翻译引擎'), findsNothing);
   });
 }

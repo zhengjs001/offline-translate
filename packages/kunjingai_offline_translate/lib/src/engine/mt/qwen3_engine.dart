@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
@@ -58,7 +57,7 @@ class Qwen3MtEngine {
     return null;
   }
 
-  /// 仅用于自检页 / 日志的体量参考（768 MB 档），不参与任何判定。
+  /// 仅用于自检页 / 日志的体量参考（int4 约 542 MB），不参与任何判定。
   static const int approxBytes = 767926131;
 
   static const int _imEnd = 151645;

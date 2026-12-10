@@ -128,7 +128,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   AudioRecorder get _rec => _recorder ??= AudioRecorder();
 
   /// 翻译引擎**恒为 ML Kit**，不跟用户选择走 —— 本页要同时常驻 ASR
-  /// （1.05 GB），再叠 Qwen3 的 781 MB 会直接被 jetsam 杀掉闪退。
+  /// （1.05 GB），再叠 Qwen3 int4 的约 542 MB 会明显推高 jetsam 风险。
   /// 详见 [AppState.voiceTranslatorEngine]。语种也因此恒为 ASR 的 28 种。
   TranslatorEngine? _mtRef;
   TranslatorEngine get _mt => _mtRef ??= AppScope.of(context).voiceTranslatorEngine;

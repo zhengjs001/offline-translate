@@ -42,7 +42,7 @@ class _TextPageState extends State<TextPage> {
   /// W7：真实引擎与管线。
   ///
   /// **不再自己 new、也不再在页面销毁时 dispose**：引擎现在由 `AppState` 按用户
-  /// 选择统一持有（ML Kit / Qwen3 二选一），页面各建一个会让 Qwen3 的 768 MB
+  /// 选择统一持有（唯一 Qwen3 int4），页面各建一个会让 Qwen3 的 542 MB
   /// 被四份实例叠起来。`widget.engine` 仍是最优先的注入口（测试用）。
   TranslatorEngine? _engineRef;
   TranslatorEngine get _engine =>
@@ -135,10 +135,9 @@ class _TextPageState extends State<TextPage> {
         await showMissingLangDialog(context, r.missingLang ?? pair.$2);
         return;
       }
-      // 选中 Qwen3 但整包用不了：那不是「设备不支持离线」，是包没下好/坏了，
-      // 引导去资源页下整包（弹窗里说了 768 MB 与可暂停）。
-      if (r.failure == TranslateFailure.engineUnavailable &&
-          AppScope.of(context).selectedMtEngine == MtEngine.qwen3) {
+      // 唯一的翻译引擎就是 Qwen3 整包：用不了只可能是包没下好/坏了，
+      // 引导去资源页（弹窗里写了约 542 MB 与可暂停），不再有引擎回退。
+      if (r.failure == TranslateFailure.engineUnavailable) {
         await showMissingMtPackDialog(context);
         return;
       }

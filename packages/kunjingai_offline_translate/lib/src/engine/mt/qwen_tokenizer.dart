@@ -17,7 +17,7 @@ import 'package:unorm_dart/unorm_dart.dart' as unorm;
 /// 2. **NFC 归一化**：`tokenizer.json` 的 normalizer 是 NFC。中文标点、法德
 ///    重音字符在 NFD 输入下字节不同，会落到完全不同的 token 上。
 /// 3. **解析不经过 `jsonDecode`**：11 MB 的 JSON 会展开成几十万个临时对象，
-///    在 4 GB 机型上叠加 768 MB 模型时会把峰值推过 jetsam 线。这里用顺序扫描
+///    在 4 GB 机型上叠加 542 MB 模型时会把峰值推高，这里用顺序扫描
 ///    只取 `vocab` / `merges` / `added_tokens` 三块，峰值只有几张表的体量。
 /// 4. **`added_tokens` 必须当原子 token**：`<|im_start|>` / `<|im_end|>` /
 ///    `<think>` / `</think>` 这些 id（151643~151668）不在 `vocab` 里，而是单独

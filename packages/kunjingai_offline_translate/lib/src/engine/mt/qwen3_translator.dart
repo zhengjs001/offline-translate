@@ -11,7 +11,7 @@ import 'qwen3_engine.dart';
 
 /// 把 [Qwen3MtEngine] 接成 `TranslatorEngine`（四个翻译页只认这个接口）。
 ///
-/// **进程内单例**：0.6B int8 常驻约 768 MB，四个页面各 new 一个就是 3 GB，
+/// **进程内单例**：0.6B int4 常驻约 542 MB，四个页面各 new 一个就是 2 GB 多，
 /// 低内存机型立刻被 jetsam 杀掉。由 `AppState.translatorEngine` 持有唯一实例。
 ///
 /// 与 ML Kit 的语义差异：
@@ -57,7 +57,7 @@ class Qwen3TranslatorEngine with MtEngineMeta implements TranslatorEngine {
   Future<void> _load() async {
     _loading = true;
     try {
-      // 先把 ASR 的 1.05 GB 还回去，再 mmap 这 781 MB。
+      // 先把 ASR 的 1.05 GB 还回去，再 mmap 这约 542 MB。
       //
       // **顺序是硬要求**：反过来的话，两份大内存会同时在册，那一刻就超了
       // jetsam 线，进程被 SIGKILL —— 根本没机会执行释放。

@@ -609,9 +609,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         // 缺语种模型：弹窗点名缺哪个语言并直接可下（与文字页同一套口径）。
         if (r.failure == TranslateFailure.modelMissing) {
           unawaited(showMissingLangDialog(context, r.missingLang ?? pair.$2));
-        } else if (r.failure == TranslateFailure.engineUnavailable &&
-            AppScope.of(context).selectedMtEngine == MtEngine.qwen3) {
-          // 选中整包引擎却没加载起来：去资源页下 768 MB 的整包，别提示「设备不支持」。
+        } else if (r.failure == TranslateFailure.engineUnavailable) {
+          // 唯一的翻译引擎没加载起来：去资源页下约 542 MB 的整包，
+          // 别提示「设备不支持」—— 那会误导用户去换手机。
           unawaited(showMissingMtPackDialog(context));
         } else {
           showProtoToast(context, _failureText(r.failure));

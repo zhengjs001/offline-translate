@@ -152,39 +152,19 @@ void main() {
     expect(labelBottom, lessThan(844 - 34));
   });
 
-  testWidgets('资源页 MT 选中卡 1:1：按语种下载角标与说明文案', (tester) async {
+  testWidgets('资源页 MT 只有 Qwen3 int4 整包卡', (tester) async {
     await pumpPhone(tester);
 
     await tester.tap(find.text('资源包').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('按语种下载'), findsOneWidget);
-    expect(find.text('已选'), findsNothing);
+    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('按语种下载'), findsNothing);
+    expect(find.text('选择翻译引擎'), findsNothing);
     expect(
-      find.text('日常可用；非英语经英语中转；无 GMS 国产机型可能拉不到包。'),
+      find.text('单一 int4 整包，支持 119 种语言；长尾小语种质量一般，不可按语种拆包。'),
       findsOneWidget,
     );
-  });
-
-  testWidgets('MT 选择弹窗右侧是可点击按钮而非灰字（原型 mtStatusHtml）', (tester) async {
-    await pumpPhone(tester);
-
-    await tester.tap(find.text('资源包').first);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('ML Kit Translate').first);
-    await tester.pumpAndSettle();
-
-    expect(find.text('选择翻译引擎'), findsOneWidget);
-    // 原型 L2076：google 行为 .lang-btn「按语种下载」按钮。
-    expect(find.byKey(const ValueKey('mt-lang-btn-langs')), findsOneWidget);
-    // 原型 L2080：qwen idle 行为 primary「下载」按钮（带 download 图标），不是灰字 Text。
-    expect(find.byKey(const ValueKey('mt-lang-btn-1')), findsOneWidget);
-    // 1.7B 已删除：第三行及其按钮不应再出现。
-    expect(find.byKey(const ValueKey('mt-lang-btn-2')), findsNothing);
-    expect(find.text('Qwen3-1.7B'), findsNothing);
-    // 按钮高度 34（原型 .lang-btn height:34px），而非纯文本行。
-    final btn = tester.widget<Container>(find.byKey(const ValueKey('mt-lang-btn-1')));
-    expect(btn.constraints?.maxHeight, 34);
   });
 
   testWidgets('我的页语种弹窗有透明 Material 祖先，避免黄线', (tester) async {
@@ -536,7 +516,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('选择源语言'), findsOneWidget);
-    expect(find.text('共 ${Languages.available().length} 种'), findsOneWidget);
+    expect(find.text('共 ${Languages.forEngine("qwen3").length} 种'), findsOneWidget);
     expect(find.text('英语'), findsWidgets); // 列表项
   });
 

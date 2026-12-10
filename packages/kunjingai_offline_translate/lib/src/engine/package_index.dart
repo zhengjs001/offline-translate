@@ -186,8 +186,8 @@ DlTask? buildTask(PackageSpec spec, RepositoryResolver resolver, {String? sha256
 /// - `asr` 只有一个包，沿用旧别名 `asr`；
 /// - `tts` 里 `default: true` 的那条接管旧别名 `tts`（保持既有页面对 `tts` 的引用
 ///   与 [requiredPkgIds] 不变）。现在中文与多语种已经合包成 `tts.all`，只剩这一条；
-/// - `mt` 只有一个整包（`mt.qwen3-0.6b`，按机型分 int4 / int8g / int8 三个档位），
-///   统一映射成旧别名 `mt1`。1.7B 已删除：index 里从来没有它的下载源。
+/// - `mt` 只有一个整包（`mt.qwen3-0.6b`，现只保留 int4 单档），
+///   统一映射成旧别名 `mt1`。1.7B / int8 / int8g 均已删除：index 里不再有它们的下载源。
 Map<String, String> buildUiIdMap(List<PackageSpec> specs) {
   final out = <String, String>{};
   for (final spec in specs) {

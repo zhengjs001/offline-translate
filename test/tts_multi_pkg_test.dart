@@ -113,6 +113,26 @@ void main() {
       expect(specs.firstWhere((s) => s.id == 'tts.all').totalBytes, 450848695);
     });
 
+    test('MT 整包只保留 int4 单档（无 int8 / int8g）', () {
+      final mt = specs.where((s) => s.kind == 'mt').toList();
+      expect(mt.length, 1, reason: 'Qwen3 整包只应有一条定义');
+      final spec = mt.single;
+      expect(spec.id, 'mt.qwen3-0.6b');
+      expect(spec.variant, 'int4');
+      expect(spec.isDefault, isTrue);
+      expect(spec.ramMbMax, isNull, reason: '单档不需要机型上界');
+      expect(spec.minDeviceRamMb, 3000);
+      expect(spec.totalBytes, 541837272);
+      expect(spec.manifestPath, contains('qwen3-0.6b-int4'));
+      for (final ram in [3000, 3683, 4096, 6000, 8000]) {
+        expect(
+          resolveVariants(specs, ramMb: ram).where((s) => s.kind == 'mt').single.variant,
+          'int4',
+          reason: 'ram=$ram 仍必须拿 int4',
+        );
+      }
+    });
+
     test('解析成 idMap 后 UI 包只剩 asr / tts / mt1', () {
       final map = buildUiIdMap(resolveVariants(specs, ramMb: 6000));
       expect(map.keys.toSet(), {'asr', 'tts', 'mt1'});
