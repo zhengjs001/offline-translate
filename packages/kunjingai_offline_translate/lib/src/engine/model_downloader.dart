@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/diag.dart';
 import '../core/download_foreground.dart';
 import 'native_bg_transfer.dart';
 import 'package_manifest.dart';
@@ -767,6 +768,12 @@ class ModelDownloader {
         continue;
       }
 
+      // 每个文件开下前落一行：出问题时能一眼看出「卡在哪个文件、多大」，
+      // 不用再猜是 tokenizer 还是那张 528 MB 的权重。
+      unawaited(diagLog(
+        'dl: 取 ${f.path} ${(f.size / 1048576).toStringAsFixed(0)}MB '
+        '（累计 ${completed ~/ 1048576}/${t.totalBytes ~/ 1048576}MB）',
+      ));
       final ok = _bg != null
           ? await _downloadOneFileNative(t, f, finalFile, runner, baseBytes: completed)
           : await _downloadOneFile(t, f, part, finalFile, runner, baseBytes: completed);
@@ -921,7 +928,15 @@ class ModelDownloader {
       // **必须先预约再投递**：下完的同一毫秒事件就可能回来，后订阅会漏，
       // 表现就是「文件下好了、界面永远停在 0%」。
       final waiter = bg.expect(nid);
+      // 停滞判定的锚点：原生只在 `didWriteData` 时推事件，所以「最后一次字节
+      // 增长的时刻」就等于「最后一次有网络数据」。它不涨 = 这条连接已经不动了。
+      var lastMoveAt = DateTime.now();
+      var lastDone = -1;
       final sub = bg.events.where((e) => e.id == nid).listen((e) {
+        if (e.done > lastDone) {
+          lastDone = e.done;
+          lastMoveAt = DateTime.now();
+        }
         final done = baseBytes + e.done;
         if (done <= t.receivedBytes) return;
         t.receivedBytes =
@@ -959,7 +974,17 @@ class ModelDownloader {
           ),
         ]);
         if (ev != null) break;
-        if (!runner.cancelled && !runner.paused) continue;
+        if (!runner.cancelled && !runner.paused) {
+          // 原生这条链路**没有断流超时**（见 [stallTimeout] 的注释：那一套只在
+          // `HttpClient` 路线里）。后台会话默认资源超时 7 天，系统「有网但不动」
+          // 时既不完成也不报错，事件永远不来 —— 12-10 现场就是同一个文件
+          // 100% 卡在 7%（36 MB / 528 MB），界面、日志、状态全都静止。
+          // 所以这里自己当看门狗：字节停止增长超过 [stallTimeout] 就认为死了。
+          if (DateTime.now().difference(lastMoveAt) > stallTimeout) {
+            break;
+          }
+          continue;
+        }
 
         await bg.cancel(ids: [nid]);
         await sub.cancel();
@@ -973,6 +998,36 @@ class ModelDownloader {
         return false;
       }
       await sub.cancel();
+
+      if (ev == null) {
+        await bg.cancel(ids: [nid]);
+        // 原生那条连接上的字节全会作废（后台会话只写目标文件，没有 `.part`），
+        // 所以进度退回「前面已完整的文件」，别让界面停在虚高的百分比上。
+        t.receivedBytes = baseBytes;
+        t.state = DlState.downloading;
+        _emit(t);
+        unawaited(diagLog(
+          'dl: ${f.path} 停滞 ${stallTimeout.inSeconds}s 无字节增长'
+          '（原生 ${lastDone < 0 ? 0 : lastDone ~/ 1048576}/'
+          '${f.size ~/ 1048576}MB），第 ${attempt + 1}/${maxRetries + 1} 次重开',
+        ));
+        if (attempt >= maxRetries) {
+          // 后台会话反复卡住时的出口：交回 Dart 的 `HttpClient` 路线。它按
+          // `.part` 做 Range 续传，卡住有超时、断了能接着下，只是离开 App 会停。
+          // 有路可走总比永远停在 7% 强。
+          unawaited(diagLog('dl: ${f.path} 原生反复停滞，改走前台续传'));
+          return await _downloadOneFile(
+            t,
+            f,
+            partOf(t.id, f.path),
+            finalFile,
+            runner,
+            baseBytes: baseBytes,
+          );
+        }
+        await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
+        continue;
+      }
 
       if (ev.state != 'done') {
         // 我们自己停的（暂停 / 取消）不该进重试，见上面分支；这里是系统侧
