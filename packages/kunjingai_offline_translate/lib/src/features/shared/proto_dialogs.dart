@@ -255,22 +255,38 @@ class _LangPickerState extends State<LangPicker> {
         ? context.t('picker.all', {'tot': '${all.length}'})
         : context.t('picker.match', {'n': '${matched.length}', 'tot': '${all.length}'});
 
+    // 顶边固定，搜索结果变少时卡片只缩短、不换 y：以前用 Alignment.center，
+    // 候选从 7 条筛到 1 条时卡片变矮又被居中，顶边当场往下跳，用户会以为
+    // 「弹窗 y 轴变了」。底部让开软键盘，结果列表自己滚，不再被键盘盖住。
+    const topInset = 88.0;
+    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
+    // 标题 + 搜索框 + 卡片上下内边距约 136；列表最多再给 300。
+    final maxCardH = (MediaQuery.of(context).size.height -
+            topInset -
+            keyboardInset -
+            16)
+        .clamp(180.0, 136.0 + 300.0)
+        .toDouble();
+
     return GestureDetector(
       onTap: () => Navigator.of(context).pop(),
       behavior: HitTestBehavior.opaque,
       child: Container(
         color: const Color(0x9E000000),
-        padding: const EdgeInsets.symmetric(horizontal: 18),
-        alignment: Alignment.center,
+        padding: EdgeInsets.fromLTRB(18, topInset, 18, keyboardInset + 16),
+        alignment: Alignment.topCenter,
         child: GestureDetector(
           onTap: () {},
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-            decoration: BoxDecoration(color: p.elevated, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxHeight: maxCardH),
+            child: Container(
+              key: const Key('lang-picker-card'),
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
+              decoration: BoxDecoration(color: p.elevated, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.baseline,
@@ -307,8 +323,7 @@ class _LangPickerState extends State<LangPicker> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 300),
+                Flexible(
                   child: matched.isEmpty
                       ? Padding(
                           padding: const EdgeInsets.symmetric(vertical: 26),
@@ -347,6 +362,7 @@ class _LangPickerState extends State<LangPicker> {
           ),
         ),
       ),
+    ),
     );
   }
 }
