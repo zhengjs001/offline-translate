@@ -16,6 +16,16 @@ class _SilentBg {
   final List<List<Map<String, String>>> enqueued = [];
   final List<List<String>> cancelled = [];
 
+  /// 当前「系统侧还在跑」的文件 id；取消就从这里移除。
+  final Set<String> active = {};
+
+  /// `bgState` 被探了几次 —— 用来验证「判死之前确实对过真值」。
+  int snapshots = 0;
+
+  /// 快照里报的字节数。默认 0（真·停滞）；测试可注入一个会增长的函数，
+  /// 模拟「App 在后台、事件收不到但数据其实在流」。
+  int Function(String id)? liveDone;
+
   MethodChannel get _ch => const MethodChannel(NativeBgTransfer.channelName);
 
   void install() {
@@ -25,18 +35,34 @@ class _SilentBg {
         case 'bgEnqueue':
           final args = call.arguments as Map?;
           final files = (args?['files'] as List?) ?? const [];
-          enqueued.add([
+          final batch = [
             for (final f in files) (f as Map).cast<String, String>(),
-          ]);
+          ];
+          enqueued.add(batch);
+          active.addAll(batch.map((f) => f['id']!));
           return <String, dynamic>{};
         case 'bgCancel':
           final args = call.arguments as Map?;
-          cancelled.add([
+          final ids = [
             for (final id in (args?['ids'] as List?) ?? const []) '$id',
-          ]);
+          ];
+          cancelled.add(ids);
+          active.removeAll(ids);
           return null;
         case 'bgState':
-          return <String, dynamic>{'nativeTasks': <dynamic>[]};
+          snapshots++;
+          return <String, dynamic>{
+            'nativeTasks': [
+              for (final id in active)
+                {
+                  'id': id,
+                  'done': liveDone?.call(id) ?? 0,
+                  'total': 0,
+                  'state': 'running',
+                  'error': '',
+                },
+            ],
+          };
       }
       return null;
     });
@@ -198,6 +224,44 @@ void main() {
         .timeout(const Duration(seconds: 30));
 
     expect(bg.enqueued.length, 2, reason: '首次 + 重试一次');
+    expect(end.state, DlState.done);
+
+    await dl.dispose();
+    await srv.stop();
+  });
+
+  test('快照还在涨时不判死，停了才判死（后台冻住不误杀）', () async {
+    // App 在后台时 Dart 整个被冻住：事件处理不到，`lastMoveAt` 会假性过期。
+    // 只凭它就 cancel，会把一条健康的下载误杀 —— 所以判死前必须拉 bgState 对真值。
+    final payload = List<int>.generate(96 * 1024, (i) => (i * 5) % 251);
+    final srv = await _Srv.start({'model_int4.onnx.data': payload});
+
+    final started = DateTime.now();
+    var fake = 0;
+    bg.liveDone = (_) {
+      // 前 2.5 s 每次探测涨 4 MB（远超 stallTimeout=1.5s），之后冻结。
+      if (DateTime.now().difference(started) <
+          const Duration(milliseconds: 2500)) {
+        fake += 4 * 1024 * 1024;
+      }
+      return fake;
+    };
+
+    final dl = ModelDownloader(
+      rootDir: tmp,
+      bgTransfer: NativeBgTransfer(),
+      stallTimeout: const Duration(milliseconds: 1500),
+      maxRetries: 0,
+    );
+    dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
+    await dl.start('mt');
+
+    final end = await dl.changes
+        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
+        .timeout(const Duration(seconds: 30));
+
+    expect(bg.snapshots, greaterThanOrEqualTo(2),
+        reason: '判死之前必须先探过原生真值');
     expect(end.state, DlState.done);
 
     await dl.dispose();
