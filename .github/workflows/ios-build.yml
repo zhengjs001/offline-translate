@@ -135,9 +135,23 @@ jobs:
         env:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          # 构建号取 pubspec 的 `+N`，**不用** github.run_number。
+          #
+          # 2026-12-10 踩过：workflow 文件重建后 run_number 从头计数（那次是 31），
+          # 与 12-09 已经 VALID 的 build 31 撞号 —— altool 照样回 UPLOAD SUCCEEDED，
+          # Apple 按「同样的构建号」当重复上传直接吞掉，TestFlight 里一条新构建都没有，
+          # 组里挂的仍是 12-09 那个旧包。查 ASC 才发现最新构建还是 31。
+          # pubspec 的 build 号是安卓 / iOS 共用的唯一真源，只增不减。
+          BUILD_NO=$(sed -n 's/^version:.*+\([0-9]\{1,\}\)$/\1/p' pubspec.yaml | head -1)
+          if [ -z "$BUILD_NO" ]; then
+            echo "::error::pubspec.yaml 里没有 +build 号，拒绝用 run_number 兜底（会撞号）"
+            exit 1
+          fi
+          echo "==> 构建号来自 pubspec: $BUILD_NO"
+          echo "BUILD_NO=$BUILD_NO" >> "$GITHUB_ENV"
           flutter build ipa --release \
             --export-options-plist=ios/ExportOptions.plist \
-            --build-number=${{ github.run_number }}
+            --build-number=$BUILD_NO
 
       # 断言 OCR 模型真的落在 App 主包根。
       # build 25 的模型被 CocoaPods 装进了 kunjingai_offline_translate.framework
@@ -267,9 +281,15 @@ jobs:
           ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
           BUNDLE_ID: com.kunjing.yileme
-          BUILD_NO: ${{ github.run_number }}
         run: |
           set -euo pipefail
+          # 构建号与 Build 步骤同源（pubspec 的 +N）。这里不能用 github.run_number：
+          # 它和上传时用的号不一致时，脚本会去等一个永远不会出现的构建，或者把
+          # 同名旧构建当成自己挂进组里（12-10 就挂成了 12-09 的 build 31）。
+          BUILD_NO=$(sed -n 's/^version:.*+\([0-9]\{1,\}\)$/\1/p' pubspec.yaml | head -1)
+          [ -n "$BUILD_NO" ] || { echo "::error::pubspec 里没有 +build 号"; exit 1; }
+          export BUILD_NO
+          echo "==> 等待并挂载构建 $BUILD_NO"
           # runner 上的 python3 是 Homebrew 管的，直接 pip install 会被 PEP 668 拒
           # （error: externally-managed-environment），必须走 venv。
           python3 -m venv "$RUNNER_TEMP/ascvenv"
