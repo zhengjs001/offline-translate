@@ -17,6 +17,7 @@ import '../engine/legacy_migration.dart';
 import '../engine/model_downloader.dart';
 import '../engine/native_bg_transfer.dart';
 import '../engine/package_index.dart';
+import '../engine/tts/system_tts.dart';
 import 'kunjingai_config.dart';
 import 'kunjingai_platform.dart';
 import 'kunjingai_theme.dart';
@@ -136,11 +137,35 @@ class KunjingAiTranslateKit {
           NativeBgTransfer.available ? NativeBgTransfer() : null;
       bgTransfer?.install();
 
+      /// 前台判定，交给下载引擎决定「这一轮文件走 HttpClient 还是原生会话」。
+      ///
+      /// 真机对照过：同一 WiFi、同一个 ModelScope 源，安卓（HttpClient）几分钟
+      /// 下完 517 MB，iPhone XS（后台会话）长时间停在 98% 不动 —— 系统对
+      /// background session 的吞吐做了节流，而前台根本不需要它保活。
+      /// 拿不到生命周期（首帧之前）按前台算，走上更快且能续传的那条。
+      bool inForeground() {
+        final s = WidgetsBinding.instance.lifecycleState;
+        return s == null || s == AppLifecycleState.resumed;
+      }
+
       final downloader = ModelDownloader(
         rootDir: modelsDir,
         noticeSink: state.pkgNoticeSink,
+        isForeground: inForeground,
         bgTransfer: bgTransfer,
       );
+
+      // iOS 发音人清单：**启动就探一次**，别等用户点喇叭。
+      //
+      // 缓存是同步读的（`canSpeakLang` 在 build 期调用，不能 await）：听译页
+      // 的「仅文字」角标、喇叭是否置灰都看它。不预热的话首屏会把 `th` / `ms`
+      // 标成仅文字，用户连点的机会都没有；反过来，点下去才探又会弹一句
+      // 「该语种暂不支持语音播报」。一次通道往返 <1 ms，代价可以忽略。
+      //
+      // 安卓 / 桌面 `platformSupported` 为 false，这里直接跳过。
+      if (SystemTts.platformSupported) {
+        unawaited(SystemTts.ensureProbed());
+      }
 
       // 机型内存要在选包之前拿到：同一个包 id 有多个档位变体（int4 / int8g / int8），
       // 必须先按内存选定一条再 upsert，否则后写的低配变体会覆盖高配变体。

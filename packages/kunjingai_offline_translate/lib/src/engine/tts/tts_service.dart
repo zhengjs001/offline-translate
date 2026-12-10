@@ -36,8 +36,27 @@ int _ceilingFor(int? totalRamMb) {
 
 /// 现在还能不能建 TTS 会话。[needMb] 是即将加载的引擎的**峰值**增量（不是稳态）。
 ///
-/// 拿不到读数时返回 true：宁可试一次，也别因为通道异常把播报永久关掉。
+/// 两端问的问题不一样（2026-12-10 定稿，见 13-语音播报方案）：
+/// - **iOS**：判「用了多少」—— `phys_footprint + 增量 ≤ 整机 × 0.46`；
+/// - **安卓**：判「还剩多少」—— `availMem − threshold ≥ 增量 + 200`。
+///
+/// 安卓没有 `phys_footprint` 等价物：`Debug.MemoryInfo.totalPss` 是本进程 PSS，
+/// 和 iOS 的 footprint 不同口径，且漏掉 mmap 的模型文件页；真正决定「会不会被
+/// LMK 杀掉」的是整机可用内存与阈值的差值 —— 这正是 kernel 自己用的判据。
+///
+/// 读不到读数时返回 true：宁可试一次，也别因为通道异常把播报永久关掉。
 Future<bool> _ttsMemOk(int needMb) async {
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    final mi = await DeviceProbe.androidMemInfo();
+    if (mi == null) return true; // 老 ROM / 通道异常：恒放行
+    // +200 是留给解码抖动与音频缓冲的余量，不是拍脑袋：安卓 alloc 之后到真正
+    // 触碰内存页之间还有一段窗口，卡在阈值线上会在播第一句时被 LMK 收走。
+    final left = mi.availMb - mi.thresholdMb;
+    if (left >= needMb + 200) return true;
+    await diagLog('tts: 跳过建会话（安卓可用 ${mi.availMb}MB − 阈值 '
+        '${mi.thresholdMb}MB = ${left}MB < 需要 ${needMb + 200}MB）');
+    return false;
+  }
   final fp = await diagFootprintMb();
   if (fp < 0) return true;
   final ceiling = _ceilingFor(await _totalRamMb());
@@ -88,6 +107,14 @@ enum TtsOutcome {
   /// 是 `noModel` —— 界面弹出「请先下载 TTS 资源包」，用户看着资源页上
   /// 「已下载 100%」完全无从下手。包在不在和内存够不够是两件事，文案不能共用。
   noMemory,
+
+  /// 语种本身有引擎，但这台设备**没装对应的系统发音人**（`th` / `ms` 在 iOS 上）。
+  ///
+  /// 和 [TtsOutcome.unsupported] 的区别是「能修」：用户去「设置 → 辅助功能 →
+  /// 朗读内容 → 声音」装上该语种后，同一个按钮就能出声，所以文案要指路，
+  /// 不能笼统说「暂不支持」。和 [TtsOutcome.noMemory] 更不能混 —— 内存不足时
+  /// 让用户去装发音人是白跑一趟。
+  noVoice,
 
   /// 文本里没有可读内容，或该语种的引擎还没接入
   unsupported,
@@ -303,7 +330,13 @@ class TtsService {
     final sw = Stopwatch()..start();
     var outcome = TtsOutcome.failed;
     try {
-      switch (ttsRouteFor(l)) {
+      // 先用异步版探一次清单：同步版在**首次**播报时可能还没探过，`th` / `ms`
+      // 会被误判成 unsupported，白白丢掉一次出声机会（见 [SystemTts.ensureProbed]）。
+      switch (await resolveTtsRouteAsync(l)) {
+        // iOS 第一层就命中（见 [resolveTtsRoute]）：系统发音人在系统进程里跑，
+        // 对本进程零内存，首字约 100 ms，连 ONNX 会话都不用建。
+        case TtsRoute.system:
+          outcome = await _speakViaSystem(content, lang: l, tag: tag, gen: gen, direct: true);
         case TtsRoute.zh:
           outcome = await _speakViaKokoro(content, tag: tag, voice: voice, gen: gen);
         case TtsRoute.multi:
@@ -394,7 +427,12 @@ class TtsService {
     return _playPcm(pcm.samples, pcm.sampleRate, content, tag: tag);
   }
 
-  /// 内存闸门不放行时的兜底：交给**系统发音人**。
+  /// 交给**系统发音人**。两条进入路径语义不同，用 [direct] 区分：
+  ///
+  /// - `direct: true` —— 第一层就选中它（iOS 有发音人）。这时「播不出来」
+  ///   只能是通道异常或没装发音人，**不该**说「内存不足」；
+  /// - `direct: false` —— 神经引擎的内存闸门没放行，这里是兜底。安卓通道没实现，
+  ///   要保持加通道之前的行为（只显示文字 + 「内存不足」），不能说成「没发音人」。
   ///
   /// 4 GB 机型上语音页里 ASR（约 830 MB）+ MT int4（约 633 MB）已经在册，总计
   /// 约 1580 MB，而闸门是 1694 MB —— Supertonic 的 400 MB 无论怎么排都塞不进去，
@@ -409,15 +447,21 @@ class TtsService {
     required String lang,
     Object? tag,
     required int gen,
+    bool direct = false,
   }) async {
     if (!await SystemTts.isAvailable()) {
       // 安卓侧还没实现这个通道：保持加通道之前的行为（只显示文字 + 提示）。
-      return TtsOutcome.noMemory;
+      // 但如果是第一层就选中了 system，说明平台判错了，按「不支持」更诚实。
+      return direct ? TtsOutcome.unsupported : TtsOutcome.noMemory;
     }
-    if (!await SystemTts.speak(content, lang: lang)) {
-      return TtsOutcome.noMemory;
-    }
-    await diagLog('tts: 内存放不下，改用系统发音人 lang=$lang');
+    final id = await SystemTts.speak(content, lang: lang);
+    // -1 = 原生拿不到该语种的发音人。**这条必须单独判**：旧代码把它当 bool
+    // false 混进「内存不足」，用户会去清理后台，而真正该做的是去系统设置装声音。
+    if (id == SystemTts.noVoice) return TtsOutcome.noVoice;
+    if (id <= 0) return direct ? TtsOutcome.failed : TtsOutcome.noMemory;
+    await diagLog(direct
+        ? 'tts: 系统发音人 lang=$lang（第一层命中，零内存）'
+        : 'tts: 内存放不下，改用系统发音人 lang=$lang');
     SystemTts.onDone(() {
       if (gen != _gen) return;
       _markSilent();
@@ -526,9 +570,20 @@ class TtsService {
   /// 失败静默，真正点播报时 `speak` 会用同一套判断给出提示。
   Future<void> warmUp({String? lang}) async {
     try {
+      // **发音人清单必须先探，且不能写成某个 case 的分支。**
+      //
+      // 原来它只写在下面 `case TtsRoute.system:` 里，而「能不能进那个 case」
+      // 又取决于清单探没探过 —— 端侧没模型的 `th` / `ms` 会先判成
+      // `unsupported` 直接 return，于是 `voiceLangs()` 在生产里**一次都没跑过**，
+      // 用户点泰语喇叭只会看到「该语种暂不支持语音播报」。探完再判，死循环
+      // 才解得开（`ensureProbed` 幂等，探过之后是一次同步返回）。
+      await SystemTts.ensureProbed();
       // 语音页里 ASR + MT 已经在册（约 1425 MB），TTS 再进来就是第三个大引擎。
       // 内存不够时宁可不预热：首句播报会晚 1~3 秒，但不会把进程推到 jetsam 线。
-      switch (ttsRouteFor(lang ?? 'zh')) {
+      switch (resolveTtsRoute(lang ?? 'zh')) {
+        // 系统发音人没有「会话」要建：原生那头是个常驻的 synthesizer。
+        case TtsRoute.system:
+          return;
         case TtsRoute.zh:
           if (_zh.isLoaded) return;
           if (!KokoroTtsEngine.isPlatformSupported) return;

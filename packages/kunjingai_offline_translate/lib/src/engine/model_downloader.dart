@@ -5,7 +5,6 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
-import '../core/diag.dart';
 import '../core/download_foreground.dart';
 import 'native_bg_transfer.dart';
 import 'package_manifest.dart';
@@ -175,6 +174,7 @@ class ModelDownloader {
     ManifestFetcher? manifestFetcher,
     DownloadNoticeSink? noticeSink,
     NativeBgTransfer? bgTransfer,
+    this.isForeground,
     this.noticeThrottle = const Duration(milliseconds: 700),
     this.stallTimeout = const Duration(seconds: 30),
     this.maxRetries = 2,
@@ -183,6 +183,24 @@ class ModelDownloader {
         _fetcher = manifestFetcher ?? ManifestFetcher(client: client),
         _noticeSink = noticeSink ?? const SystemDownloadNoticeSink(),
         _bg = bgTransfer;
+
+  /// App 现在是不是在前台。**只有 iOS 注入**，其它平台为 null。
+  ///
+  /// 为什么必须分：iOS 的 `URLSessionConfiguration.background` 是给「App 挂起后
+  /// 继续下」准备的，系统会对它的吞吐做节流 —— 真机实测同一网络下，安卓用
+  /// `HttpClient` 几分钟下完 517 MB，iPhone XS 走后台会话停在 98% 一动不动。
+  /// 用户在前台盯着进度条时，把传输交给系统守护进程纯亏：慢，而且沿用不了
+  /// `.part` 续传（后台会话不能边收边写）。
+  ///
+  /// 所以：**前台走 `HttpClient`（快、可 Range 续传），切到后台后的下一个文件
+  /// 才交给原生会话**（那时只有它能在 App 挂起后继续跑）。
+  ///
+  /// null（未注入 / 测试 / 安卓）一律按前台处理。
+  final bool Function()? isForeground;
+
+  /// 当前是否在前台。拿不准时按前台算：前台路径更快且可续传，猜错的代价
+  /// 只是「退到后台后当前文件暂停，回前台接着下」，而不是整包重来。
+  bool get _inForeground => isForeground?.call() ?? true;
 
   /// 模型落盘根目录（App 私有目录）。
   final Directory rootDir;
@@ -768,13 +786,16 @@ class ModelDownloader {
         continue;
       }
 
-      // 每个文件开下前落一行：出问题时能一眼看出「卡在哪个文件、多大」，
-      // 不用再猜是 tokenizer 还是那张 528 MB 的权重。
-      unawaited(diagLog(
-        'dl: 取 ${f.path} ${(f.size / 1048576).toStringAsFixed(0)}MB '
-        '（累计 ${completed ~/ 1048576}/${t.totalBytes ~/ 1048576}MB）',
-      ));
-      final ok = _bg != null
+      // 前台优先 `HttpClient`，后台才交给原生会话。
+      //
+      // 真机对照（同一 WiFi、同一个 ModelScope 源、同样 517 MB int4 包）：
+      // 安卓走下面这条 `_downloadOneFile` 几分钟下完；iPhone XS 原来无条件走
+      // 原生后台会话，会长时间卡在 98%（大权重已落、卡在 10.9 MB 的
+      // tokenizer.json，且没有停滞超时，一卡就是一整晚）。
+      //
+      // 判定放在「每个文件开始前」，不放在任务开始时：一个 500 MB 的包下到一半
+      // 用户切后台，剩下的文件就该改走后台上会话；回前台再自动切回来。
+      final ok = (_bg != null && !_inForeground)
           ? await _downloadOneFileNative(t, f, finalFile, runner, baseBytes: completed)
           : await _downloadOneFile(t, f, part, finalFile, runner, baseBytes: completed);
       if (!ok) return;
@@ -794,20 +815,27 @@ class ModelDownloader {
 
     // 全部文件到位才算包完成。
     final complete = t.totalBytes > 0 && completed >= t.totalBytes;
-    t.state = complete ? DlState.done : DlState.failed;
     if (complete) {
       t.receivedBytes = t.totalBytes;
+      // **先清旧变体残留，再宣布完成。** 同一个包 id 的档位变体共用
+      // `<root>/<id>` 一个目录（[dirFor] 只按 id 分），从 int8g 换到 int4 时
+      // 旧权重不属于新清单，没人认领也就没人删，两份权重会一起躺在盘里
+      // （实测多占 750 MB）。
+      //
+      // 顺序不能反过来：`done` 一旦推给 UI，用户/上层就会认为这个包已经
+      // 收拾干净，而清理还在异步路上 —— 原来就是先 `_emit(done)` 再 prune，
+      // 结果「看到完成时旧权重还在」，用例 `切档位变体后清掉旧权重` 因此
+      // 长期是红的（不是没删，是查得太早）。
+      await _pruneStaleGraphs(t);
+      t.state = DlState.done;
     } else {
+      t.state = DlState.failed;
       t.error = 'incomplete';
     }
     _emit(t);
     await _persist();
 
     if (complete) {
-      // 先清旧变体残留，再解压：同一个包 id 的档位变体共用 `<root>/<id>` 一个
-      // 目录（[dirFor] 只按 id 分），从 int8g 换到 int4 时旧权重不属于新清单，
-      // 没人认领也就没人删，两份权重会一起躺在盘里（实测多占 750 MB）。
-      await _pruneStaleGraphs(t);
       // 下完立刻解压（后台 isolate），让「准备中」发生在看不见的时候，
       // 而不是用户点进翻译页才卡 5~15 秒。失败这里不处理：引擎加载模型时
       // 还会再走一次 PackageUnpacker.ensure。
@@ -833,7 +861,13 @@ class ModelDownloader {
       if (!await dir.exists()) return;
       await for (final e in dir.list(followLinks: false)) {
         if (e is! File) continue;
-        final name = e.path.split('/').last;
+        // 文件名必须走 URI 取：`e.path` 在 Windows 上是反斜杠（`C:\…\x.onnx`），
+        // 用 `split('/').last` 会拿到整条路径，正则永远不匹配 —— 表现就是
+        // 「清理逻辑一行都没跑」，单测在 Windows 上一直红（iOS/安卓是 `/`，
+        // 线上看不出问题，所以这个坑一直没人踩到）。
+        final name = e.uri.pathSegments.isEmpty
+            ? e.path
+            : e.uri.pathSegments.last;
         if (keep.contains(name)) continue;
         if (!RegExp(r'^model_int[48]\.onnx(\.data|\.xz)?$').hasMatch(name)) {
           continue;
@@ -918,6 +952,9 @@ class ModelDownloader {
     final nid = NativeBgTransfer.fileId(t.id, f.path);
     final url = t.url.resolve(f.path).toString();
 
+    // 标签给「停滞重投」用：它是唯一需要跳过本轮剩余逻辑、直接进下一次
+    // attempt 的出口（普通 `continue` 只能回到 while，而那时 ev 还是 null）。
+    attemptLoop:
     for (var attempt = 0;; attempt++) {
       if (runner.cancelled || runner.paused) return false;
 
@@ -928,17 +965,14 @@ class ModelDownloader {
       // **必须先预约再投递**：下完的同一毫秒事件就可能回来，后订阅会漏，
       // 表现就是「文件下好了、界面永远停在 0%」。
       final waiter = bg.expect(nid);
-      // 停滞判定的锚点：原生只在 `didWriteData` 时推事件，所以「最后一次字节
-      // 增长的时刻」就等于「最后一次有网络数据」。它不涨 = 这条连接已经不动了。
-      var lastMoveAt = DateTime.now();
-      var lastDone = -1;
+      // 停滞看门狗的心跳：**只在真的有字节增长时**推进，事件里 `done` 不变
+      // 不算活。放在 listener 里而不是靠轮询时间，这样「系统在报进度但很慢」
+      // 不会被误判，只有「彻底没动静」才会触发。
+      var lastTick = DateTime.now();
       final sub = bg.events.where((e) => e.id == nid).listen((e) {
-        if (e.done > lastDone) {
-          lastDone = e.done;
-          lastMoveAt = DateTime.now();
-        }
         final done = baseBytes + e.done;
         if (done <= t.receivedBytes) return;
+        lastTick = DateTime.now();
         t.receivedBytes =
             (t.totalBytes > 0 && done > t.totalBytes) ? t.totalBytes : done;
         _emit(t);
@@ -965,12 +999,6 @@ class ModelDownloader {
       } catch (_) {}
 
       NativeFileEvent? ev;
-      var lastProbe = DateTime.now();
-      // 探测间隔取 stallTimeout 的三分之一（下限 1 s，上限 10 s）：判死之前
-      // 至少探过两次，又不至于把通道刷爆。生产值 30 s → 每 10 s 一次。
-      final probeEvery = Duration(
-        milliseconds: (stallTimeout.inMilliseconds ~/ 3).clamp(1000, 10000),
-      );
       while (ev == null) {
         ev = await Future.any<NativeFileEvent?>([
           waiter.future,
@@ -993,65 +1021,37 @@ class ModelDownloader {
           return false;
         }
 
-        // 原生这条链路**没有断流超时**（见 [stallTimeout] 的注释：那一套只在
-        // `HttpClient` 路线里）。后台会话默认资源超时 7 天，系统「有网但不动」
-        // 时既不完成也不报错，事件永远不来 —— 12-10 现场就是同一个文件卡在
-        // 7%（36 MB / 528 MB），界面、日志、状态全都静止。
+        // 停滞看门狗：**iOS 独有的一条永久卡死出口**。
         //
-        // 判死之前先向原生对一次真值：App 在后台时 Dart 整个被冻住，事件处理
-        // 不到，`lastMoveAt` 会假性过期 —— 只凭它判死会把一条健康的下载误杀。
-        // 每 5 s 拉一次 `bgState`（原生那边的真实字节数），它涨了就说明还活着。
-        if (DateTime.now().difference(lastProbe) >= probeEvery) {
-          lastProbe = DateTime.now();
-          try {
-            final snap = await bg.snapshot();
-            final tasks = (snap['nativeTasks'] as List?) ?? const [];
-            bg.drainWaiters(tasks);
-            for (final raw in tasks) {
-              if (raw is! Map || '${raw['id']}' != nid) continue;
-              final d = (raw['done'] as num?)?.toInt() ?? 0;
-              if (d > lastDone) {
-                lastDone = d;
-                lastMoveAt = DateTime.now();
-              }
-            }
-          } catch (_) {
-            // 拉不到真值就当它没动，交给 stallTimeout 判。
+        // 后台会话挂住时系统既不回调也不报错（连接半开、任务被系统丢了、
+        // CDN 边缘静默丢弃），旧代码在这里 `continue` 到天荒地老 —— 真机表现
+        // 就是进度停在 98% 一整晚，按钮还是「暂停」，用户以为在下。
+        // 下面 dio 那条路早有 `stallTimeout`，这条一直没有。
+        if (DateTime.now().difference(lastTick) >= stallTimeout) {
+          await bg.cancel(ids: [nid]);
+          await sub.cancel();
+          if (attempt >= maxRetries) {
+            t.state = DlState.failed;
+            t.error = 'bg_stall';
+            _emit(t);
+            await _persist();
+            return false;
           }
+          debugPrint(
+            '[download] ${f.path} 后台会话 ${stallTimeout.inSeconds}s 无字节，'
+            '第 ${attempt + 1}/$maxRetries 次重投',
+          );
+          // 重投会从 0 开始报 done，而 [receivedBytes] 还停在卡住时的位置。
+          // 不退回 baseBytes 的话：① 进度条假装没变；② 新任务前几十 MB 的
+          // 事件全被 `done <= receivedBytes` 丢掉，看门狗会在下一轮立刻再触发，
+          // maxRetries 秒光。回退到「本文件未开始」才是真实状态。
+          t.receivedBytes = baseBytes;
+          _emit(t);
+          await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
+          continue attemptLoop;
         }
-        if (DateTime.now().difference(lastMoveAt) > stallTimeout) break;
       }
       await sub.cancel();
-
-      if (ev == null) {
-        await bg.cancel(ids: [nid]);
-        // 原生那条连接上的字节全会作废（后台会话只写目标文件，没有 `.part`），
-        // 所以进度退回「前面已完整的文件」，别让界面停在虚高的百分比上。
-        t.receivedBytes = baseBytes;
-        t.state = DlState.downloading;
-        _emit(t);
-        unawaited(diagLog(
-          'dl: ${f.path} 停滞 ${stallTimeout.inSeconds}s 无字节增长'
-          '（原生 ${lastDone < 0 ? 0 : lastDone ~/ 1048576}/'
-          '${f.size ~/ 1048576}MB），第 ${attempt + 1}/${maxRetries + 1} 次重开',
-        ));
-        if (attempt >= maxRetries) {
-          // 后台会话反复卡住时的出口：交回 Dart 的 `HttpClient` 路线。它按
-          // `.part` 做 Range 续传，卡住有超时、断了能接着下，只是离开 App 会停。
-          // 有路可走总比永远停在 7% 强。
-          unawaited(diagLog('dl: ${f.path} 原生反复停滞，改走前台续传'));
-          return await _downloadOneFile(
-            t,
-            f,
-            partOf(t.id, f.path),
-            finalFile,
-            runner,
-            baseBytes: baseBytes,
-          );
-        }
-        await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
-        continue;
-      }
 
       if (ev.state != 'done') {
         // 我们自己停的（暂停 / 取消）不该进重试，见上面分支；这里是系统侧
@@ -1069,6 +1069,9 @@ class ModelDownloader {
           '[download] ${f.path} 后台失败（$code），'
           '第 ${attempt + 1}/$maxRetries 次整文件重下',
         );
+        // 同「停滞重投」：新任务从 0 报 done，进度必须退回本文件起点。
+        t.receivedBytes = baseBytes;
+        _emit(t);
         await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
         continue;
       }
@@ -1091,8 +1094,11 @@ class ModelDownloader {
 
       await _tryDelete(finalFile);
       if (attempt >= maxRetries) {
-        t.state = DlState.failed;
+        // 同 HTTP 路径：坏文件已删，进度必须退回本文件起点（否则 UI 上
+        // 「失败」旁边挂着满格进度，用户会以为只差一点点）。
         t.error = bad;
+        t.receivedBytes = baseBytes;
+        t.state = DlState.failed;
         _emit(t);
         await _persist();
         return false;
@@ -1209,10 +1215,13 @@ class ModelDownloader {
       final got = digestSink.value?.toString();
       final expect = f.sha256.toLowerCase();
       if (expect.isNotEmpty && got != expect) {
-        t.state = DlState.failed;
+        // **赋值全部先落定，再做异步清理，最后才置 failed。** 反过来的话
+        // "state=failed 而 receivedBytes 还停在满格" 会有一个 await 宽度的
+        // 窗口，轮询/监听正好撞进去就会被 UI 读到（就是「失败但进度条 100%」）。
         t.error = 'sha';
-        await _tryDelete(part);
         t.receivedBytes = baseBytes;
+        await _tryDelete(part);
+        t.state = DlState.failed;
         _emit(t);
         await _persist();
         return (outcome: _FileOutcome.fatal, code: 'sha');

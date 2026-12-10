@@ -52,6 +52,13 @@ public final class SystemTtsBridge: NSObject, AVSpeechSynthesizerDelegate {
     switch call.method {
     case "available":
       result(true)
+    case "voices":
+      // **只返回本机已安装的发音人**（含用户在 设置 › 辅助功能 里下过的
+      // 增强音质）。Apple 没有「该语言存在但还没下载」的查询接口，所以
+      // 调用方只能按实测结果给 UI 贴标签，不许硬编码语种名单 —— 硬编码
+      // 要么随 iOS 版本漂移，要么在一台没装泰语的机器上撒谎。
+      let langs = Set(AVSpeechSynthesisVoice.speechVoices().map { $0.language.lowercased() })
+      result(langs.sorted())
     case "speak":
       let text = (args["text"] as? String) ?? ""
       guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -63,7 +70,15 @@ public final class SystemTtsBridge: NSObject, AVSpeechSynthesizerDelegate {
       generation += 1
       if synth.isSpeaking { synth.stopSpeaking(at: .immediate) }
       let u = AVSpeechUtterance(string: text)
-      u.voice = Self.voice(for: lang)
+      // 拿不到该语种的发音人时**不要**往下走：`voice = nil` 的语义是「用
+      // 系统默认音色」，也就是拿中文/英文音色去念越南语、希腊语，用户听到
+      // 一串四不像的怪音会判定「模型坏了」，比没声音更难排查。
+      // 回 -1 让 Dart 侧降级成「仅文字」并给一句明确文案（`noVoice`）。
+      guard let v = Self.voice(for: lang) else {
+        result(-1)
+        return
+      }
+      u.voice = v
       // iOS 的 rate 是 0~1 的抽象值（默认 0.5），不是字/分钟。
       u.rate = Float(max(0.15, min(0.9, rate)))
       synth.speak(u)

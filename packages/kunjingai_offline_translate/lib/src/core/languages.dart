@@ -46,20 +46,28 @@ class Languages {
   /// 没有把多语种包覆盖的 31 种全部前置：全置顶等于没有主次。
   static const List<String> ttsFirst = ['zh', 'en', 'ja', 'fr', 'es', 'pt', 'it', 'hi'];
 
-  /// 语音场景（同传听译 / 面对面）可支持的 28 种：24 种全语音 + 4 种仅文字。
+  /// 语音场景（同传听译 / 面对面）可支持的 28 种：26 种能出声 + 2 种仅文字。
   ///
   /// 集合严格等于 `onnx_asr_engine.dart` 的 `_langToken`（ASR 能强制出字的语种），
   /// 顺序沿用 [fallback]，所以前 8 条仍是 [ttsFirst]。
   /// 界面选择器只给这 28 种：表外语种没有 ASR 强制提示，识别质量不可控；
-  /// 其中 4 种只出文字、不播报（见 [voiceTextOnly]），不会静默失败。
+  /// 其中 2 种只出文字、不播报（见 [voiceTextOnly]），不会静默失败。
   static const Set<String> voiceCodes = {
     'zh', 'en', 'ja', 'ko', 'fr', 'de', 'es', 'pt', 'it', 'ru', 'ar',
     'th', 'vi', 'id', 'hi', 'tr', 'nl', 'ms', 'sv', 'da', 'fi', 'pl',
     'cs', 'tl', 'fa', 'el', 'ro', 'hu',
   };
 
-  /// 能听懂、能翻，但端侧没有对应合成引擎的 4 种：只显示文字，不播报。
-  static const Set<String> voiceTextOnly = {'th', 'ms', 'tl', 'fa'};
+  /// 能听懂、能翻，但**任何平台都没有**合成路径的 2 种：只显示文字，不播报。
+  ///
+  /// 2026-12-10 从 4 种收窄到 2 种：`th` / `ms` 在 iOS 上有系统发音人
+  /// （`AVSpeechSynthesisVoice` 自带），现在能出声了，不能再当「仅文字」置灰。
+  /// 但它们在**安卓**上仍然没有路径 —— 那是「这台机器没有」，不是「这个语种
+  /// 没有」，所以由 [resolveTtsRoute] 按平台判，不能写进这张静态表里。
+  ///
+  /// 剩下 2 种是真没有：`tl` / `fa` 既不在 Supertonic 的 31 种里，iOS 也没装
+  /// 它们的发音人（Apple 不提供）。想给它们出声只能等模型，改表没用。
+  static const Set<String> voiceTextOnly = {'tl', 'fa'};
 
   /// 语音场景的 28 种，按 [fallback] 的顺序返回。
   static List<Language> voiceAvailable() =>

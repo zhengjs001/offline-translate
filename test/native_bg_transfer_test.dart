@@ -99,10 +99,22 @@ void main() {
         sha256: sha256.convert(bytes).toString(),
       );
 
-  ModelDownloader mkDl({int retries = 2, NativeBgTransfer? bg}) => ModelDownloader(
+  /// 默认模拟「App 在后台」——本文件测的就是后台会话那条路。
+  ///
+  /// 不显式传 `isForeground: () => false` 的话默认按前台算，全套用例会悄悄
+  /// 改走 `HttpClient`，原生契约一条都测不到（而且会用真实网络）。
+  ModelDownloader mkDl({
+    int retries = 2,
+    NativeBgTransfer? bg,
+    bool Function()? foreground,
+    Duration? stall,
+  }) =>
+      ModelDownloader(
         rootDir: tmp,
         bgTransfer: bg ?? NativeBgTransfer(),
+        isForeground: foreground ?? () => false,
         maxRetries: retries,
+        stallTimeout: stall ?? const Duration(seconds: 30),
         noticeThrottle: Duration.zero,
       );
 
@@ -268,6 +280,8 @@ void main() {
     final dl = ModelDownloader(
       rootDir: tmp,
       bgTransfer: NativeBgTransfer(),
+      // 这条测的是原生会话下「不按磁盘校正」的分支，同样得压在后台。
+      isForeground: () => false,
       noticeThrottle: Duration.zero,
     );
     await dl.dirFor('pkg').create(recursive: true);
@@ -317,6 +331,69 @@ void main() {
     );
     expect(clean.toJson().containsKey('interrupted'), isFalse);
     expect(DlTask.fromJson(clean.toJson()).interrupted, isFalse);
+  });
+
+  test('前台走 HttpClient，一个字节都不交给原生会话（iOS 下载慢的修复点）', () async {
+    // 真机现象：同一 WiFi、同一个源，安卓几分钟下完 517 MB，iPhone XS 走
+    // background session 长时间卡住 —— 系统对后台会话做吞吐节流，而用户就在
+    // 前台盯着进度条，根本不需要它保活。所以前台必须回到 HttpClient。
+    final a = List<int>.generate(4096, (i) => i % 251);
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((req) {
+      req.response.statusCode = HttpStatus.ok;
+      req.response.headers.contentLength = a.length;
+      req.response.add(a);
+      req.response.close();
+    });
+    addTearDown(() => server.close(force: true));
+
+    final dl = mkDl(foreground: () => true);
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('http://127.0.0.1:${server.port}/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length,
+      files: [mkFile('a.bin', a)],
+    ));
+
+    await dl.start('pkg');
+    final t = await _waitFor(
+        dl, 'pkg', (x) => x.state == DlState.done || x.state == DlState.failed);
+
+    expect(t.state, DlState.done, reason: '前台是真的把字节收到了并校验通过');
+    expect(calls.where((c) => c.method == 'bgEnqueue'), isEmpty,
+        reason: '前台不该投递原生：投了就只能拿回被节流的速度');
+    await dl.dispose();
+  });
+
+  test('原生停滞：看门狗取消重投，用尽重试后 failed/bg_stall 而不是永远等', () async {
+    // 这是「98% 停一整晚」的直接回归钉子。旧代码在这里 `continue`，系统既不
+    // 回调也不报错时没有任何出口。
+    mute = true;
+    final a = List<int>.generate(4096, (i) => i % 97);
+    final dl = mkDl(retries: 1, stall: const Duration(milliseconds: 120));
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length,
+      files: [mkFile('a.bin', a)],
+    ));
+    content[dl.fileOf('pkg', 'a.bin').path] = a;
+
+    await dl.start('pkg');
+    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.failed);
+
+    expect(t.state, DlState.failed);
+    expect(t.error, 'bg_stall', reason: '要能区分「停滞」和「校验失败/网络失败」');
+
+    final enq = calls.where((c) => c.method == 'bgEnqueue').length;
+    expect(enq, 2, reason: 'maxRetries=1 → 首次 + 一次重投，不能无限重投');
+    final cancels = calls.where((c) => c.method == 'bgCancel').length;
+    expect(cancels, greaterThanOrEqualTo(2),
+        reason: '每次停滞都要先取消系统里那个挂住的任务，否则会叠出僵尸任务');
+
+    await dl.dispose();
   });
 }
 

@@ -13,12 +13,14 @@ void main() {
     expect(await SystemTts.isAvailable(), isFalse);
   });
 
-  test('通道缺失时 speak 返回 false，不抛异常', () async {
-    expect(await SystemTts.speak('hello', lang: 'en'), isFalse);
+  test('通道缺失时 speak 返回 0（没播起来），不抛异常', () async {
+    // 2026-12-10 起 speak 返回 int 而不是 bool：-1 是「没这个语种的发音人」，
+    // 必须和「通道异常」分开，否则界面上会把「去装发音人」误导成「内存不足」。
+    expect(await SystemTts.speak('hello', lang: 'en'), 0);
   });
 
   test('空文本直接判失败，不打扰原生', () async {
-    expect(await SystemTts.speak('   ', lang: 'en'), isFalse);
+    expect(await SystemTts.speak('   ', lang: 'en'), 0);
   });
 
   test('中文按字数估，英文按字符估，且中文单字更长', () {
@@ -38,5 +40,36 @@ void main() {
     final withCode = SystemTts.estimateMs('今天天气不错', 'zh');
     final without = SystemTts.estimateMs('今天天气不错', 'en');
     expect(without, withCode, reason: '正文以中文为主时应按中文节奏估算');
+  });
+
+  group('发音人探测', () {
+    tearDown(SystemTts.debugReset);
+
+    test('通道缺失时探测跑完但清单为空：canSpeak 一律 false', () async {
+      final langs = await SystemTts.voiceLangs();
+      expect(langs, isEmpty);
+      expect(SystemTts.isProbed, isTrue);
+      expect(SystemTts.canSpeak('en'), isFalse);
+    });
+
+    test('zh / zh-CN 都要能命中已装的 zh-cn', () {
+      SystemTts.debugPlatformOverride = true;
+      SystemTts.debugSetVoiceLangs({'zh-cn', 'th-th'});
+      expect(SystemTts.canSpeak('zh'), isTrue);
+      expect(SystemTts.canSpeak('zh-CN'), isTrue);
+      expect(SystemTts.canSpeak('zh-Hans'), isTrue);
+      expect(SystemTts.canSpeak('th'), isTrue);
+      // 没装的语种不能被「前缀匹配」蒙对
+      expect(SystemTts.canSpeak('ms'), isFalse);
+      expect(SystemTts.canSpeak('tl'), isFalse);
+    });
+
+    test('探测没跑完时 canSpeak 是 false（宁可少承诺）', () {
+      SystemTts.debugPlatformOverride = true;
+      SystemTts.debugReset();
+      SystemTts.debugPlatformOverride = true;
+      expect(SystemTts.isProbed, isFalse);
+      expect(SystemTts.canSpeak('en'), isFalse);
+    });
   });
 }

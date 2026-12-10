@@ -6,16 +6,21 @@ import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/core/languages.dart';
 import 'package:kunjingai_offline_translate/src/core/prefs.dart';
 import 'package:kunjingai_offline_translate/src/core/speak_action.dart';
+import 'package:kunjingai_offline_translate/src/engine/tts/system_tts.dart';
 import 'package:kunjingai_offline_translate/src/engine/tts/tts_router.dart';
 
-/// 24+4 语音场景语种收窄：
-/// 选择器只有 28 种（24 全语音 + 4 仅文字），旧存档里的表外语种读到就纠正，
-/// 4 种仅文字不进合成引擎、不静默。
+/// 26+2 语音场景语种收窄：
+/// 选择器只有 28 种（26 能出声 + 2 仅文字），旧存档里的表外语种读到就纠正，
+/// 2 种仅文字不进合成引擎、不静默。
+///
+/// 2026-12-10 从 24+4 改成 26+2：`th` / `ms` 在 iOS 上走系统发音人，能出声了；
+/// 但它们在**安卓**上仍然没有路径，所以「能不能播」必须按平台判
+/// （[resolveTtsRoute]），不能只看 [Languages.voiceTextOnly] 这张静态表。
 void main() {
   group('语种集合', () {
-    test('语音场景 28 种，等于 24 全语音 + 4 仅文字', () {
+    test('语音场景 28 种，等于 26 能出声 + 2 仅文字', () {
       expect(Languages.voiceCodes.length, 28);
-      expect(Languages.voiceCodes.length - Languages.voiceTextOnly.length, 24);
+      expect(Languages.voiceCodes.length - Languages.voiceTextOnly.length, 26);
       expect(Languages.voiceAvailable().length, 28);
       expect(
         Languages.voiceAvailable().every((l) => Languages.voiceCodes.contains(l.code)),
@@ -23,8 +28,8 @@ void main() {
       );
     });
 
-    test('4 种仅文字恰好是 th/ms/tl/fa，且都在 28 种内', () {
-      expect(Languages.voiceTextOnly, {'th', 'ms', 'tl', 'fa'});
+    test('2 种仅文字恰好是 tl/fa，且都在 28 种内', () {
+      expect(Languages.voiceTextOnly, {'tl', 'fa'});
       for (final c in Languages.voiceTextOnly) {
         expect(Languages.voiceCodes.contains(c), isTrue, reason: '$c 应在语音池内');
       }
@@ -39,14 +44,33 @@ void main() {
   });
 
   group('播报能力', () {
-    test('canSpeakLang：4 种仅文字 = false，24 种全语音 = true', () {
+    test('canSpeakLang：2 种仅文字 = false；其余 26 种里安卓只有 24 种能播', () {
       for (final c in Languages.voiceTextOnly) {
         expect(canSpeakLang(c), isFalse, reason: '$c 应仅文字');
       }
-      final full = Languages.voiceCodes.difference(Languages.voiceTextOnly);
+      // th / ms 走 iOS 系统发音人：`flutter test` 跑在安卓口径下（没有发音人
+      // 通道），所以这里必须是 false —— 它们**不是**静态的「仅文字」，
+      // 在 iOS 上会变成 true，见下面那条用例。
+      expect(canSpeakLang('th'), isFalse);
+      expect(canSpeakLang('ms'), isFalse);
+      final full = Languages.voiceCodes
+          .difference(Languages.voiceTextOnly)
+          .difference({'th', 'ms'});
       for (final c in full) {
         expect(canSpeakLang(c), isTrue, reason: '$c 应可播报');
       }
+    });
+
+    test('th / ms 在装了发音人的 iOS 上可播（不是静态仅文字）', () {
+      SystemTts.debugPlatformOverride = true;
+      SystemTts.debugSetVoiceLangs({'th-th', 'ms-my', 'en-us', 'zh-cn'});
+      addTearDown(SystemTts.debugReset);
+      expect(canSpeakLang('th'), isTrue);
+      expect(canSpeakLang('ms'), isTrue);
+      expect(resolveTtsRoute('th'), TtsRoute.system);
+      // tl 既没模型也没发音人：装了什么都不能播。
+      expect(canSpeakLang('tl'), isFalse);
+      expect(resolveTtsRoute('tl'), TtsRoute.unsupported);
     });
 
     test('canSpeakLang：带地区写法归一、空值兜底', () {
@@ -67,7 +91,7 @@ void main() {
       }
     });
 
-    test('仅文字 4 种在 TTS 路由里都是 unsupported', () {
+    test('仅文字 2 种在 TTS 纯路由里都是 unsupported', () {
       for (final c in Languages.voiceTextOnly) {
         expect(ttsRouteFor(c), TtsRoute.unsupported, reason: '$c 无合成引擎');
       }
@@ -97,12 +121,12 @@ void main() {
       expect(s.langPair(AppRoutes.face), ('zh', 'en'));
     });
 
-    test('仅文字 4 种是合法的，不被纠正', () async {
+    test('仅文字 2 种（tl/fa）仍是合法的听译语种，不被纠正', () async {
       final s = await stateWith(
-        '{"${AppRoutes.listen}":{"s":"th","t":"en"}}',
+        '{"${AppRoutes.listen}":{"s":"tl","t":"en"}}',
       );
       addTearDown(s.dispose);
-      expect(s.langPair(AppRoutes.listen), ('th', 'en'));
+      expect(s.langPair(AppRoutes.listen), ('tl', 'en'));
     });
 
     test('带地区写法的合法语种归一后不被误杀', () async {
@@ -139,7 +163,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('听译页语种弹窗：共 28 种，4 种标「仅文字」', (tester) async {
+    testWidgets('听译页语种弹窗：共 28 种，只有 2 种标「仅文字」', (tester) async {
       final state = AppState()..prepareReady();
       // 不手动 dispose：OfflineTranslateApp 卸载时会 dispose 同一个 state。
       await pumpPhone(tester, state);
@@ -152,11 +176,18 @@ void main() {
       expect(find.text('选择源语言'), findsOneWidget);
       expect(find.text('共 28 种'), findsOneWidget);
 
-      // 列表懒加载，搜出「仅文字」的语种再看角标。
+      // 菲律宾语（tl）没模型、iOS 也没发音人：仍然是「仅文字」。
+      await tester.enterText(find.byType(TextField).first, '菲律宾');
+      await tester.pumpAndSettle();
+      expect(find.text('菲律宾语'), findsOneWidget);
+      expect(find.text('仅文字'), findsOneWidget);
+
+      // 泰语（th）现在在 iOS 上能念，**不再**挂「仅文字」—— 挂了就是撒谎。
+      // 搜「泰」而不是「泰语」：搜索框自己的文字也会被 find.text 命中。
       await tester.enterText(find.byType(TextField).first, '泰');
       await tester.pumpAndSettle();
       expect(find.text('泰语'), findsOneWidget);
-      expect(find.text('仅文字'), findsOneWidget);
+      expect(find.text('仅文字'), findsNothing);
 
       // 表外语种（保加利亚语 bg）在语音场景搜不到。
       await tester.enterText(find.byType(TextField).first, '保加利');
