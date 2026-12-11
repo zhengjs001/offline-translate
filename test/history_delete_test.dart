@@ -111,6 +111,6 @@ void main() {
     expect(state.history, isEmpty);
     expect(state.selectedHistory, isNull);
     expect(find.text('文字翻译 · 中文→English'), findsNothing);
-    expect(find.text('暂无翻译记录，完成翻译后会保存在这里'), findsOneWidget);
+    expect(find.text('暂无翻译记录'), findsOneWidget);
   });
 }

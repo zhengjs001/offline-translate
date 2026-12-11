@@ -51,7 +51,7 @@ void main() {
     expect(find.text('同声听译'), findsOneWidget);
     await tester.tap(find.text('历史记录'));
     await tester.pump();
-    expect(find.text('暂无翻译记录，完成翻译后会保存在这里'), findsOneWidget);
+    expect(find.text('暂无翻译记录'), findsOneWidget);
     expect(find.text('定时关闭'), findsNothing);
   });
 }

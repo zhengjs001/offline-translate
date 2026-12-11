@@ -466,8 +466,19 @@ class AppState extends ChangeNotifier {
   String? lastDownloadFailure;      // 引擎错误码：io / http_xxx / sha / manifest_xxx
   String? lastDownloadFailureId;    // 对应 UI 包 id
   int _failureSeq = 0;
-  /// 每次「新一轮下载中的新失败」+1；UI 记录已展示的序号，避免同一失败重复弹。
+  /// 每次「新一轮下载中的新失败」+1，**由资源页弹完提示后清零**。
+  ///
+  /// 清零点必须在 AppState 而不是页面 State：本字段活到进程结束，而页面
+  /// `_seenFailureSeq` 随页面销毁归零。两者生命周期不一致时，只要本次进程里
+  /// 失败过一次，之后每次进资源页都会被判成「新失败」重播 —— 这正是用户在
+  /// 22 号文档里报的「全部下载完了还提示无网络」。所以语义定为「提示一次即消费」。
   int get failureSeq => _failureSeq;
+
+  /// 资源页展示完失败提示后调用，把序号归零。
+  ///
+  /// 只清序号，保留 `lastDownloadFailure`（诊断/日志还要读）。不清零会让同一次
+  /// 历史失败在后续每次进页面时重播。
+  void consumeDownloadFailure() => _failureSeq = 0;
   /// 只有点下载 / 续传时才解锁一次失败提示；restart 恢复的旧失败态不弹。
   bool _failureArmed = false;
 
@@ -907,7 +918,10 @@ class AppState extends ChangeNotifier {
     // 失败不再静默回 idle：解锁状态下记录错误码并递增序号，UI 弹一次提示。
     // 引擎对多文件包可能逐文件 emit failed，用「同 id + 同错误码」去重。
     if (t.state == DlState.failed && _failureArmed) {
-      final code = t.error ?? 'io';
+      // 没有错误码的内部失败不能冒充 'io'：'io' 会被资源页映射成「当前无网络」，
+      // 于是在网络完全正常时告诉用户「无网络」。用 'internal' 落到
+      // 「下载失败：未知错误」——宁可不具体，也不给错归因。
+      final code = t.error ?? 'internal';
       if (lastDownloadFailureId != key || lastDownloadFailure != code) {
         lastDownloadFailureId = key;
         lastDownloadFailure = code;

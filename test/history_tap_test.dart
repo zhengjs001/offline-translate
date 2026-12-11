@@ -100,7 +100,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(HistoryPage), findsOneWidget);
-    expect(find.text('暂无翻译记录，完成翻译后会保存在这里'), findsOneWidget);
+    expect(find.text('暂无翻译记录'), findsOneWidget);
   });
 
   /// 详情页语言胶囊的方向：源语在左、目标语在右。

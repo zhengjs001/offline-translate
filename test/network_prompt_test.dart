@@ -113,6 +113,65 @@ void main() {
       state.dispose();
     });
 
+    test('没有错误码的内部失败归为 internal，不再冒充 io→「无网络」', () async {
+      final state = AppState();
+      dl.seed = DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse('https://modelscope.cn/x'),
+        sha256: null,
+        totalBytes: 0,
+      );
+      await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
+
+      state.startDownload('asr');
+      dl.emit(DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse('https://modelscope.cn/x'),
+        sha256: null,
+        totalBytes: 0,
+        state: DlState.failed, // error 为 null
+      ));
+      await pumpEventQueue();
+
+      expect(state.lastDownloadFailure, 'internal',
+          reason: '引擎没给错误码时不能默认 io，否则会被说成「当前无网络」');
+      state.dispose();
+    });
+
+    test('弹出即消费：consumeDownloadFailure 归零后不重播，重试再失败仍能计数', () async {
+      final state = AppState();
+      dl.seed = DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse('https://modelscope.cn/x'),
+        sha256: null,
+        totalBytes: 0,
+      );
+      await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
+      final task = DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse('https://modelscope.cn/x'),
+        sha256: null,
+        totalBytes: 0,
+        state: DlState.failed,
+        error: 'io',
+      );
+
+      state.startDownload('asr');
+      dl.emit(task);
+      await pumpEventQueue();
+      expect(state.failureSeq, 1);
+
+      state.consumeDownloadFailure();
+      expect(state.failureSeq, 0, reason: '页面弹完即清零，退出再进不会重播');
+      expect(state.lastDownloadFailure, 'io', reason: '只清序号，错误码留给诊断');
+
+      state.startDownload('asr'); // 重试又被清指纹 → 同码也算新事件
+      dl.emit(task);
+      await pumpEventQueue();
+      expect(state.failureSeq, 1, reason: '同码重试失败必须能再提示一次');
+      state.dispose();
+    });
+
     test('attachDownloader 恢复的旧 failed 态不触发提示（_failureArmed 默认 false）', () async {
       final state = AppState();
       dl.seed = DlTask(
@@ -185,6 +244,81 @@ void main() {
     expect(find.textContaining('当前无网络'), findsOneWidget,
         reason: '断网失败要弹有可读原因的提示，不能静默回 idle');
     await tester.pump(const Duration(seconds: 2)); // 等 toast 的 1.8s timer 结束
+  });
+
+  testWidgets('历史失败只弹一次：退出资源页再进来不重播（22 号文档）', (tester) async {
+    NetworkProbe.overrideForTest = () async => true;
+    addTearDown(() => NetworkProbe.overrideForTest = null);
+    tester.view.physicalSize = const Size(390, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final dir = Directory.systemTemp.createTempSync('yileme-replay-');
+    addTearDown(() {
+      if (dir.existsSync()) dir.deleteSync(recursive: true);
+    });
+    final dl = _FakeStreamDownloader(dir);
+    dl.seed = DlTask(
+      id: 'asr.qwen3-asr-0.6b',
+      url: Uri.parse('https://modelscope.cn/x'),
+      sha256: null,
+      totalBytes: 0,
+    );
+    final state = AppState();
+    await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
+    addTearDown(state.dispose);
+
+    // 注意：这里不能用 pumpEventQueue() —— testWidgets 跑在假时钟里，
+    // 它内部靠 Future.delayed(Duration.zero) 转圈，不 pump 就永远不会推进（会挂死）。
+    Future<void> mount() async {
+      await tester.pumpWidget(AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: AppTheme.light,
+          locale: const Locale('zh'),
+          supportedLocales: AppStrings.supportedLocales,
+          localizationsDelegates: const [
+            AppStringsDelegate(),
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: ResourcesPage(engine: _NoopEngine()),
+        ),
+      ));
+      await tester.pump();
+      await tester.pump();
+    }
+
+    final failed = DlTask(
+      id: 'asr.qwen3-asr-0.6b',
+      url: Uri.parse('https://modelscope.cn/x'),
+      sha256: null,
+      totalBytes: 0,
+      state: DlState.failed,
+      error: 'io',
+    );
+
+    // 第一次：在页面上点下载 → 失败 → 弹一次。
+    await mount();
+    state.startDownload('asr');
+    dl.emit(failed);
+    await tester.pump();
+    await tester.pump();
+
+    expect(find.textContaining('当前无网络'), findsOneWidget,
+        reason: '第一次失败要把原因告诉用户');
+    expect(state.failureSeq, 0, reason: '弹完即消费');
+    await tester.pump(const Duration(seconds: 3)); // toast 自散，别把残留算到下一屏
+
+    // 退出再进来：页面 State 全新，旧实现会因为序号仍是 1 而重播。
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+    await mount();
+
+    expect(find.textContaining('当前无网络'), findsNothing,
+        reason: '同一次历史失败不得每次进页面都弹');
+    await tester.pump(const Duration(seconds: 3));
   });
 }
 

@@ -125,15 +125,17 @@ class _ResourcesPageState extends State<ResourcesPage> {
     _netWatchStop = null;
   }
 
-  /// 下载中途失败的 toast：由 AppState 的 failureSeq 驱动，只弹一次。
+  /// 下载中途失败的 toast：由 AppState 的 failureSeq 驱动，**弹一次即消费**。
   ///
   /// `_maybeShowAllDone` 同款 postFrameCallback，避免在 build 期间操作 Overlay。
-  int _seenFailureSeq = 0;
+  ///
+  /// 水位不放在本 State：「已提示过的序号」若是页面字段，每次进页面都从 0 开始，
+  /// 而 AppState 的序号只增不减 —— 于是同一次历史失败会被无限重播（22 号文档）。
+  /// 现在门闸只有一个：序号非 0 才弹，弹完立刻清零。
   void _maybeShowDownloadFailure() {
     final seq = _state.failureSeq;
-    if (seq == _seenFailureSeq) return;
-    _seenFailureSeq = seq;
-    final code = _state.lastDownloadFailure ?? 'io';
+    if (seq == 0) return;
+    final code = _state.lastDownloadFailure ?? 'internal';
     // 按错误码选文案：断网 / 连不上说「无网络」，校验失败说「文件损坏」，
     // 其余（HTTP / 清单错误）归一到「下载失败 + 可读原因」，不把 'io' 这种
     // 引擎内部码直接甩给用户。
@@ -142,6 +144,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
       'io' || 'manifest_io' => 'res.noNetwork',
       _ => 'res.downloadFailed',
     };
+    // 先消费再挂 postFrame：本次 build 之后若有第二次 build（notifyListeners），
+    // 序号已是 0，不会重复弹。
+    _state.consumeDownloadFailure();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       showProtoToast(context, context.t(key, {'x': _friendlyFailure(code)}));
