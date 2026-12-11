@@ -8,6 +8,7 @@ import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_state.dart';
 import '../../core/network_probe.dart';
+import '../../core/screen_awake.dart';
 import '../../engine/model_downloader.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_router.dart';
@@ -184,6 +185,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    // 下载时长按盯着进度条，屏幕一息就什么都看不见了。
+    unawaited(ScreenAwake.hold());
     // 旧 int8 / int8g 目录是死数据：进页提示一次，由用户决定何时重下 int4。
     WidgetsBinding.instance.addPostFrameCallback((_) => _maybeWarnLegacyMt());
   }
@@ -195,7 +199,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
       context: context,
       builder: (_) => ProtoDialog(
         title: context.t('res.legacyMtTitle'),
-        subtitle: context.t('res.legacyMtBody'),
         okText: context.t('res.legacyMtOk'),
         showCancel: false,
         onOk: () => Navigator.of(context).pop(),
@@ -205,6 +208,8 @@ class _ResourcesPageState extends State<ResourcesPage> {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     _stopNetWatch();
     _scrollController.dispose();
     // 引擎是 AppState 共享的（生产）时绝不能在这里 dispose：页面关了、翻译页
@@ -247,7 +252,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SecHeader(title: context.t('res.asr'), fixedTag: context.t('res.fixed'), model: 'Qwen3-ASR 0.6B'),
+                        SecHeader(title: context.t('res.asr'), model: 'Qwen3-ASR 0.6B'),
                         _fixedCard(p: p, id: 'asr', runsUiId: 'asr', meta: [
                           ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
                         ]),
@@ -259,7 +264,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         // 这个 517 MB 的神经包在 iOS 上用不上 → 整张卡（含小节标题）不显示。
                         // 安卓照常显示、照常下载。
                         if (!_state.isIOS) ...[
-                          SecHeader(title: context.t('res.tts'), fixedTag: context.t('res.fixed'), model: _kTtsModel),
+                          SecHeader(title: context.t('res.tts'), model: _kTtsModel),
                           // `runsUiId: 'tts'` —— 这张卡也要过整机内存门槛：
                           // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时按钮置灰、
                           // 第三格写「需 5 GB」。不给下 517 MB 的包，比下完发现
@@ -270,7 +275,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         ],
                         // 2026-12-10 起 MT 只剩 Qwen3-0.6B int4 单档：
                         // 不再有引擎选择器，也不再有 ML Kit 按语种下载列表。
-                        SecHeader(title: context.t('res.mt')),
+                        SecHeader(title: context.t('res.mt'), model: 'Qwen3-0.6B'),
                         _mtCard(p: p),
                         const SizedBox(height: 28),
                       ],
@@ -495,15 +500,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(children: [
-            Expanded(
-              child: Text(
-                'Qwen3-0.6B · int4',
-                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.t1),
-              ),
-            ),
-          ]),
-          const SizedBox(height: 12),
-          Row(children: [
             Expanded(child: _metaCell(b: 'mt2.m1b', i: 'mt2.m1i', p: p)),
             const SizedBox(width: 8),
             Expanded(child: _metaCell(b: 'mt2.m2b', i: 'mt2.m2i', p: p)),
@@ -517,8 +513,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
               ),
             ),
           ]),
-          const SizedBox(height: 12),
-          Text(context.t('mt2.desc'), style: TextStyle(fontSize: 11.5, height: 1.6, color: p.t2)),
           const SizedBox(height: 14),
           _pkgActions(p: p, id: 'mt1', blocked: blocked),
         ],

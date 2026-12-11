@@ -91,7 +91,7 @@ class AppStrings {
     'langPack.started': '正在下载{lang}语言包',
     // —— 整包（Qwen3）未就绪：与逐语种缺包分开说，处置也不同（去资源页下整包） ——
     'mtPack.missingTitle': '翻译模型未就绪',
-    'mtPack.missingSub': 'Qwen3 离线翻译整包还没下载或已损坏。整包约 542 MB，在资源包页可以暂停和断点续传。',
+    'mtPack.missingSub': 'Qwen3 离线翻译整包还没下载或已损坏。整包约 517 MB，在资源包页可以暂停和断点续传。',
     'mtPack.goto': '去资源包',
     'mt.switched': '已切换到{engine}',
     'mt.ramOk': '本机 {ram} GB · 可运行',
@@ -173,7 +173,7 @@ class AppStrings {
     'res.tts': '语音合成 TTS',
     'res.mt': '翻译引擎 MT',
     'res.legacyMtTitle': '翻译模型已升级',
-    'res.legacyMtBody': '旧版 int8 / int8g 模型不再使用，请重新下载 int4 版本（约 542 MB）。下载前会自动清理旧包，释放空间。',
+    'res.legacyMtBody': '旧版 int8 / int8g 模型不再使用，请重新下载 int4 版本（约 517 MB）。下载前会自动清理旧包，释放空间。',
     'res.legacyMtOk': '去下载',
     'res.legacyCleaned': '已清理旧版翻译模型',
     'camera.langOcrUnsupported': '该语种的文字暂无法从图片中识别',
@@ -216,7 +216,7 @@ class AppStrings {
     'mt1.desc': '日常可用；非英语经英语中转；无 GMS 国产机型可能拉不到包。',
     'mt2.m1b': '119 语言',
     'mt2.m1i': '含方言',
-    'mt2.m2b': '约 542 MB',
+    'mt2.m2b': '约 517 MB',
     'mt2.m2i': 'int4 整包',
     'mt2.m3b': '需 3 GB',
     'mt2.m3i': '机型门槛',
@@ -275,16 +275,35 @@ class AppStrings {
     'gd.download': '去下载',
     'gd.cancel': '取消',
     // 15 号文档 §4.3：MT 门控文案。三态共用标题，副标题按状态 + 是否同时缺 tts 变。
+    // 18 号文档：副标题已全部移除，下载中 / 暂停改用 [gate.mt.titlePct] 把百分比
+    // 并进标题 —— 否则「正在下」与「没开始」两个弹窗长得完全一样。
     'gate.mt.title': '翻译模型未下载',
-    'gate.mt.idleSub': '离线翻译模型约 542 MB，下载完成后才能使用翻译功能。',
+    'gate.mt.titlePct': '翻译模型未下载（{pct}%）',
+    'gate.mt.idleSub': '离线翻译模型约 517 MB，下载完成后才能使用翻译功能。',
     'gate.mt.dlSub': '翻译模型正在下载（{pct}%），下载完成后即可使用翻译功能。',
     'gate.mt.pausedSub': '翻译模型下载已暂停（{pct}%），需继续下载完成后才能使用。',
-    'gate.mt.idleAndTtsSub': '离线翻译模型约 542 MB，语音包也需要下载。两者就绪后即可使用。',
+    'gate.mt.idleAndTtsSub': '离线翻译模型约 517 MB，语音包也需要下载。两者就绪后即可使用。',
     'gate.mt.dlAndTtsSub': '翻译模型正在下载（{pct}%）；语音包也需要下载。两者就绪后即可使用。',
     'gate.mt.pausedAndTtsSub': '翻译模型下载已暂停（{pct}%）；语音包也需要下载。两者就绪后即可使用。',
     'gate.tts.title': '语音包未就绪',
     'gate.tts.sub': '语音播报需要下载语音资源包，请在资源包页下载后再使用。翻译功能可正常使用。',
     'gate.mt.goto': '去资源包',
+    // 问题 C-2：门控文案补 ASR 维度。
+    //
+    // 原来只有「缺 mt1 / 缺 tts」两个维度，于是同传听译（缺 asr+tts+mt1）和
+    // 文字翻译（缺 tts+mt1）落在**同一句文案**上，语音识别被整个漏掉 ——
+    // 用户在资源页下完了提示里说的两个包，回来还是进不去，因为他不知道还有第三个。
+    //
+    // 三包全缺的定案文案（不提体积：三个包加起来一千多 MB，报一个数字反而误导）：
+    'gate.all.sub': '请在资源包页下载语音识别、语音合成和翻译模型。',
+    'gate.asr.title': '语音识别模型未下载',
+    'gate.asr.sub': '同声传译需要语音识别资源包，请在资源包页下载后再使用。',
+    // asr + tts（mt1 已就绪，或该屏不依赖 mt1）
+    'gate.asrTts.title': '语音识别与语音包未就绪',
+    'gate.asrTts.sub': '同声传译需要语音识别和语音合成资源包，请在资源包页下载后再使用。',
+    // asr + mt1（iOS 的 tts 不在依赖内，安卓则常见于 tts 已下完）
+    'gate.asrMt.title': '语音识别与翻译模型未下载',
+    'gate.asrMt.sub': '同声传译还需要语音识别和翻译模型，请在资源包页下载后再使用。',
     'sv.title': '保存本次翻译？',
     'sv.discard': '不保存',
     'sv.save': '保存',
@@ -488,7 +507,7 @@ class AppStrings {
     'langPack.missingSub': 'The offline model for {lang} is not downloaded yet. About 30 MB; usable right after download.',
     'langPack.started': 'Downloading {lang} language pack',
     'mtPack.missingTitle': 'Translation model not ready',
-    'mtPack.missingSub': 'The Qwen3 offline translation pack is missing or broken. It is about 542 MB; you can pause and resume it on the Resources page.',
+    'mtPack.missingSub': 'The Qwen3 offline translation pack is missing or broken. It is about 517 MB; you can pause and resume it on the Resources page.',
     'mtPack.goto': 'Open Resources',
     'mt.switched': 'Switched to {engine}',
     'mt.ramOk': 'This device {ram} GB · OK',
@@ -560,7 +579,7 @@ class AppStrings {
     'res.tts': 'Speech Synthesis TTS',
     'res.mt': 'Translation MT',
     'res.legacyMtTitle': 'Translation model upgraded',
-    'res.legacyMtBody': 'The old int8 / int8g models are no longer used. Download the int4 version (about 542 MB). Old packs are removed first to free space.',
+    'res.legacyMtBody': 'The old int8 / int8g models are no longer used. Download the int4 version (about 517 MB). Old packs are removed first to free space.',
     'res.legacyMtOk': 'Download now',
     'res.legacyCleaned': 'Old translation model removed',
     'camera.langOcrUnsupported': 'Text in this language cannot be recognized from photos yet',
@@ -602,7 +621,7 @@ class AppStrings {
     'mt1.desc': 'Usable daily; non-English pivots through English; devices without GMS may not fetch packs.',
     'mt2.m1b': '119',
     'mt2.m1i': 'Dialects',
-    'mt2.m2b': '~542 MB',
+    'mt2.m2b': '~517 MB',
     'mt2.m2i': 'int4 pack',
     'mt2.m3b': 'Needs 3 GB',
     'mt2.m3i': 'Minimum RAM',
@@ -659,16 +678,26 @@ class AppStrings {
     'gd.download': 'Download',
     'gd.cancel': 'Cancel',
     // 15 号文档 §4.3：MT gate copy. Shared title; subtitle varies by state + tts.
+    // 18 号文档: subtitles removed everywhere; downloading / paused use [gate.mt.titlePct].
     'gate.mt.title': 'Translation Model Not Downloaded',
-    'gate.mt.idleSub': 'The offline translation model is about 542 MB. Download it before using translation.',
+    'gate.mt.titlePct': 'Translation Model Not Downloaded ({pct}%)',
+    'gate.mt.idleSub': 'The offline translation model is about 517 MB. Download it before using translation.',
     'gate.mt.dlSub': 'The translation model is downloading ({pct}%). It will be ready when the download finishes.',
     'gate.mt.pausedSub': 'The translation model download is paused ({pct}%). Resume it to finish.',
-    'gate.mt.idleAndTtsSub': 'The offline translation model is about 542 MB, and the speech pack is also needed. Both must be ready.',
+    'gate.mt.idleAndTtsSub': 'The offline translation model is about 517 MB, and the speech pack is also needed. Both must be ready.',
     'gate.mt.dlAndTtsSub': 'The translation model is downloading ({pct}%), and the speech pack is also needed. Both must be ready.',
     'gate.mt.pausedAndTtsSub': 'The translation model download is paused ({pct}%), and the speech pack is also needed. Both must be ready.',
     'gate.tts.title': 'Speech Pack Not Ready',
     'gate.tts.sub': 'Voice playback needs the speech pack. Download it on the Resources page. Text translation still works.',
     'gate.mt.goto': 'Open Resources',
+    // 问题 C-2：gate copy gains an ASR dimension (see the zh block for why).
+    'gate.all.sub': 'Download the speech recognition, speech synthesis and translation models on the Resources page.',
+    'gate.asr.title': 'Speech Recognition Model Not Downloaded',
+    'gate.asr.sub': 'Simultaneous interpretation needs the speech recognition pack. Download it on the Resources page.',
+    'gate.asrTts.title': 'Speech Recognition and Speech Pack Not Ready',
+    'gate.asrTts.sub': 'Simultaneous interpretation needs both the speech recognition and speech synthesis packs. Download them on the Resources page.',
+    'gate.asrMt.title': 'Speech Recognition and Translation Model Not Downloaded',
+    'gate.asrMt.sub': 'Simultaneous interpretation also needs the speech recognition pack and the translation model. Download them on the Resources page.',
     'sv.title': 'Save this translation?',
     'sv.discard': 'Don\'t Save',
     'sv.save': 'Save',

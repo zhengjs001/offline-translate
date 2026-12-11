@@ -153,8 +153,13 @@ void main() {
 
       // 门控把用户挡在门外是预期行为；但必须是「一条可操作的弹窗」，
       // 而不是进去一个永远转圈的听译页。
-      // 2026-12-10 起文案按缺口选：缺 MT + tts，标题「翻译模型未下载」（15 号文档）。
-      expect(find.text('翻译模型未下载'), findsOneWidget);
+      // 问题 C-2 起：语音页缺 asr+tts+mt1 走「三包全缺」文案，三个包都点名，
+      // 旧文案只说「翻译模型 + 语音包」，语音识别被漏掉。
+      expect(find.text('离线资源未下载'), findsOneWidget);
+      // 18 号文档：副标题全量移除，三包点名那句不再出现，只剩标题 + 「去资源包」。
+      expect(find.text('请在资源包页下载语音识别、语音合成和翻译模型。'), findsNothing,
+          reason: '副标题已按产品要求删除');
+      expect(find.text('去资源包'), findsOneWidget, reason: '按钮还在，用户仍能一键下去');
       expect(find.byType(ListenPage), findsNothing);
     });
   });

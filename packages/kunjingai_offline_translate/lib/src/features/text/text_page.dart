@@ -10,6 +10,7 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/screen_awake.dart';
 import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
 import '../../engine/translator_engine.dart';
@@ -52,6 +53,8 @@ class _TextPageState extends State<TextPage> {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    unawaited(ScreenAwake.hold());
     // TC-TX-06：有原文或译文且未保存时，离开需确认。
     AppNav.registerUnsaved(
       AppRoutes.text,
@@ -92,6 +95,8 @@ class _TextPageState extends State<TextPage> {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     AppNav.unregisterUnsaved(AppRoutes.text);
     // 共享引擎不能在这里释放：另一个页面还在用它。
     _controller.dispose();

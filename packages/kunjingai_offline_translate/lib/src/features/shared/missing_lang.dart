@@ -78,7 +78,6 @@ Future<void> showMissingMtPackDialog(BuildContext context, [AppState? state]) as
     context,
     icon: 'download',
     title: context.t('mtPack.missingTitle'),
-    subtitle: context.t('mtPack.missingSub'),
     okText: context.t('mtPack.goto'),
     result: 'resources',
   );

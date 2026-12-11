@@ -81,46 +81,39 @@ void main() {
       return (tester, state);
     }
 
-    testWidgets('MT idle（tts done）：标题共用 + idle 副标题，无百分比', (tester) async {
+    testWidgets('MT idle（tts done）：只有标题，无副标题、无百分比', (tester) async {
       asAndroid();
       final (t, state) = await pumpEn(tester);
       state.setPkgStatusForTest('tts', PkgStatus.done); // 只缺 mt1，排除 AndTts 分支
       await t.tap(find.text('go-text'));
       await t.pumpAndSettle();
       expect(find.text('Translation Model Not Downloaded'), findsOneWidget);
-      expect(
-        find.text('The offline translation model is about 542 MB. Download it before using translation.'),
-        findsOneWidget,
-      );
+      // 18 号文档：副标题全量移除 —— 体积说明不能再出现。
+      expect(find.textContaining('517 MB'), findsNothing, reason: '副标题已删，别再写体积');
       expect(find.textContaining('%'), findsNothing, reason: 'idle 不显示百分比');
     });
 
-    testWidgets('MT downloading + tts 也缺：dlAndTts 合并文案，只弹一个', (tester) async {
+    testWidgets('MT downloading + tts 也缺：百分比并进标题，只弹一个', (tester) async {
       asAndroid();
       final (t, state) = await pumpEn(tester);
       state.setPkgStatusForTest('mt1', PkgStatus.downloading);
       await t.tap(find.text('go-text'));
       await t.pumpAndSettle();
-      expect(find.text('Translation Model Not Downloaded'), findsOneWidget);
-      expect(
-        find.textContaining('downloading (0%)'),
-        findsOneWidget,
-        reason: '下载中文案带百分比，且不出现第二个 tts 弹窗',
-      );
+      // 标题现在自带百分比（副标题没了，这是"正在下"与"没开始"的唯一区分）
+      expect(find.textContaining('Translation Model Not Downloaded'), findsOneWidget);
+      expect(find.textContaining('(0%)'), findsOneWidget, reason: '下载中把百分比并进标题');
       expect(find.text('Speech Pack Not Ready'), findsNothing);
     });
 
-    testWidgets('MT paused：paused 副标题带百分比', (tester) async {
+    testWidgets('MT paused：标题同样带百分比', (tester) async {
       asAndroid();
       final (t, state) = await pumpEn(tester);
       state.setPkgStatusForTest('tts', PkgStatus.done);
       state.setPkgStatusForTest('mt1', PkgStatus.paused);
       await t.tap(find.text('go-text'));
       await t.pumpAndSettle();
-      expect(
-        find.textContaining('paused (0%)'),
-        findsOneWidget,
-      );
+      expect(find.textContaining('(0%)'), findsOneWidget);
+      expect(find.textContaining('paused'), findsNothing, reason: '副标题已删，暂停态只在标题里带百分比');
     });
 
     testWidgets('MT done 只缺 tts（Android）：语音包文案', (tester) async {
@@ -145,14 +138,14 @@ void main() {
       expect(find.text('Text Translation'), findsWidgets, reason: '应真正进入文字页');
     });
 
-    testWidgets('iOS：MT 未就绪仍拦，但副标题不提 tts', (tester) async {
+    testWidgets('iOS：MT 未就绪仍拦，标题不提 tts', (tester) async {
       asIOS();
       final (t, state) = await pumpEn(tester);
       state.setPkgStatusForTest('tts', PkgStatus.done);
       await t.tap(find.text('go-text'));
       await t.pumpAndSettle();
-      expect(find.text('The offline translation model is about 542 MB. Download it before using translation.'),
-          findsOneWidget);
+      expect(find.text('Translation Model Not Downloaded'), findsOneWidget);
+      expect(find.textContaining('517 MB'), findsNothing, reason: '副标题已删');
       expect(find.textContaining('speech pack'), findsNothing, reason: 'iOS 退化为纯 MT 文案');
     });
   });

@@ -158,12 +158,16 @@ void main() {
     await tester.tap(find.text('资源包').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    // 18 号文档：型号上移到页头右侧，卡片内那行「Qwen3-0.6B · int4」删掉。
+    expect(find.text('Qwen3-0.6B'), findsOneWidget);
+    expect(find.text('Qwen3-0.6B · int4'), findsNothing);
     expect(find.text('按语种下载'), findsNothing);
     expect(find.text('选择翻译引擎'), findsNothing);
+    // 卡末的整包说明也按产品要求去掉。
     expect(
       find.text('单一 int4 整包，支持 119 种语言；长尾小语种质量一般，不可按语种拆包。'),
-      findsOneWidget,
+      findsNothing,
+      reason: '描述句已删，卡片只剩指标格 + 按钮',
     );
   });
 
@@ -380,13 +384,22 @@ void main() {
     // 但它**不在 SDK 里**——客户 App 可能根本没有外设端口，写死等于把两页变成
     // 永久不可达。SDK 只留一个默认 null 的钩子（`AppNav.accessGate`），由
     // `OfflineTranslateApp` 注入，所以这条用例测的是 App 层。
-    await pumpPhone(tester);
+    // 18 号文档问题 C：资源门控现在排在设备门控**之前**，包没就绪时先弹资源包窗，
+    // 根本走不到设备这一关。所以要先把三个包置 done、设备保持未连，
+    // 才测得到「设备门控归 App」这条规则。
+    final state = AppState();
+    for (final id in {'asr', 'tts', 'mt1'}) {
+      state.setPkgStatusForTest(id, PkgStatus.done);
+    }
+    await pumpPhone(tester, state: state);
 
     await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
 
     expect(find.text('设备未连接'), findsOneWidget);
-    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsOneWidget);
+    // 18 号文档：设备弹窗的副标题也删了，标题 + 「去连接」/「取消」就够。
+    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsNothing,
+        reason: '副标题已按产品要求删除');
     // 没有跳转：首页还在前台（被 push 覆盖的页会 offstage，find 找不到）
     expect(find.text('添加设备'), findsOneWidget, reason: '被拦下时不该离开首页');
 
@@ -437,8 +450,11 @@ void main() {
 
     await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
-    // 2026-12-10 起门控文案按缺口选：缺 MT + tts，弹合并文案（15 号文档 §4.4）
-    expect(find.text('翻译模型未下载'), findsOneWidget);
+    // 问题 C-2：语音页缺三个包时走「三包全缺」标题。
+    expect(find.text('离线资源未下载'), findsOneWidget);
+    // 18 号文档：副标题全量移除 —— 三包点名那句不再出现，但按钮仍在。
+    expect(find.text('请在资源包页下载语音识别、语音合成和翻译模型。'), findsNothing,
+        reason: '副标题已按产品要求删除');
     expect(find.text('去资源包'), findsOneWidget);
   });
 

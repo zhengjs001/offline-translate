@@ -148,56 +148,58 @@ class AppNav {
   /// 允许里面弹对话框再返回。
   static Future<bool> Function(BuildContext context, String target)? accessGate;
 
-  /// 门控弹窗的 (标题, 副标题)。
+  /// 门控弹窗的标题（副标题已按产品要求全量移除，见 18 号文档）。
   ///
-  /// 三条分支对应 15 号文档 §4.4：
-  /// - 缺 mt1：三态共用标题，副标题按 idle / downloading / paused 变；
-  ///   同时缺 tts（仅 Android）时用 AndTts 版，避免连弹两个框。
-  /// - 只缺 tts（仅 Android，mt1 已 done）：语音包文案。
-  /// - 其余（只剩 asr 等）：沿用原有通用文案。
-  static (String, String) _gateCopy(BuildContext context, AppState state, Set<String> missing) {
-    final title = context.t('gate.mt.title');
+  /// 判定顺序：**先 ASR，再 MT，最后 TTS**。
+  ///
+  /// - 缺 asr：语音两页（同传 / 面对面）才可能命中。按「还缺什么」再分四档：
+  ///   三包全缺 / asr+tts / asr+mt1 / 只缺 asr。
+  /// - 缺 mt1（不含 asr）：三态共用同一句标题；**下载中 / 已暂停时把百分比并进标题**
+  ///   （「翻译模型未下载（47%）」）—— 副标题删掉后，这是"正在下"与"没开始"的唯一区分，
+  ///   丢掉用户会以为根本没下。
+  /// - 只缺 tts（仅安卓，mt1 已 done）：语音包标题。
+  /// - 其余（只剩 asr 等）：沿用原有通用标题。
+  ///
+  /// **为什么 ASR 必须单列**（问题 C-2）：原来只有 mt1 / tts 两个维度，于是
+  /// 同传听译（缺 asr+tts+mt1）和文字翻译（缺 tts+mt1）落在同一句文案上 ——
+  /// 弹窗只让用户下「翻译模型 + 语音包」，用户照做之后回来照样进不去，因为
+  /// 真正缺的第一个包（语音识别）压根没被提起。
+  static String _gateCopy(BuildContext context, AppState state, Set<String> missing) {
     final pct = '${state.progress('mt1').round()}';
-    final vars = {'pct': pct};
-    if (missing.contains('mt1')) {
+    if (missing.contains('asr')) {
       final withTts = missing.contains('tts');
-      final subKey = switch (state.status('mt1')) {
-        PkgStatus.downloading =>
-          withTts ? 'gate.mt.dlAndTtsSub' : 'gate.mt.dlSub',
-        PkgStatus.paused =>
-          withTts ? 'gate.mt.pausedAndTtsSub' : 'gate.mt.pausedSub',
-        _ => withTts ? 'gate.mt.idleAndTtsSub' : 'gate.mt.idleSub',
-      };
-      return (title, context.t(subKey, vars));
+      final withMt = missing.contains('mt1');
+      if (withTts && withMt) {
+        // 三包全缺（安卓语音页）：定案一句话说清三个包，不报体积。
+        return context.t('gd.resTitle2');
+      }
+      if (withTts) return context.t('gate.asrTts.title');
+      if (withMt) return context.t('gate.asrMt.title');
+      return context.t('gate.asr.title');
     }
-    if (missing.contains('tts')) {
-      return (context.t('gate.tts.title'), context.t('gate.tts.sub'));
+    if (missing.contains('mt1')) {
+      // idle 用纯标题：套模板会写成「未下载（0%）」，自相矛盾。
+      final status = state.status('mt1');
+      if (status == PkgStatus.downloading || status == PkgStatus.paused) {
+        return context.t('gate.mt.titlePct', {'pct': pct});
+      }
+      return context.t('gate.mt.title');
     }
-    return (context.t('gd.resTitle2'), context.t('gd.resSub2'));
+    if (missing.contains('tts')) return context.t('gate.tts.title');
+    return context.t('gd.resTitle2');
   }
 
-  /// 点「去资源包」后的续传动作，严格按 15 号文档 §3.3 分流：
-  /// - mt1 paused → resume('mt1')（Q4 自动续传，用户到资源页即见进度上涨）；
-  /// - mt1 idle → batchDownload() 沿用现状把 asr/tts 起起来，mt1 由用户在资源页确认下载；
-  /// - mt1 downloading → 不再重复启动，只 push 资源页，避免进度抖动；
-  /// - 只缺 asr / tts（mt1 已就绪）→ 走既有批量续传。
+  /// 点「去资源包」后的续传动作。
+  ///
+  /// **按「这一页缺什么」精准下**（问题 C-1）：原来不管从哪一页进来都只起
+  /// asr / tts，而文字页真正缺的 mt1、拍照页唯一缺的 mt1 一个字节都没动 ——
+  /// 用户下去盯着 ASR 的进度条看完，回来还是被同一个弹窗拦住。
+  ///
+  /// 每个包的状态分流仍交给 `AppState.batchDownload`：idle 起、paused 续、
+  /// downloading / done 不动（`start()` 自身也幂等，不会起两个 runner）。
   static void _resumeFromGate(AppState state, Set<String> missing) {
-    if (missing.contains('mt1')) {
-      switch (state.status('mt1')) {
-        case PkgStatus.paused:
-          state.resume('mt1');
-        case PkgStatus.idle:
-          // 542 MB 大包，idle 时沿用「去资源包自己下」的既有节奏；
-          // asr / tts 仍交给批量续传，MT 由用户在资源页确认。
-          state.batchDownload();
-        case PkgStatus.downloading:
-        case PkgStatus.done:
-          break; // 已在下 / 已就绪，不做多余动作
-      }
-      return;
-    }
-    // 缺的是 asr / tts（mt1 已 done）：走既有批量续传
-    state.batchDownload();
+    if (missing.isEmpty) return;
+    state.batchDownload(only: missing);
   }
 
   /// 统一跳转。返回 true 表示实际发生了导航。
@@ -230,35 +232,24 @@ class AppNav {
       return false;
     }
 
-    // 1) 宿主准入（设备门控是其中一种）：**由宿主注入，SDK 不写死**。
-    //
-    // 译了么自家 App 的规则是「没连蓝牙外设不许进同传 / 面对面」，但这条不能写进
-    // SDK：客户 App 可能根本没有外设端口（`state.device == null`），写死等于把
-    // 这两页变成永久不可达 —— 功能直接消失，比串音严重得多。规则放在
-    // [accessGate]，默认 null = 不拦（客户零影响）；译了么在 App 的 `initState`
-    // 里注入（见 `flutter_app/lib/app/app.dart`）。
-    final gate = accessGate;
-    if (gate != null) {
-      if (!await gate(context, target)) return false;
-      // 钩子里通常要弹对话框：await 之后当前页可能已经不在栈上了。
-      if (!context.mounted) return false;
-    }
-
     final state = AppScope.of(context);
     final navigator = Navigator.of(context);
     final current = _currentRoute(context, from) ?? AppRoutes.home;
 
-    // 3) 资源门控：只校验该屏真正依赖的包（TC-GD-02/03）
+    // 1) 资源门控：只校验该屏真正依赖的包（TC-GD-02/03）
+    //
+    // **必须排在宿主准入之前**（18 号文档问题 C）：资源是"有没有东西可用"，
+    // 设备是"能不能用"，前者是后者的前提。原来设备门控在前，全新安装时用户
+    // 先被叫去连蓝牙，连完回来再点一次才发现包没下 —— 顺序反了，白跑一趟。
     final needs = needsFor(target);
     if (resRequired.contains(target) && !state.packagesReady(needs)) {
-      // 文案按「缺什么 + MT 什么状态」选，避免把「下载中」说成「未下载」（15 号文档 §4）
+      // 标题按「缺什么 + MT 什么状态」选：下载中会把百分比并进标题（无副标题了）
       final missing = missingPkgs(state, needs);
-      final copy = _gateCopy(context, state, missing);
+      final title = _gateCopy(context, state, missing);
       final action = await showGateDialog(
         context,
         icon: 'download',
-        title: copy.$1,
-        subtitle: copy.$2,
+        title: title,
         okText: context.t('gate.mt.goto'),
         result: 'download',
       );
@@ -272,6 +263,21 @@ class AppNav {
         await _push(navigator, AppRoutes.resources);
       }
       return false;
+    }
+
+    // 2) 宿主准入（设备门控是其中一种）：**由宿主注入，SDK 不写死**。
+    //
+    // 译了么自家 App 的规则是「没连蓝牙外设不许进同传 / 面对面」，但这条不能写进
+    // SDK：客户 App 可能根本没有外设端口（`state.device == null`），写死等于把
+    // 这两页变成永久不可达 —— 功能直接消失，比串音严重得多。规则放在
+    // [accessGate]，默认 null = 不拦（客户零影响）；译了么在 App 的 `initState`
+    // 里注入（见 `flutter_app/lib/app/app.dart`）。
+    final gate = accessGate;
+    if (gate != null) {
+      if (!await gate(context, target)) return false;
+      // 钩子里通常要弹对话框：await 之后当前页可能已经不在栈上了。
+      // 资源块里也 await 过 showGateDialog，这里更要有这道检查。
+      if (!context.mounted) return false;
     }
 
     // 4) 未保存确认（TC-TX-06）

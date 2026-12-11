@@ -94,7 +94,8 @@ void main() {
     await tester.tap(trashIcon);
     await tester.pumpAndSettle();
     expect(find.text('删除这条记录？'), findsOneWidget);
-    expect(find.text('删除后无法恢复。'), findsOneWidget);
+    // 18 号文档：弹窗副标题全量移除 —— 这句「删除后无法恢复。」不该再出现。
+    expect(find.text('删除后无法恢复。'), findsNothing, reason: '副标题已按产品要求删除');
     await tester.tap(find.text('取消'));
     await tester.pumpAndSettle();
     expect(find.text('记录详情'), findsOneWidget, reason: '取消后应留在详情页');

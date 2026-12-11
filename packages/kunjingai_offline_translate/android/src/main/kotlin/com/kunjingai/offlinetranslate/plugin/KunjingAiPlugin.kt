@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.MediaStore
+import android.view.WindowManager
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
@@ -292,6 +293,7 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
             "rxBytes" -> result.success(TrafficStats.getTotalRxBytes())
             "freeBytes" -> result.success(freeBytes())
             "online" -> result.success(isOnline())
+            "keepScreenOn" -> result.success(setKeepScreenOn(call.argument<Boolean>("on") ?: false))
             "saveImageToGallery" -> {
                 val path = call.argument<String>("path")
                 if (path.isNullOrEmpty()) {
@@ -397,6 +399,36 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } catch (_: Exception) {
         false
+    }
+
+    // ------------------------------------------------------------------
+    // 屏幕常亮
+    // ------------------------------------------------------------------
+
+    /**
+     * 屏幕常亮开关（问题 F）。
+     *
+     * 用 `FLAG_KEEP_SCREEN_ON` 而不是 PowerManager 的 WakeLock：
+     *   * 这个 flag 只影响**当前 Activity 窗口**，页面销毁 / 退到后台自动失效，
+     *     不存在「忘记 release 导致永久耗电」的经典 WakeLock 事故；
+     *   * **不需要任何权限**（WakeLock 要 `WAKE_LOCK`，虽然已声明给下载服务用了，
+     *     但为一个开关再借一次权限没必要）。
+     *
+     * 返回 false 表示没有 Activity 附着（冷启动 / headless）：Dart 侧静默忽略，
+     * 最多不常亮，绝不能让页面进不去。
+     */
+    private fun setKeepScreenOn(on: Boolean): Boolean {
+        val act = activity ?: return false
+        return try {
+            if (on) {
+                act.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                act.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     // ------------------------------------------------------------------

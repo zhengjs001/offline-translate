@@ -182,11 +182,10 @@ class _MePageState extends State<MePage> {
       builder: (_) => Material(
         color: Colors.transparent,
         child: ProtoDialog(
-          // 原型 L1046-1054：无图标。但这里必须补一句副标题 ——
-          // 这一步会连 1.1 GB 的模型一起删掉，不写清楚等于骗人。
+          // 18 号文档：副标题按产品要求移除，只留标题 + 两个按钮。
+          // 「会连模型一起删」不再提前告知 —— 这是已确认的取舍，别把字加回来。
           icon: null,
           title: context.t('cache.title'),
-          subtitle: context.t('cache.warn'),
           okText: context.t('cache.confirm'),
           onCancel: () => Navigator.of(context).pop(false),
           onOk: () => Navigator.of(context).pop(true),

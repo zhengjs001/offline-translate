@@ -19,6 +19,7 @@ import '../../core/app_state.dart';
 import '../../core/gallery_saver.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/screen_awake.dart';
 import '../../domain/pipeline_a.dart';
 import '../../domain/shot_render.dart';
 import '../../engine/mlkit_engine.dart';
@@ -142,6 +143,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    unawaited(ScreenAwake.hold());
     // 切后台要主动放掉相机：不释放的话，回到前台预览是黑屏，而且相机会被
     // 我们一直占着，别的 App 打不开。
     WidgetsBinding.instance.addObserver(this);
@@ -173,6 +176,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     WidgetsBinding.instance.removeObserver(this);
     AppNav.unregisterUnsaved(AppRoutes.camera);
     // 相机必须在这里放掉：页面被 pop 掉时 dispose 先于任何路由回调，
@@ -352,7 +357,6 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         child: ProtoDialog(
           icon: 'camera',
           title: ctx.t('camera.permTitle'),
-          subtitle: ctx.t('camera.permBody'),
           cancelText: ctx.t('res.cancel'),
           okText: ctx.t('camera.permGo'),
           onMaskTap: () => Navigator.of(ctx).pop(false),

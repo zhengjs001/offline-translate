@@ -21,6 +21,7 @@ import 'lang_retry_queue.dart';
 import 'languages.dart';
 import 'prefs.dart';
 import 'promo_shots.dart';
+import 'screen_awake.dart';
 
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
 enum PkgStatus { idle, downloading, paused, done }
@@ -570,13 +571,7 @@ class AppState extends ChangeNotifier {
     // 通知文案：引擎层只管「现在在不在收字节」，话术归这里（要跟随 App 语言）。
     downloader.noticeBuilder = _downloadNotice;
     await downloader.restore();
-    _dlSub?.cancel();
-    _dlSub = downloader.changes.listen((t) {
-      final key = _revIdMap[t.id] ?? t.id;
-      if (!_pkgs.containsKey(key)) return;
-      _applyTask(key, t);
-      notifyListeners();
-    });
+    _bindDownloaderStream();
     // 把恢复出的状态（含 paused 断点）同步到 UI：
     // 只同步 done 会让「杀进程后重启」看起来像从没下过，用户以为白下了。
     for (final entry in idMap.entries) {
@@ -588,6 +583,30 @@ class AppState extends ChangeNotifier {
   }
 
   bool get hasRealDownloader => _downloader != null;
+
+  /// 把引擎的进度流接到 UI 状态上（可重入，先取消旧订阅）。
+  ///
+  /// **必须抽出来单独一份**，因为清缓存（[wipeAll]）会 `cancel` 掉这条订阅 ——
+  /// 当时为了防止「边删边被写回来」是对的，但清完之后再也没有人重建它：
+  /// 引擎照样在下、文件照样在写，`_pkgs` 却一条事件都收不到，界面就永远停在
+  /// 「0%，颗粒无收」。用户看到的「清缓存后点下载，进度永久 0%」就是这里。
+  ///
+  /// 于是把它做成可重复调用的：`attachDownloader` 装配时调一次，[wipeAll]
+  /// 收尾时再调一次，两边共用同一段逻辑，不会再出现「取消了却没人重建」。
+  void _bindDownloaderStream() {
+    _dlSub?.cancel();
+    final downloader = _downloader;
+    if (downloader == null) {
+      _dlSub = null;
+      return;
+    }
+    _dlSub = downloader.changes.listen((t) {
+      final key = _revIdMap[t.id] ?? t.id;
+      if (!_pkgs.containsKey(key)) return;
+      _applyTask(key, t);
+      notifyListeners();
+    });
+  }
 
   /// 老版本遗留的 int8 / int8g 整包目录（方案 14 §3.3）。
   /// 资源页进页时用它决定要不要弹「模型已升级」提示。
@@ -742,18 +761,60 @@ class AppState extends ChangeNotifier {
     if (changed) notifyListeners();
   }
 
-  /// 回到前台：把界面上的数字拉回真值。
+  /// 回到前台：把界面上的数字拉回真值，然后把被系统打断的下载续上。
   ///
   /// 后台期间 Dart isolate 是冻住的（iOS 直接被系统挂起），`changes` 流一条
   /// 事件都收不到，界面就停在切走那一刻。而下载其实还在跑：
   ///   * iOS —— 系统守护进程在跑后台会话，只有 `bgState` 知道真实进度；
   ///   * 安卓 —— 前台服务在跑，磁盘上的 `.part` 已经涨了。
   ///
-  /// 只补进度，不判完成（那是 [reconcilePackages] 的事，要走 SHA 校验）。
+  /// 只补进度，不判完成（那是 [reconcilePackages] 的事，要走 SHA 校验）；
+  /// 收尾仍交给引擎的 `start()` —— 它重跑一遍发现文件齐了就自己置 done。
+  ///
+  /// 顺序不能反：先对齐进度再续传 —— 反过来会拿旧百分比去算断点。
   Future<void> onAppResumed() async {
     final dl = _downloader;
     if (dl == null) return;
     await dl.reconcileNative();
+    resumeInterruptedDownloads();
+  }
+
+  /// 把「被系统打断」的下载自动续上（Q-4）。
+  ///
+  /// 只认两种情况：
+  ///   * UI 侧还停在 `downloading`：切后台那一刻还在下，回来自然该继续；
+  ///   * 引擎侧 `interrupted == true`：被强杀 / 断网 / 系统回收打断留下的断点
+  ///     （用户主动按暂停时引擎会把 `interrupted` 清掉，两者不会混）。
+  ///
+  /// **用户手动按的 `paused` 绝不自动续** —— 那是他明确表达的意图，替他点
+  /// 「继续」等于把「先别下」当成「快下」。这条边界是定案，别因为「反正也不差
+  /// 这一次」而放宽。
+  ///
+  /// 前台期间的断网恢复不归这里管：引擎自带重试链（停滞看门狗 + `maxRetries`）
+  /// 会把单次抖动扛过去；真断到 `failed` 的，要用户看一眼提示再决定。
+  void resumeInterruptedDownloads() {
+    final dl = _downloader;
+    if (dl == null) return;
+    var changed = false;
+    for (final key in _pkgs.keys.toList()) {
+      final st = _pkgs[key];
+      if (st == PkgStatus.done || st == null) continue;
+      final task = dl.task(_taskId(key));
+      if (task == null || task.state == DlState.done) continue;
+      final wasRunning = st == PkgStatus.downloading;
+      final wasInterrupted = st == PkgStatus.paused && task.interrupted;
+      if (!wasRunning && !wasInterrupted) continue;
+      _pkgs[key] = PkgStatus.downloading;
+      _downloadEverStarted = true;
+      // 自动续上的这一轮同样要能报错：用户就在屏幕前，失败了得让他看见。
+      _failureArmed = true;
+      lastDownloadFailureId = null;
+      lastDownloadFailure = null;
+      // start() 自己幂等（真在跑就直接 return），不用先判引擎状态。
+      unawaited(dl.start(_taskId(key)));
+      changed = true;
+    }
+    if (changed) notifyListeners();
   }
 
   /// 由使用方（听译页）上报「这个包在磁盘上不完整」，把 UI 与引擎一起退回 idle。
@@ -1305,7 +1366,7 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  /// 把「该下但没在下」的必装包全部推起来。
+  /// 把「该下但没在下」的包全部推起来。
   ///
   /// **暂停的必须一并续上**（曾经只认 idle，漏了 paused）：用户在资源页点了
   /// 「暂停」→ 回首页点同传 → 门控弹「离线资源未下载」→ 点「去下载」→
@@ -1314,11 +1375,19 @@ class AppState extends ChangeNotifier {
   /// 「去下载」的语义是「我要它继续下」，不是「只下还没开始下的」。
   ///
   /// downloading 不重复启动（[startDownload] 也拦着）；done 无需再动。
-  void batchDownload() {
-    // 只批量下载必装包；MT 是引擎选择，等用户选定再下。
-    // iOS 跳过 tts：系统发音人不需要神经包（Q6），资源页也不显示那张卡，
-    // 若照下会产生一个用户永远看不到、也无法在界面控制的隐藏下载任务。
-    for (final id in requiredPkgIds) {
+  ///
+  /// [only] 是门控传进来的「**这一页到底缺哪几个包**」。不传时退回必装两包
+  /// （首页 / 资源页「全部下载」的语义）。
+  ///
+  /// 为什么必须能指定：`AppNav.resNeeds` 里文字翻译要的是 `{mt1, tts}`、拍照只要
+  /// `{mt1}`，而这里原来写死 `requiredPkgIds = {asr, tts}` —— 用户从文字翻译页被
+  /// 门控拦下，点「去资源包」，结果下去下一堆**这一页根本不需要的 ASR**，真正
+  /// 要的 mt1 一个字节都没动，回来还是进不去。这就是「门控去资源包下错包」。
+  void batchDownload({Set<String>? only}) {
+    final ids = only ?? requiredPkgIds;
+    for (final id in ids) {
+      // iOS 跳过 tts：系统发音人不需要神经包（Q6），资源页也不显示那张卡，
+      // 若照下会产生一个用户永远看不到、也无法在界面控制的隐藏下载任务。
       if (id == 'tts' && isIOS) continue;
       switch (_pkgs[id]) {
         case PkgStatus.idle:
@@ -1422,8 +1491,22 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 是否该弹「全部下载完成」。
+  ///
+  /// 除了必装包就绪之外，**MT 也必须 done**：`resourcesReady` 只看 `{asr, tts}`
+  /// （MT 是引擎选择，不在必装集合里），于是「只下了 ASR + TTS」那一刻它就为真，
+  /// `downloadInProgress` 也已经是 false（mt1 停在 idle，既不是 downloading 也不是
+  /// paused）→ 用户从门控进来、刚下完两个包，就被弹一句「全部下载完成」，而翻译
+  /// 模型一个字节都没有，回去文字翻译照样进不去。
+  ///
+  /// 只在这里加条件，`resourcesReady` **不动**：它还被门控 / 卡片状态复用，
+  /// 改它会连带把「资源就绪」判成 false，牵连面比这个大得多。
   bool get shouldShowAllDone =>
-      _downloadEverStarted && !downloadInProgress && resourcesReady && _enteredResViaGate;
+      _downloadEverStarted &&
+      !downloadInProgress &&
+      resourcesReady &&
+      _pkgs['mt1'] == PkgStatus.done &&
+      _enteredResViaGate;
 
   void _ensureTicker() {
     if (_ticker != null) return;
@@ -1531,6 +1614,10 @@ class AppState extends ChangeNotifier {
     _dataBytes = 0;
     _enteredResViaGate = false;
     _downloadEverStarted = false;
+    // 收尾必须把进度订阅接回来：上面为「边删边写」取消过一次，但清完之后
+    // 引擎还是那个引擎，用户马上再点下载，没有订阅就一条进度事件都收不到。
+    // （问题 A：清缓存后点下载，进度永久 0%。）
+    _bindDownloaderStream();
     notifyListeners();
   }
 
@@ -1553,6 +1640,10 @@ class AppState extends ChangeNotifier {
     _ticker?.cancel();
     _voiceIdleTimer?.cancel();
     _dlSub?.cancel();
+    // 屏幕常亮计数归零（问题 F）：宿主「退出离线翻译」可能整段 pop 掉，
+    // 某些页面的 dispose 根本不会跑，计数就会一直 > 0 —— 用户的屏幕再也不会
+    // 自动息屏，而且完全看不出是我们干的。
+    unawaited(ScreenAwake.reset());
     // 语种下载队列（含自动重试）必须在这里收：它还持有 Timer 和引擎回调，
     // 留着只会在树拆掉之后继续朝已经不存在的 UI 发通知。
     _langHub?.dispose();

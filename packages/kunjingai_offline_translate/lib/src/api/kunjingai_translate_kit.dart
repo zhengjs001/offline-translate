@@ -137,21 +137,19 @@ class KunjingAiTranslateKit {
           NativeBgTransfer.available ? NativeBgTransfer() : null;
       bgTransfer?.install();
 
-      /// 前台判定，交给下载引擎决定「这一轮文件走 HttpClient 还是原生会话」。
+      /// **不再注入前台判定**（A+ 之后它是个坑）。
       ///
-      /// 真机对照过：同一 WiFi、同一个 ModelScope 源，安卓（HttpClient）几分钟
-      /// 下完 517 MB，iPhone XS（后台会话）长时间停在 98% 不动 —— 系统对
-      /// background session 的吞吐做了节流，而前台根本不需要它保活。
-      /// 拿不到生命周期（首帧之前）按前台算，走上更快且能续传的那条。
-      bool inForeground() {
-        final s = WidgetsBinding.instance.lifecycleState;
-        return s == null || s == AppLifecycleState.resumed;
-      }
-
+      /// 原来这里按 `lifecycleState` 决定「这一轮文件走 HttpClient 还是原生
+      /// 会话」，本意是躲开系统对 background session 的吞吐节流。真机 16 分钟
+      /// 重测证明代价完全不对等：前台发起的所有文件都走了 HttpClient，用户一
+      /// 锁屏、Dart isolate 一冻，传输就地停摆，`BgSession` 一次都没被用上 ——
+      /// 表现就是「锁屏后进度永远停在切走那一刻」。
+      ///
+      /// 现在只要注入了 [NativeBgTransfer] 就一律走系统后台会话（批量预投递），
+      /// 速度换「锁屏也能下完」，这是用户明确要的取舍。
       final downloader = ModelDownloader(
         rootDir: modelsDir,
         noticeSink: state.pkgNoticeSink,
-        isForeground: inForeground,
         bgTransfer: bgTransfer,
       );
 

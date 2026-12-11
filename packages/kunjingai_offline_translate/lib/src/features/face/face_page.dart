@@ -11,6 +11,7 @@ import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/promo_shots.dart';
 import '../../core/rec_config.dart';
+import '../../core/screen_awake.dart';
 import '../../core/speak_action.dart';
 import '../../domain/pipeline_a.dart';
 import '../../engine/asr/asr_filter.dart';
@@ -174,6 +175,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    unawaited(ScreenAwake.hold());
     // 语音页在场期间 ASR 与 Qwen3 MT 是**共存**的（约 1.83 GB）。告诉 AsrService
     // 别让 Qwen3 加载时把 ASR 踢掉 —— 那是这两页要用的大头，一踢就成乒乓闪退。
     AsrService.enterVoiceUi();
@@ -268,6 +271,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     // 与 initState 的 enterVoiceUi 成对。最后一个语音页走掉时，由 AppState 决定
     // 要不要把 ASR 的 1.05 GB 收回去（只有装载了 Qwen3 才需要）。
     AsrService.exitVoiceUi();

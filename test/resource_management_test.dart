@@ -239,7 +239,7 @@ void main() {
     final state = AppState();
     await _pumpPage(tester, state);
 
-    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('Qwen3-0.6B'), findsOneWidget);
     expect(find.text('选择翻译引擎'), findsNothing);
     expect(find.text('ML Kit Translate'), findsNothing);
     expect(find.text('搜索语言名称或代码'), findsNothing);
@@ -327,7 +327,7 @@ void main() {
     final engine = _FakeEngine()..modelDownloaded = true;
     await _pumpPage(tester, state, engine: engine);
 
-    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('Qwen3-0.6B'), findsOneWidget);
     expect(find.text('搜索语言名称或代码'), findsNothing);
     expect(find.text('按语种下载'), findsNothing);
     expect(find.text('一键下载全部'), findsNothing);

@@ -90,7 +90,6 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
       context,
       icon: 'bluetooth',
       title: context.t('gd.devTitle'),
-      subtitle: context.t('gd.devSub'),
       okText: context.t('gd.connect'),
       result: 'connect',
     );

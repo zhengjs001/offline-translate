@@ -155,7 +155,7 @@ void main() {
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.resources);
 
-    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('Qwen3-0.6B'), findsOneWidget);
     expect(find.text('选择翻译引擎'), findsNothing);
     expect(find.text('ML Kit Translate'), findsNothing);
     expect(find.text('按语种下载'), findsNothing);

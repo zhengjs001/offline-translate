@@ -372,7 +372,9 @@ Future<String?> showGateDialog(
   BuildContext context, {
   required String icon,
   required String title,
-  required String subtitle,
+  // 18 号文档起 SDK 内部一律不传副标题（产品要求弹窗只有图标 + 标题 + 按钮）；
+  // 仍保留可选参数，客户自己的弹窗要写说明时继续可用。
+  String? subtitle,
   required String okText,
   required String result,
 }) async {
@@ -461,7 +463,6 @@ Future<bool> showDeleteHistoryDialog(BuildContext context) async {
         icon: 'trash',
         danger: true,
         title: ctx.t('hist.deleteTitle'),
-        subtitle: ctx.t('hist.deleteSub'),
         okText: ctx.t('hist.delete'),
         onMaskTap: () => Navigator.of(context).pop(false),
         onCancel: () => Navigator.of(context).pop(false),
@@ -484,7 +485,6 @@ Future<void> showAllDoneDialog(BuildContext context) {
       child: ProtoDialog(
         icon: 'check',
         title: ctx.t('done.title'),
-        subtitle: ctx.t('done.sub'),
         showCancel: false,
         okText: ctx.t('done.ok'),
         onOk: () {

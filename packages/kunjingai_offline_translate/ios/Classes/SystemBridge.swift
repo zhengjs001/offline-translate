@@ -81,6 +81,21 @@ public class SystemBridge: NSObject {
       DiagLog.Info("system.online -> \(ok)")
       result(ok)
 
+    /// 屏幕常亮（问题 F）。
+    ///
+    /// `isIdleTimerDisabled` 是 iOS 唯一的「别自动锁屏」开关，**不需要权限**。
+    /// 它作用于整个 App（不是某个页面），所以 Dart 侧用引用计数汇总后只下发
+    /// 最终布尔值 —— 页面栈切换时 initState / dispose 的顺序没有保证，
+    /// 逐页 toggle 会互相覆盖。
+    ///
+    /// 必须显式置回 false：这个 flag 不会随页面销毁自动失效，
+    /// 忘了关 = 用户手机永不自动息屏，是很严重的耗电投诉。
+    case "keepScreenOn":
+      let on = (call.arguments as? [String: Any])?["on"] as? Bool ?? false
+      UIApplication.shared.isIdleTimerDisabled = on
+      DiagLog.Info("system.keepScreenOn -> \(on)")
+      result(true)
+
     case "saveImageToGallery":
       guard let args = call.arguments as? [String: Any],
             let path = args["path"] as? String, !path.isEmpty else {

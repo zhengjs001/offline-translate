@@ -78,14 +78,14 @@ Future<TtsOutcome> speakText(
   }
 
   // 缺包是「点了没声音」里最常见的一种。只弹一句「请先下载」用户也不知道
-  // 去哪下、要下多大 —— 这里直接给出体积 + 一键跳资源页。
+  // 去哪下 —— 这里直接给一键跳资源页。
   //
   // 用 [AppScope.read] 而不是 `of`：这是 onTap 回调，建立依赖没有意义，
   // 而且回调可能在页面 dispose 之后才跑到这一行。
   final state = AppScope.read(context);
   final missing = state?.missingPkgForLang(l);
   if (state != null && missing != null) {
-    final go = await _askPack(context, state, missing);
+    final go = await _askPack(context);
     if (go && context.mounted) {
       await Navigator.of(context).pushNamed(AppRoutes.resources);
     }
@@ -131,10 +131,10 @@ Future<TtsOutcome> speakText(
 }
 
 /// 缺包确认。返回 true 表示用户点了「去下载」。
-Future<bool> _askPack(BuildContext context, AppState state, String pkgId) async {
-  // 体积取索引里的 totalBytes（换算成 MB），不是写死的常量 —— 包换版本时
-  // 弹窗上的数字要跟着变，写死迟早和资源页对不上。
-  final mb = state.downloadSizeMB(pkgId).total;
+///
+/// 18 号文档：副标题（「语音包未下载（约 N MB）」）按产品要求移除，所以这里
+/// 不再读取 `downloadSizeMB` —— 弹窗只剩标题 + 两个按钮。
+Future<bool> _askPack(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
     barrierColor: Colors.transparent,
@@ -143,7 +143,6 @@ Future<bool> _askPack(BuildContext context, AppState state, String pkgId) async 
       child: ProtoDialog(
         icon: 'doc',
         title: ctx.t('tts.pack.title'),
-        subtitle: '${ctx.t('tts.pack.body')} $mb MB',
         cancelText: ctx.t('res.cancel'),
         okText: ctx.t('tts.pack.go'),
         onMaskTap: () => Navigator.of(ctx).pop(false),

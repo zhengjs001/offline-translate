@@ -174,7 +174,6 @@ class ModelDownloader {
     ManifestFetcher? manifestFetcher,
     DownloadNoticeSink? noticeSink,
     NativeBgTransfer? bgTransfer,
-    this.isForeground,
     this.noticeThrottle = const Duration(milliseconds: 700),
     this.stallTimeout = const Duration(seconds: 30),
     this.maxRetries = 2,
@@ -184,23 +183,15 @@ class ModelDownloader {
         _noticeSink = noticeSink ?? const SystemDownloadNoticeSink(),
         _bg = bgTransfer;
 
-  /// App 现在是不是在前台。**只有 iOS 注入**，其它平台为 null。
+  /// **已删除：前台 / 后台不再决定传输路线（A+）。**
   ///
-  /// 为什么必须分：iOS 的 `URLSessionConfiguration.background` 是给「App 挂起后
-  /// 继续下」准备的，系统会对它的吞吐做节流 —— 真机实测同一网络下，安卓用
-  /// `HttpClient` 几分钟下完 517 MB，iPhone XS 走后台会话停在 98% 一动不动。
-  /// 用户在前台盯着进度条时，把传输交给系统守护进程纯亏：慢，而且沿用不了
-  /// `.part` 续传（后台会话不能边收边写）。
+  /// 旧版按「前台走 `HttpClient`、后台才交给原生」分流，理由是后台会话会被
+  /// 系统节流。但真机 16 分钟重测证明这条路整体不通：前台发起的所有文件都走了
+  /// `HttpClient`，用户一锁屏、Dart isolate 一冻，传输就地停摆，`BgSession`
+  /// 一次都没被用上（见 17 号文档 2.4 节）。
   ///
-  /// 所以：**前台走 `HttpClient`（快、可 Range 续传），切到后台后的下一个文件
-  /// 才交给原生会话**（那时只有它能在 App 挂起后继续跑）。
-  ///
-  /// null（未注入 / 测试 / 安卓）一律按前台处理。
-  final bool Function()? isForeground;
-
-  /// 当前是否在前台。拿不准时按前台算：前台路径更快且可续传，猜错的代价
-  /// 只是「退到后台后当前文件暂停，回前台接着下」，而不是整包重来。
-  bool get _inForeground => isForeground?.call() ?? true;
+  /// 现在只要注入了 [NativeBgTransfer]，**无论前后台**都把整批文件交给系统
+  /// 后台会话。速度上的让步换「锁屏也能下完」，这是用户明确要的取舍。
 
   /// 模型落盘根目录（App 私有目录）。
   final Directory rootDir;
@@ -760,59 +751,27 @@ class ModelDownloader {
 
   /// 多文件包：逐文件下载 + 校验 + 原子落盘，进度按字节聚合。
   ///
-  /// 续传粒度到文件级：已完成的文件直接跳过，只有中断的那个文件重下剩余部分。
-  /// `completed` 为「已完整落盘的文件字节数」，当前文件进度在此基础上叠加，
-  /// 避免每个 chunk 都去扫盘算总进度。
+  /// 两条路，**按平台分，按前后台分行不通**：
+  /// - 注入了 [NativeBgTransfer]（iOS）：走 [_runMultiBatch] —— 整批文件一次
+  ///   交给系统后台会话，Dart 只在事件到达时消费。锁屏 / 退后台 / 被系统回收
+  ///   期间都不依赖 Dart 是否活着。
+  /// - 没注入（安卓 / 桌面 / 测试）：走 [_runMultiSerial] —— 原来的 `HttpClient`
+  ///   逐文件路线，**逻辑一行没改**。
   Future<void> _runMulti(DlTask t, _Runner runner) async {
     final total = t.files.fold<int>(0, (s, f) => s + f.size);
     if (total > 0) t.totalBytes = total;
-    var completed = 0;
 
-    for (final f in t.files) {
-      if (runner.cancelled) return;
-      if (runner.paused) break;
+    final bg = _bg;
+    final completed = bg == null
+        ? await _runMultiSerial(t, runner)
+        : await _runMultiBatch(t, runner, bg);
+    // null = 取消 / 暂停 / 失败，状态已经各自落过，不再往下判完成。
+    if (completed == null) return;
+    await _completeMulti(t, completed);
+  }
 
-      final part = partOf(t.id, f.path);
-      final finalFile = fileOf(t.id, f.path);
-      await finalFile.parent.create(recursive: true);
-
-      // 已落盘的完好文件：跳过（不重复下载）。大小相同但哈希变了（换音色、
-      // 换配置）必须重下，否则「点了下载也没变化」。
-      if (await finalFile.exists() &&
-          await finalFile.length() == f.size &&
-          await _contentMatches(finalFile, f)) {
-        completed += f.size;
-        t.receivedBytes = completed;
-        continue;
-      }
-
-      // 前台优先 `HttpClient`，后台才交给原生会话。
-      //
-      // 真机对照（同一 WiFi、同一个 ModelScope 源、同样 517 MB int4 包）：
-      // 安卓走下面这条 `_downloadOneFile` 几分钟下完；iPhone XS 原来无条件走
-      // 原生后台会话，会长时间卡在 98%（大权重已落、卡在 10.9 MB 的
-      // tokenizer.json，且没有停滞超时，一卡就是一整晚）。
-      //
-      // 判定放在「每个文件开始前」，不放在任务开始时：一个 500 MB 的包下到一半
-      // 用户切后台，剩下的文件就该改走后台上会话；回前台再自动切回来。
-      final ok = (_bg != null && !_inForeground)
-          ? await _downloadOneFileNative(t, f, finalFile, runner, baseBytes: completed)
-          : await _downloadOneFile(t, f, part, finalFile, runner, baseBytes: completed);
-      if (!ok) return;
-      completed += f.size;
-      t.receivedBytes = completed;
-      _emit(t);
-      await _persist();
-    }
-
-    if (runner.cancelled) return;
-    if (runner.paused) {
-      t.state = DlState.paused;
-      _emit(t);
-      await _persist();
-      return;
-    }
-
+  /// 全部文件就位后的收尾（两条路径共用）。
+  Future<void> _completeMulti(DlTask t, int completed) async {
     // 全部文件到位才算包完成。
     final complete = t.totalBytes > 0 && completed >= t.totalBytes;
     if (complete) {
@@ -843,6 +802,190 @@ class ModelDownloader {
         PackageUnpacker.ensure(dirFor(t.id)).catchError((Object _) => 0),
       );
     }
+  }
+
+  /// 串行路线（无原生会话：安卓 / 桌面 / 测试）：逐文件下载，字节按
+  /// 「前面已完成 + 当前文件 done」累加。
+  ///
+  /// 续传粒度到文件级：已完成的文件直接跳过，只有中断的那个文件重下剩余部分。
+  ///
+  /// 返回已完成的文件字节数；取消 / 暂停 / 失败时返回 null（状态已落）。
+  Future<int?> _runMultiSerial(DlTask t, _Runner runner) async {
+    var completed = 0;
+
+    for (final f in t.files) {
+      if (runner.cancelled) return null;
+      if (runner.paused) break;
+
+      final part = partOf(t.id, f.path);
+      final finalFile = fileOf(t.id, f.path);
+      await finalFile.parent.create(recursive: true);
+
+      // 已落盘的完好文件：跳过（不重复下载）。大小相同但哈希变了（换音色、
+      // 换配置）必须重下，否则「点了下载也没变化」。
+      if (await finalFile.exists() &&
+          await finalFile.length() == f.size &&
+          await _contentMatches(finalFile, f)) {
+        completed += f.size;
+        t.receivedBytes = completed;
+        continue;
+      }
+
+      final ok = await _downloadOneFile(
+        t,
+        f,
+        part,
+        finalFile,
+        runner,
+        baseBytes: completed,
+      );
+      if (!ok) return null;
+      completed += f.size;
+      t.receivedBytes = completed;
+      _emit(t);
+      await _persist();
+    }
+
+    if (runner.cancelled) return null;
+    if (runner.paused) {
+      t.state = DlState.paused;
+      _emit(t);
+      await _persist();
+      return null;
+    }
+    return completed;
+  }
+
+  /// 批量路线（A+，iOS）：**扫描 → 批量投递 → 逐个等待校验**。
+  ///
+  /// 为什么必须批量：`URLSessionConfiguration.background` 的后台会话是系统守护
+  /// 进程在跑，App 被挂起 / 回收后依然继续 —— 前提是那些任务**已经排进会话**。
+  /// 旧实现把 `enqueue` 放在 for 循环里，投下一个要等 Dart 醒过来，于是「锁屏
+  /// 之后一个字节都不再动」，文件永远停在切换那一刻。一次全投出去，系统就能
+  /// 一口气下完，Dart 只负责事后对账。
+  ///
+  /// 返回已完成的文件字节数；取消 / 暂停 / 失败时返回 null（状态已落）。
+  Future<int?> _runMultiBatch(
+    DlTask t,
+    _Runner runner,
+    NativeBgTransfer bg,
+  ) async {
+    // ---- 阶段 1 · 扫描：只 stat，不下载 ----
+    //
+    // 必须**一次性扫完再投递**，不能边下边扫：
+    // ① 原生 `enqueue` 见到 `dest` 已存在会直接 `skipped` 且**不发任何事件**，
+    //    Dart 的 waiter 就干等 → 看门狗 30 秒后重投 → 还是 skipped → 三次判失败。
+    //    所以「内容不符的旧文件」必须在投递前就删掉（换音色那种尺寸不变、
+    //    内容变了的场景）。
+    // ② 只有扫完才知道这一批到底要投几个文件。
+    var doneBytes = 0;
+    final pending = <DlFile>[];
+    for (final f in t.files) {
+      if (runner.cancelled) return null;
+      if (runner.paused) break;
+      final finalFile = fileOf(t.id, f.path);
+      await finalFile.parent.create(recursive: true);
+      if (await finalFile.exists() &&
+          await finalFile.length() == f.size &&
+          await _contentMatches(finalFile, f)) {
+        doneBytes += f.size;
+        continue;
+      }
+      if (await finalFile.exists()) await _tryDelete(finalFile);
+      pending.add(f);
+    }
+    // 批量投递前唯一可信的进度就是「已完整落盘的那些文件」。
+    t.receivedBytes = doneBytes;
+    _emit(t);
+
+    if (runner.cancelled) return null;
+    if (runner.paused) {
+      t.state = DlState.paused;
+      _emit(t);
+      await _persist();
+      return null;
+    }
+    if (pending.isEmpty) return doneBytes;
+
+    // ---- 阶段 2 · 批量投递：一次全给 ----
+    final ctx = _BatchCtx(bg)..doneBytes = doneBytes;
+    final requests = <Map<String, String>>[];
+    for (final f in pending) {
+      final nid = NativeBgTransfer.fileId(t.id, f.path);
+      ctx.ids.add(nid);
+      // **必须先预约再投递**：下完的同一毫秒事件就可能回来，后订阅会漏，
+      // 表现就是「文件下好了、界面永远停在 0%」。
+      // `expect()` 是覆盖式写 `_waiters[id]`，所以这里预约的 Completer
+      // 要自己留着交给阶段 3 —— 阶段 3 绝不能再 `expect()` 一次，
+      // 那样会把「投递前就已完成」的结果丢掉，白等一个看门狗周期。
+      ctx.waiters[nid] = bg.expect(nid);
+      requests.add({
+        'id': nid,
+        'url': t.url.resolve(f.path).toString(),
+        'dest': fileOf(t.id, f.path).path,
+      });
+    }
+
+    // 一个订阅覆盖整批。进度按「已完成文件 + 各在跑文件的最新 done」聚合，
+    // 所以事件乱序到达也不会跳回 0；串行那套 `baseBytes + e.done` 的写法
+    // 在并发下会互相覆盖。
+    final sub = bg.events.where((e) => ctx.ids.contains(e.id)).listen((e) {
+      final prev = ctx.inflight[e.id] ?? 0;
+      if (e.done > prev) ctx.inflight[e.id] = e.done;
+      // 停滞看门狗的心跳：**只在真的有字节增长时**推进。放在事件里而不是靠
+      // 轮询时间，这样「系统在报进度但很慢」不会被误判成卡死。
+      ctx.lastTick[e.id] = DateTime.now();
+      _applyBatchProgress(t, ctx);
+      _emit(t);
+    });
+
+    try {
+      await bg.enqueue(requests);
+      // 投递之前系统就可能已经搬好了文件（被杀重启后由原生 handleEvents 续上）：
+      // 补一刀对账，否则那些 waiter 会一直等到用户手动暂停。
+      final snap = await bg.snapshot();
+      bg.drainWaiters((snap['nativeTasks'] as List?) ?? const []);
+    } catch (_) {
+      await sub.cancel();
+      t.state = DlState.failed;
+      t.error = 'bg_channel';
+      _emit(t);
+      await _persist();
+      return null;
+    }
+
+    // ---- 阶段 3 · 逐个等待 + 校验（顺序消费，字节早已并行推进）----
+    for (final f in pending) {
+      final nid = NativeBgTransfer.fileId(t.id, f.path);
+      final ok = await _awaitBatchFile(t, f, runner, ctx, nid);
+      if (!ok) {
+        await sub.cancel();
+        // 取消 / 暂停 / 失败：把整批在系统里的任务一起停掉。
+        // 只停当前那一个的话，用户明明按了暂停，后台还在继续下、继续占流量。
+        await bg.cancel(ids: ctx.ids);
+        return null;
+      }
+      // 这个文件已校验通过：从「在跑」挪进「已完成」，再重算总进度。
+      ctx.inflight.remove(nid);
+      ctx.doneBytes += f.size;
+      _applyBatchProgress(t, ctx);
+      _emit(t);
+      await _persist();
+    }
+
+    await sub.cancel();
+    return ctx.doneBytes;
+  }
+
+  /// 批量路线下的进度聚合：已完成文件 + 各在跑文件的最新 done。
+  ///
+  /// 可能「一下子涨得很快」（多个文件并行推进），这是真实状态，不是 bug。
+  void _applyBatchProgress(DlTask t, _BatchCtx ctx) {
+    final sum = ctx.inflight.values.fold<int>(0, (a, b) => a + b);
+    final raw = ctx.doneBytes + sum;
+    t.receivedBytes = t.totalBytes > 0
+        ? (raw > t.totalBytes ? t.totalBytes : raw)
+        : raw;
   }
 
   /// 删掉上一次档位变体留在包目录里的 ONNX 图与权重。
@@ -930,78 +1073,80 @@ class ModelDownloader {
     }
   }
 
-  /// 用 iOS 后台会话下载单个文件（M2b）。
+  /// 批量路线里的「等一个文件下完并校验」（A+ 阶段 3）。
   ///
-  /// 与 [HttpClient] 路线**语义不同**，不是简单换个实现：
+  /// 与旧 [HttpClient] 路线**语义不同**，不是简单换个实现：
   ///   * 原生只写「目标文件」，没有 `.part` —— 后台会话做不到边收边写，
   ///     所以失败就是整文件重下（要不要再试由 [maxRetries] 定）；
   ///   * SHA 校验、落盘判断仍留在 Dart：校验权不能交给原生，否则原生搬错文件
   ///     我们也发现不了；
-  ///   * 原生每 500 ms 推一次进度，界面观感和前台下载一致。
+  ///   * **进度不在这里算**：整批共用一个订阅（见 [_runMultiBatch] 阶段 2），
+  ///     因为多个文件在同时跑，谁都不能用「自己看到的 done」代表整包进度。
   ///
   /// 为什么必须轮询 `runner`：用户按暂停时原生那条连接还在跑，只能主动
   /// `bgCancel(ids)` 停掉；靠 `await` 一个 Future 是等不到这个信号的。
-  Future<bool> _downloadOneFileNative(
+  ///
+  /// 返回 true = 这个文件已下完且校验通过。
+  Future<bool> _awaitBatchFile(
     DlTask t,
     DlFile f,
-    File finalFile,
-    _Runner runner, {
-    required int baseBytes,
-  }) async {
-    final bg = _bg!;
-    final nid = NativeBgTransfer.fileId(t.id, f.path);
+    _Runner runner,
+    _BatchCtx ctx,
+    String nid,
+  ) async {
+    final bg = ctx.bg;
+    final finalFile = fileOf(t.id, f.path);
     final url = t.url.resolve(f.path).toString();
+
+    // 阶段 2 已经预约好并投递过，直接用那个 Completer。
+    // **绝不能再 `expect()` 一次**：`expect()` 是覆盖式写 `_waiters[id]`，
+    // 若文件在阶段 2 就已经下完（事件早到了），重新预约出来的新 Completer
+    // 永远等不到第二条事件，白搭一个看门狗周期再整文件重下。
+    //
+    // 同理，**首轮也不能再 `enqueue` 一次**：那个任务已经排进系统会话了，
+    // 重复投递会被原生按「dest 已存在」判成 skipped（或干脆并发下两遍）。
+    var waiter = ctx.waiters.remove(nid);
+    var pendingDelivery = waiter == null;
 
     // 标签给「停滞重投」用：它是唯一需要跳过本轮剩余逻辑、直接进下一次
     // attempt 的出口（普通 `continue` 只能回到 while，而那时 ev 还是 null）。
     attemptLoop:
     for (var attempt = 0;; attempt++) {
-      if (runner.cancelled || runner.paused) return false;
-
-      // 内容不符的旧文件（换音色那种「尺寸不变、内容变了」）必须先删：
-      // 原生见到目标文件存在就直接跳过，留着会让它「排队成功但永远没事件」。
-      if (await finalFile.exists()) await _tryDelete(finalFile);
-
-      // **必须先预约再投递**：下完的同一毫秒事件就可能回来，后订阅会漏，
-      // 表现就是「文件下好了、界面永远停在 0%」。
-      final waiter = bg.expect(nid);
-      // 停滞看门狗的心跳：**只在真的有字节增长时**推进，事件里 `done` 不变
-      // 不算活。放在 listener 里而不是靠轮询时间，这样「系统在报进度但很慢」
-      // 不会被误判，只有「彻底没动静」才会触发。
-      var lastTick = DateTime.now();
-      final sub = bg.events.where((e) => e.id == nid).listen((e) {
-        final done = baseBytes + e.done;
-        if (done <= t.receivedBytes) return;
-        lastTick = DateTime.now();
-        t.receivedBytes =
-            (t.totalBytes > 0 && done > t.totalBytes) ? t.totalBytes : done;
-        _emit(t);
-      });
-
-      try {
-        await bg.enqueue([
-          {'id': nid, 'url': url, 'dest': finalFile.path},
-        ]);
-      } catch (_) {
-        await sub.cancel();
-        t.state = DlState.failed;
-        t.error = 'bg_channel';
-        _emit(t);
-        await _persist();
-        return false;
+      if (runner.cancelled || runner.paused) {
+        return _abortBatchFile(t, runner, ctx);
       }
 
-      // 它可能在我们投递之前就已经下完了（被杀重启后系统早搬好了文件）：
-      // 补一刀对账，否则这个 Future 会一直等到用户手动暂停。
-      try {
-        final snap = await bg.snapshot();
-        bg.drainWaiters((snap['nativeTasks'] as List?) ?? const []);
-      } catch (_) {}
+      // 每一轮（含「阶段 2 已投递、这里只是等」的首轮）都要重置心跳基线：
+      // 批量子任务在静默挂住时不会有任何事件，没有基线就永远算不出「多久没动静」，
+      // 看门狗就形同不存在 —— 那正是「98% 停一整晚」的原始症状。
+      ctx.lastTick[nid] = DateTime.now();
+
+      Completer<NativeFileEvent> w;
+      if (pendingDelivery) {
+        // 只有阶段 2 没投过、或上一轮失败了要重投，才走到这里。
+        // 重投前先把目标文件删掉：原生见 `dest` 已存在会直接 skipped
+        // 且**不发任何事件**，我们就会白等一个看门狗周期。
+        if (await finalFile.exists()) await _tryDelete(finalFile);
+        waiter = bg.expect(nid);
+        try {
+          await bg.enqueue([
+            {'id': nid, 'url': url, 'dest': finalFile.path},
+          ]);
+        } catch (_) {
+          t.state = DlState.failed;
+          t.error = 'bg_channel';
+          _emit(t);
+          await _persist();
+          return false;
+        }
+        pendingDelivery = false;
+      }
+      w = waiter!;
 
       NativeFileEvent? ev;
       while (ev == null) {
         ev = await Future.any<NativeFileEvent?>([
-          waiter.future,
+          w.future,
           Future<NativeFileEvent?>.delayed(
             const Duration(milliseconds: 500),
             () => null,
@@ -1009,16 +1154,7 @@ class ModelDownloader {
         ]);
         if (ev != null) break;
         if (runner.cancelled || runner.paused) {
-          await bg.cancel(ids: [nid]);
-          await sub.cancel();
-          t.state = runner.paused ? DlState.paused : DlState.idle;
-          // 原生分片随系统临时文件一起丢，进度只剩前面已完整的那些文件。
-          t.receivedBytes = baseBytes;
-          t.error = null;
-          if (runner.cancelled) t.interrupted = false;
-          _emit(t);
-          await _persist();
-          return false;
+          return _abortBatchFile(t, runner, ctx);
         }
 
         // 停滞看门狗：**iOS 独有的一条永久卡死出口**。
@@ -1026,10 +1162,9 @@ class ModelDownloader {
         // 后台会话挂住时系统既不回调也不报错（连接半开、任务被系统丢了、
         // CDN 边缘静默丢弃），旧代码在这里 `continue` 到天荒地老 —— 真机表现
         // 就是进度停在 98% 一整晚，按钮还是「暂停」，用户以为在下。
-        // 下面 dio 那条路早有 `stallTimeout`，这条一直没有。
-        if (DateTime.now().difference(lastTick) >= stallTimeout) {
+        final tick = ctx.lastTick[nid] ?? DateTime.now();
+        if (DateTime.now().difference(tick) >= stallTimeout) {
           await bg.cancel(ids: [nid]);
-          await sub.cancel();
           if (attempt >= maxRetries) {
             t.state = DlState.failed;
             t.error = 'bg_stall';
@@ -1041,23 +1176,26 @@ class ModelDownloader {
             '[download] ${f.path} 后台会话 ${stallTimeout.inSeconds}s 无字节，'
             '第 ${attempt + 1}/$maxRetries 次重投',
           );
-          // 重投会从 0 开始报 done，而 [receivedBytes] 还停在卡住时的位置。
-          // 不退回 baseBytes 的话：① 进度条假装没变；② 新任务前几十 MB 的
-          // 事件全被 `done <= receivedBytes` 丢掉，看门狗会在下一轮立刻再触发，
-          // maxRetries 秒光。回退到「本文件未开始」才是真实状态。
-          t.receivedBytes = baseBytes;
-          _emit(t);
+          // 重投会从 0 开始报 done，而聚合里还留着卡住时的那一份。
+          // 不清掉的话：① 进度条假装没变；② 新任务前几十 MB 的事件全被
+          // `e.done > prev` 判成「没前进」，看门狗会在下一轮立刻再触发，
+          // maxRetries 秒光。退回「本文件未开始」才是真实状态。
+          _dropInflight(t, ctx, nid);
+          waiter = null;
+          pendingDelivery = true;   // 重投：自己预约 + 自己投递
           await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
           continue attemptLoop;
         }
       }
-      await sub.cancel();
 
       if (ev.state != 'done') {
         // 我们自己停的（暂停 / 取消）不该进重试，见上面分支；这里是系统侧
         // 真的失败了（断网、签名过期、搬运失败）。
-        if (runner.cancelled || runner.paused) return false;
+        if (runner.cancelled || runner.paused) {
+          return _abortBatchFile(t, runner, ctx);
+        }
         final code = ev.error.isEmpty ? 'bg_${ev.state}' : ev.error;
+        _dropInflight(t, ctx, nid);
         if (attempt >= maxRetries) {
           t.state = DlState.failed;
           t.error = code;
@@ -1070,15 +1208,13 @@ class ModelDownloader {
           '第 ${attempt + 1}/$maxRetries 次整文件重下',
         );
         // 同「停滞重投」：新任务从 0 报 done，进度必须退回本文件起点。
-        t.receivedBytes = baseBytes;
-        _emit(t);
+        waiter = null;
+        pendingDelivery = true;   // 重投：自己预约 + 自己投递
         await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
         continue;
       }
 
       // 原生说「下完了」，但校验权在我们手里。
-      t.state = DlState.verifying;
-      _emit(t);
       var bad = '';
       if (!await finalFile.exists()) {
         bad = 'io';
@@ -1087,26 +1223,46 @@ class ModelDownloader {
       } else if (f.sha256.isNotEmpty && !await _shaMatches(finalFile, f.sha256)) {
         bad = 'sha';
       }
-      if (bad.isEmpty) {
-        t.state = DlState.downloading;
-        return true;
-      }
+      if (bad.isEmpty) return true;
 
       await _tryDelete(finalFile);
+      _dropInflight(t, ctx, nid);
       if (attempt >= maxRetries) {
         // 同 HTTP 路径：坏文件已删，进度必须退回本文件起点（否则 UI 上
         // 「失败」旁边挂着满格进度，用户会以为只差一点点）。
         t.error = bad;
-        t.receivedBytes = baseBytes;
         t.state = DlState.failed;
         _emit(t);
         await _persist();
         return false;
       }
       debugPrint('[download] ${f.path} 校验不过（$bad），重下整文件');
-      t.state = DlState.downloading;
+      waiter = null;
+      pendingDelivery = true;   // 重投：自己预约 + 自己投递
       await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
     }
+  }
+
+  /// 把某个在跑文件从聚合进度里摘掉，并把进度退回「它还没开始」。
+  void _dropInflight(DlTask t, _BatchCtx ctx, String nid) {
+    ctx.inflight.remove(nid);
+    _applyBatchProgress(t, ctx);
+    _emit(t);
+  }
+
+  /// 暂停 / 取消：批量路线下的统一收尾。
+  ///
+  /// 只回一个「本文件失败」是不够的：整批都在系统里跑，进度要退回已完成的那
+  /// 一档（原生分片随临时文件一起丢），状态要落到 paused / idle。
+  Future<bool> _abortBatchFile(DlTask t, _Runner runner, _BatchCtx ctx) async {
+    ctx.inflight.clear();
+    t.receivedBytes = ctx.doneBytes;
+    t.state = runner.paused ? DlState.paused : DlState.idle;
+    t.error = null;
+    if (runner.cancelled) t.interrupted = false;
+    _emit(t);
+    await _persist();
+    return false;
   }
 
   /// 单次尝试。
@@ -1520,6 +1676,37 @@ enum _FileOutcome { ok, cancelled, paused, retryable, fatal }
 class _Runner {
   bool cancelled = false;
   bool paused = false;
+}
+
+/// 批量预投递（A+）的运行时上下文：一次投递、多个文件同时推进。
+///
+/// 为什么不复用串行那套 `baseBytes`：串行时「前面已完成 + 当前文件 done」是
+/// 唯一在跑的文件，怎么写都对；批量时**多个文件同时在收字节**，每个事件里
+/// 的 `done` 只代表它自己，拿它去覆盖总进度就会互相打回 0。
+class _BatchCtx {
+  _BatchCtx(this.bg);
+
+  final NativeBgTransfer bg;
+
+  /// 本批全部文件的 nid（`<包id>|<包内路径>`）。暂停 / 取消要按它整批停。
+  final List<String> ids = [];
+
+  /// 阶段 2 预约好的 Completer，交给阶段 3 消费。
+  ///
+  /// **不可重复 `expect()`**：那是覆盖式写 `_waiters[id]`，二次预约会把
+  /// 「投递前就已完成」的结果丢掉。
+  final Map<String, Completer<NativeFileEvent>> waiters = {};
+
+  /// 每个在跑文件的最新 done 字节（按 nid）。事件乱序到达也无所谓，取最大值。
+  final Map<String, int> inflight = {};
+
+  /// 每个文件最后一次「真的有字节增长」的时刻（停滞看门狗用）。
+  ///
+  /// 心跳必须来自事件而不是轮询时间：否则「系统在报进度但很慢」会被误判成卡死。
+  final Map<String, DateTime> lastTick = {};
+
+  /// 已确认完成的文件字节数（含本次已校验通过的）。
+  int doneBytes = 0;
 }
 
 /// 收集 chunked SHA256 的 Digest。

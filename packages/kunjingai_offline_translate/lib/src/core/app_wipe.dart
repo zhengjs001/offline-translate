@@ -43,6 +43,20 @@ class AppWipe {
     await add(getApplicationDocumentsDirectory);
     await add(getTemporaryDirectory);
     await add(getApplicationCacheDirectory);
+
+    // Android 额外有「外部私有目录」`Android/data/<pkg>/files`。引擎加载模型时
+    // 会把它当回退路径（开发期 adb push 用），正常下载不落这儿，但一旦残留，
+    // 只清上面四个目录就清不掉。iOS / 桌面调用会抛异常，下面 catch 掉。
+    //
+    // 不能走上面的 add()：getExternalStorageDirectory 返回 Directory?，且部分
+    // 平台直接 UnsupportedError，需要单独判空 + 兜异常。
+    try {
+      final ext = await getExternalStorageDirectory();
+      if (ext != null && seen.add(ext.path)) out.add(ext);
+    } catch (_) {
+      // 平台不支持 / 通道异常：跳过，不影响其余目录。
+    }
+
     return out;
   }
 
