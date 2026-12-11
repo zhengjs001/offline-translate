@@ -859,8 +859,9 @@ class AppState extends ChangeNotifier {
   /// manifest 拉到后 totalBytes 才是真值）；一期桩模式 / golden / 测试没有引擎，
   /// 则按下面的桩值乘百分比推算。
   ///
-  /// ASR 桩值取 **909 MB**：去掉那份永远不加载的 fixed encoder 之后的真实下载量
-  /// （旧版是 1100 MB —— 那时清单里两个 encoder 都下，白占 191 MB）。
+  /// ASR 桩值取 **705 MB**：int4 档的真实下载量（decoder 356 + encoder 195
+  /// + embedding 149 + 分词器 4）。旧版是 1100 MB（两个 encoder 都下），
+  /// 上一版 909 MB 是纯 int8，均已过时。
   /// 真机上「已下载 / 总量」优先读任务本身的 totalBytes，这里只是拿不到任务时的兜底。
   ({int done, int total}) downloadSizeMB(String uiId) {
     const mb = 1024 * 1024;
@@ -872,13 +873,13 @@ class AppState extends ChangeNotifier {
       );
     }
     final total = switch (uiId) {
-      // ASR 去掉那份永不加载的 fixed encoder 后，下载量从 1100 落到 909。
-      'asr' => 909,
+      // ASR 换 int4：909（纯 int8）→ 705。
+      'asr' => 705,
       // 语音合成已合包成 tts.all（中文 + 31 语），一次下载 430 MB。
       'tts' => 430,
       'tts.all' => 430,
       'mt1' => 470,  // 原型 mt2：Qwen3-0.6B
-      _ => 909,
+      _ => 705,
     };
     final pct = (_progress[uiId] ?? 0).clamp(0.0, 100.0);
     return (done: (total * pct / 100).round(), total: total);

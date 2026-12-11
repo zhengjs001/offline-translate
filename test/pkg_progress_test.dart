@@ -23,8 +23,8 @@ void main() {
     test('桩模式：按桩值与百分比推算', () {
       final state = AppState();
       addTearDown(state.dispose);
-      // ASR 去掉冗余 fixed encoder 后是 909 MB（原先 1100 是两个 encoder 都下的体积）。
-      expect(state.downloadSizeMB('asr'), (done: 0, total: 909));
+      // ASR 换 int4 后是 705 MB（909 是纯 int8，1100 是两个 encoder 都下的旧值）。
+      expect(state.downloadSizeMB('asr'), (done: 0, total: 705));
       // 语音合成合包后一次下载 430 MB（解压后占 459）。
       expect(state.downloadSizeMB('tts'), (done: 0, total: 430));
       expect(state.downloadSizeMB('mt1'), (done: 0, total: 470));
@@ -34,7 +34,7 @@ void main() {
         state.batchDownload();
       }
       // 桩 ticker 由 Timer 驱动，test() 下不推进；直接验证 0% 基准 + 下面用真实引擎覆盖非零。
-      expect(state.downloadSizeMB('asr').total, 909);
+      expect(state.downloadSizeMB('asr').total, 705);
     });
 
     test('真实引擎：优先取 receivedBytes / totalBytes（MB 取整）', () async {
@@ -176,8 +176,8 @@ void main() {
       await tester.tap(find.text('下载').first);
       await tester.pump();
 
-      // 桩值 909 MB（< 1024）走 fmtMB 的 MB 分支。
-      expect(find.text('0 MB / 909 MB'), findsOneWidget,
+      // 桩值 705 MB（< 1024）走 fmtMB 的 MB 分支。
+      expect(find.text('0 MB / 705 MB'), findsOneWidget,
           reason: '原型 .pkg-meta 左侧体积信息');
       expect(find.text('0%'), findsOneWidget, reason: '原型 .pkg-pct 右侧百分比');
       expect(find.text('暂停'), findsWidgets);

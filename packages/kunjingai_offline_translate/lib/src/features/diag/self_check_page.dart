@@ -555,7 +555,7 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
     showProtoToast(
       context,
       ok
-          ? '已开始下载（约 909 MB）。回资源页看进度，下完再回来测'
+          ? '已开始下载（约 705 MB）。回资源页看进度，下完再回来测'
           : '没能开始：${st.lastDownloadBlock ?? '未知原因'}',
     );
   }

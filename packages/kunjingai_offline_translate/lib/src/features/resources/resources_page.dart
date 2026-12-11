@@ -449,11 +449,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
     // done
     // 原型 L1844-1845 / L1934：按包大小输出占用 MB；接入真实引擎后取实际包体量。
-    // 引擎没给数（一期桩 / 测试）时用实测桩值兜底：ASR 1100 MB、中文 TTS 232 MB，
-    // 与卡片规格文案保持一致（原型早期估的 512 / 170 已过时）。
+    // 引擎没给数（一期桩 / 测试）时用实测桩值兜底：ASR 705 MB、中文 TTS 232 MB，
+    // 与卡片规格文案保持一致。ASR 换了 int4（decoder 356 + encoder 195 + embedding 149），
+    // 原来估的 909 已过时。
     final usedMb = _state.usedMB(id) ??
         switch (id) {
-          'asr' => 909,
+          'asr' => 705,
           // 合包后的语音合成：一次下载 430 MB（解压后占 459）。
           'tts' => 430,
           kMultiTtsPkgId => 430,

@@ -6,20 +6,20 @@
     {
       "id": "asr.qwen3-asr-0.6b",
       "kind": "asr",
-      "variant": "int8",
+      "variant": "int4",
       "version": "1.0.0",
       "versionCode": 100,
-      "totalBytes": 953226151,
+      "totalBytes": 739610923,
       "minDeviceRamMb": 4500,
       "default": true,
       "priority": 1,
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-pkgs",
-          "ref": "c88e983ef53b7d387fc184611b473a946421fe1a"
+          "ref": "37e7ae1db1c9560f26745465a055724ae7ded999"
         }
       },
-      "manifest": "packages/asr/qwen3-asr-0.6b-int8/1.0.0/manifest.json"
+      "manifest": "packages/asr/qwen3-asr-0.6b-int4/1.0.0/manifest.json"
     },
     {
       "id": "tts.all",
