@@ -571,6 +571,18 @@ class AppState extends ChangeNotifier {
     // 通知文案：引擎层只管「现在在不在收字节」，话术归这里（要跟随 App 语言）。
     downloader.noticeBuilder = _downloadNotice;
     await downloader.restore();
+    // 20 号问题 B：**冷启动也要对一次原生快照**。
+    //
+    // `reconcileNative()` 原来只挂在 `onAppResumed()`（AppLifecycleState.resumed），
+    // 而冷启动不是一次 lifecycle 变化，那个回调根本不跑 —— 重启后的界面用的是
+    // Dart 在后台被冻结前写下的最后一个 `receivedBytes`，真机表现就是
+    // 「909 MB 的包显示 4 MB / 0%」。原生侧其实知道真实字节
+    // （`bg_tasks.json` / `snapshot()`），只是没人去问。
+    //
+    // 顺序不能反：它内部按 `_tasks[nid]` 查任务，restore 没跑完就是空表。
+    // 语义不变：只补进度、不改终态（算不算下完仍归 restore 的 allPresent 与
+    // 之后的 SHA 校验）。
+    await downloader.reconcileNative();
     _bindDownloaderStream();
     // 把恢复出的状态（含 paused 断点）同步到 UI：
     // 只同步 done 会让「杀进程后重启」看起来像从没下过，用户以为白下了。

@@ -319,11 +319,30 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
         try FileManager.default.removeItem(at: dest)
       }
       try FileManager.default.moveItem(at: location, to: dest)
-      let size = (try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-      item.done = Int64(size)
-      if item.total < item.done { item.total = item.done }
-      item.state = "done"
-      item.error = ""
+      let size = Int64((try? dest.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+      item.done = size
+      // 20 号问题 A：**搬运成功 ≠ 下完了**。
+      //
+      // 系统可能交付一个被截断的临时文件（CDN 提前关连接、任务被提前判定完成）。
+      // 旧代码这里无条件 `state = "done"`，还顺手把 `total` 拉成与 `done` 同值 ——
+      // 于是真机上出现「Dart 侧总共才 6%」而「原生说 15 个文件全 done」，
+      // 经 `reconcileNative` 按清单尺寸换算后界面直接 100%，再点继续就是重下
+      // （diag.log 15:36:30）。校验权本来就在 Dart（SHA + 尺寸），但它在后台被
+      // 冻着跑不了，所以这道自检必须由原生补上。
+      //
+      // `total` 来自 didWriteData 的 totalBytesExpectedToWrite，某些分块/压缩
+      // 响应会给 -1 或 0，只有 > 0 时才敢当依据。
+      if item.total > 0 && size != item.total {
+        item.state = "failed"
+        item.error = "truncated"
+        // 文件不在这里删：Dart 侧失败后会自己删（_awaitBatchFile 的 bad 分支），
+        // 两边都删会让日志对不上。
+        DiagLog.Error("bgsession: \(taskId) 搬运后尺寸不符 \(size)/\(item.total)，判 truncated")
+      } else {
+        if item.total < item.done { item.total = item.done }
+        item.state = "done"
+        item.error = ""
+      }
     } catch {
       item.state = "failed"
       item.error = "move"

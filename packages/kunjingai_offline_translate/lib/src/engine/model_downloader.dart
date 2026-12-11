@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import '../core/diag.dart';
 import '../core/download_foreground.dart';
 import 'native_bg_transfer.dart';
 import 'package_manifest.dart';
@@ -176,6 +177,7 @@ class ModelDownloader {
     NativeBgTransfer? bgTransfer,
     this.noticeThrottle = const Duration(milliseconds: 700),
     this.stallTimeout = const Duration(seconds: 30),
+    this.bgStallTimeout = const Duration(minutes: 5),
     this.maxRetries = 2,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
@@ -235,6 +237,19 @@ class ModelDownloader {
   /// `downloading`，前台服务通知也一直挂着 —— 真机上就是「进度一直 0%」，
   /// 除了手动取消没有任何出口。
   final Duration stallTimeout;
+
+  /// 后台会话路线（iOS）的停滞阈值，**只记账不打断**。
+  ///
+  /// 为什么不能复用 [stallTimeout]：那条 30 秒的判定是为前台 `HttpClient`
+  /// 写的，它的补救动作是「cancel + 重投」，而那条路有 `.part` + Range，
+  /// 重投真的是续传。`URLSessionConfiguration.background` **没有 Range**，
+  /// 重投 = 从 0 开始 —— 30 秒一轮等于每轮把已下的十几 MB 扔掉重来，900 MB
+  /// 的文件永远下不完（20 号问题 C，真机 diag.log 里
+  /// `24.0% → 24.8% → 24.9%` 那个循环）。
+  ///
+  /// 所以后台路线超过阈值只落一行日志，任务交给系统继续跑；真失败仍由
+  /// `didCompleteWithError` → `ev.state != done` 分支处理（[maxRetries] 次整文件重下）。
+  final Duration bgStallTimeout;
 
   /// 断流后自动续传重试的次数。
   ///
@@ -531,7 +546,16 @@ class ModelDownloader {
         }
       }
       final got = (raw['done'] as num?)?.toInt() ?? 0;
-      final cand = state == 'done' ? base + t.files[idx].size : base + got;
+      final fsize = t.files[idx].size;
+      // 20 号问题 A：`state == 'done'` 只说明「搬过来了」，不说明「搬够了」。
+      // 旧代码在这里直接取清单尺寸 `fsize`，于是一个实际只有 6% 的包在界面上
+      // 变成 100%（真机 diag.log：同一秒里 `bg.update 6%` 与 `队列结束 done=15`
+      // 并存）。现在一律用原生报的实际字节，并按文件尺寸封顶；原生没给 done
+      // （老状态文件）才退回清单尺寸。
+      final real = state == 'done'
+          ? (got > 0 ? (got > fsize ? fsize : got) : fsize)
+          : got;
+      final cand = base + real;
       if (cand <= t.receivedBytes) continue;
       t.receivedBytes = t.totalBytes > 0 && cand > t.totalBytes
           ? t.totalBytes
@@ -931,7 +955,11 @@ class ModelDownloader {
     // 在并发下会互相覆盖。
     final sub = bg.events.where((e) => ctx.ids.contains(e.id)).listen((e) {
       final prev = ctx.inflight[e.id] ?? 0;
-      if (e.done > prev) ctx.inflight[e.id] = e.done;
+      if (e.done > prev) {
+        ctx.inflight[e.id] = e.done;
+        // 字节真的又动了：解除本文件的「停滞已记账」，下次再停会重新落一条。
+        ctx.stallWarned.remove(e.id);
+      }
       // 停滞看门狗的心跳：**只在真的有字节增长时**推进。放在事件里而不是靠
       // 轮询时间，这样「系统在报进度但很慢」不会被误判成卡死。
       ctx.lastTick[e.id] = DateTime.now();
@@ -1108,9 +1136,9 @@ class ModelDownloader {
     var waiter = ctx.waiters.remove(nid);
     var pendingDelivery = waiter == null;
 
-    // 标签给「停滞重投」用：它是唯一需要跳过本轮剩余逻辑、直接进下一次
-    // attempt 的出口（普通 `continue` 只能回到 while，而那时 ev 还是 null）。
-    attemptLoop:
+    // 20 号问题 C 之后这里不再需要 `continue attemptLoop` —— 后台路线的
+    // 停滞不再重投，重投只发生在「系统真失败」的两个分支（普通 `continue`
+    // 回到 while 顶部即可）。
     for (var attempt = 0;; attempt++) {
       if (runner.cancelled || runner.paused) {
         return _abortBatchFile(t, runner, ctx);
@@ -1157,34 +1185,27 @@ class ModelDownloader {
           return _abortBatchFile(t, runner, ctx);
         }
 
-        // 停滞看门狗：**iOS 独有的一条永久卡死出口**。
+        // 停滞看门狗：**iOS 独有的两条路线必须分开处理**。
         //
-        // 后台会话挂住时系统既不回调也不报错（连接半开、任务被系统丢了、
-        // CDN 边缘静默丢弃），旧代码在这里 `continue` 到天荒地老 —— 真机表现
-        // 就是进度停在 98% 一整晚，按钮还是「暂停」，用户以为在下。
+        // 前台 Http 路线（[stallTimeout]）靠它抓「98% 停一整晚」：那条路有
+        // `.part` + Range，cancel 之后重投是接着下，真的能救回来。
+        //
+        // 后台会话路线（[bgStallTimeout]）**没有 Range**：cancel + 重投 = 从 0
+        // 开始，30 秒一轮等于每轮扔掉已下的十几 MB，大文件永远下不完
+        // （20 号问题 C）。所以这里只记一行日志，任务交给系统继续跑。
+        // 真失败不会静默：`didCompleteWithError` 会以 `ev.state != done` 回来，
+        // 那条分支仍然有 [maxRetries] 次整文件重下。用户可见的兜底是
+        // 「暂停 → 继续」——`_abortBatchFile` + `start()` 会重建整批。
         final tick = ctx.lastTick[nid] ?? DateTime.now();
-        if (DateTime.now().difference(tick) >= stallTimeout) {
-          await bg.cancel(ids: [nid]);
-          if (attempt >= maxRetries) {
-            t.state = DlState.failed;
-            t.error = 'bg_stall';
-            _emit(t);
-            await _persist();
-            return false;
-          }
+        if (DateTime.now().difference(tick) >= bgStallTimeout &&
+            ctx.stallWarned.add(nid)) {
           debugPrint(
-            '[download] ${f.path} 后台会话 ${stallTimeout.inSeconds}s 无字节，'
-            '第 ${attempt + 1}/$maxRetries 次重投',
+            '[download] ${f.path} 后台会话 ${bgStallTimeout.inSeconds}s 无字节，'
+            '继续等（后台无 Range，不重投）',
           );
-          // 重投会从 0 开始报 done，而聚合里还留着卡住时的那一份。
-          // 不清掉的话：① 进度条假装没变；② 新任务前几十 MB 的事件全被
-          // `e.done > prev` 判成「没前进」，看门狗会在下一轮立刻再触发，
-          // maxRetries 秒光。退回「本文件未开始」才是真实状态。
-          _dropInflight(t, ctx, nid);
-          waiter = null;
-          pendingDelivery = true;   // 重投：自己预约 + 自己投递
-          await Future<void>.delayed(Duration(milliseconds: 500 * (attempt + 1)));
-          continue attemptLoop;
+          unawaited(diagLog(
+            '[dl] 后台会话 ${bgStallTimeout.inSeconds}s 无字节 ${f.path}，继续等',
+          ));
         }
       }
 
@@ -1224,6 +1245,13 @@ class ModelDownloader {
         bad = 'sha';
       }
       if (bad.isEmpty) return true;
+
+      // 20 号 Q-1：原生报 done 却校验不过，是「假完成」唯一的现场。不落这一行，
+      // 下一次复现还是只能靠推（是交付被截断，还是 cancel 与交付交叉）。
+      final onDiskSize = await finalFile.exists() ? await finalFile.length() : -1;
+      unawaited(diagLog(
+        '[dl] 原生报 done 但校验不过 $bad（${f.path}，落盘 $onDiskSize / 清单 ${f.size}）',
+      ));
 
       await _tryDelete(finalFile);
       _dropInflight(t, ctx, nid);
@@ -1704,6 +1732,12 @@ class _BatchCtx {
   ///
   /// 心跳必须来自事件而不是轮询时间：否则「系统在报进度但很慢」会被误判成卡死。
   final Map<String, DateTime> lastTick = {};
+
+  /// 已经为哪些文件落过「无字节，继续等」的日志。
+  ///
+  /// 后台路线的停滞判定每 500 ms 命中一次，不设闸会把 diag.log 刷爆；
+  /// 字节真恢复时由事件订阅清掉，下次停滞会再记一条。
+  final Set<String> stallWarned = {};
 
   /// 已确认完成的文件字节数（含本次已校验通过的）。
   int doneBytes = 0;

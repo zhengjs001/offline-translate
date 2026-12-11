@@ -90,7 +90,13 @@ void main() {
   tearDown(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(callChannel, null);
-    await tmp.delete(recursive: true);
+    try {
+      await tmp.delete(recursive: true);
+    } catch (_) {
+      // 停不住的协程可能在 dispose 之后又建了空目录/写了分片，Windows 上
+      // 表现成 errno 145「目录不是空的」。临时目录删不掉不影响任何断言，
+      // 别让它把用例判红（曾让"停滞只记账"这条偶发失败）。
+    }
   });
 
   DlFile mkFile(String path, List<int> bytes) => DlFile(
@@ -107,12 +113,14 @@ void main() {
     int retries = 2,
     NativeBgTransfer? bg,
     Duration? stall,
+    Duration? bgStall,
   }) =>
       ModelDownloader(
         rootDir: tmp,
         bgTransfer: bg ?? NativeBgTransfer(),
         maxRetries: retries,
         stallTimeout: stall ?? const Duration(seconds: 30),
+        bgStallTimeout: bgStall ?? const Duration(minutes: 5),
         noticeThrottle: Duration.zero,
       );
 
@@ -391,12 +399,17 @@ void main() {
     await dl.dispose();
   });
 
-  test('原生停滞：看门狗取消重投，用尽重试后 failed/bg_stall 而不是永远等', () async {
-    // 这是「98% 停一整晚」的直接回归钉子。旧代码在这里 `continue`，系统既不
-    // 回调也不报错时没有任何出口。
-    mute = true;
+  test('后台停滞只记账不打断：不 cancel、不重投，任务继续等', () async {
+    // 20 号问题 C 的钉子。旧行为「停滞就 cancel + 重投」是为前台 HttpClient
+    // 写的（那条路有 .part + Range，重投是续传）；搬到
+    // `URLSessionConfiguration.background` 上就变成每 30 秒把已下的十几 MB
+    // 扔掉重来，900 MB 的包永远爬不过第一个 12 MB（真机 diag.log：
+    // `24.0% → 24.8% → 24.9%`）。
+    //
+    // 所以这里钉两件事：**系统没报错之前不许 cancel、不许重投**。
+    mute = true;   // 只排队、绝不回事件 —— 就是「任务挂住」的现场
     final a = List<int>.generate(4096, (i) => i % 97);
-    final dl = mkDl(retries: 1, stall: const Duration(milliseconds: 120));
+    final dl = mkDl(retries: 1, bgStall: const Duration(milliseconds: 80));
     dl.upsert(DlTask(
       id: 'pkg',
       url: Uri.parse('https://example.test/pkg/manifest.json'),
@@ -407,16 +420,73 @@ void main() {
     content[dl.fileOf('pkg', 'a.bin').path] = a;
 
     await dl.start('pkg');
+    // 先等投递落地再计时：全量跑时机器忙，`start()` 返回到真正 enqueue 之间
+    // 可能有几十毫秒抖动，直接从 start 之后 sleep 会让「投递次数 == 1」偶发为 0。
+    await _until(() => calls.where((c) => c.method == 'bgEnqueue').length >= 1);
+    // 足够跨过 5 个阈值（80 ms × 5），旧代码在这里会 cancel 掉再重投。
+    await Future<void>.delayed(const Duration(milliseconds: 450));
+
+    final t = dl.task('pkg')!;
+    expect(t.state, DlState.downloading,
+        reason: '系统既没回调也没报错时，不能自己判失败');
+    expect(
+      calls.where((c) => c.method == 'bgCancel'),
+      isEmpty,
+      reason: 'cancel 等于把已下字节扔掉（后台会话没有 Range 续传）',
+    );
+    expect(
+      calls.where((c) => c.method == 'bgEnqueue').length,
+      1,
+      reason: '停滞不是失败，不许重投',
+    );
+
+    // 主动取消再收尾：这条用例是故意"永远在等"的，不先停掉协程，
+    // 它会在 tearDown 删目录之后继续建目录。
+    dl.cancel('pkg');
+    await dl.dispose();
+  });
+
+  test('系统真失败仍整文件重下，用尽后 failed 并带原错误码', () async {
+    // 与上一条互补：不重投 ≠ 不重试。`didCompleteWithError` 回来的是**真失败**，
+    // 那条分支必须保持原样（后台无 Range，只能整文件重下），且错误码要透传。
+    mute = true;
+    final a = List<int>.generate(4096, (i) => i % 97);
+    final dl = mkDl(retries: 1);
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length,
+      files: [mkFile('a.bin', a)],
+    ));
+    content[dl.fileOf('pkg', 'a.bin').path] = a;
+    const nid = 'pkg|a.bin';
+
+    await dl.start('pkg');
+    await _until(() => calls.where((c) => c.method == 'bgEnqueue').length == 1);
+
+    // 第一次失败 → 应重投（maxRetries=1 → 共 2 次投递）
+    pushEvent({
+      'id': nid,
+      'done': 0,
+      'total': a.length,
+      'state': 'failed',
+      'error': 'net',
+    });
+    await _until(() => calls.where((c) => c.method == 'bgEnqueue').length == 2);
+
+    // 第二次失败 → 用尽重试
+    pushEvent({
+      'id': nid,
+      'done': 0,
+      'total': a.length,
+      'state': 'failed',
+      'error': 'net',
+    });
     final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.failed);
 
     expect(t.state, DlState.failed);
-    expect(t.error, 'bg_stall', reason: '要能区分「停滞」和「校验失败/网络失败」');
-
-    final enq = calls.where((c) => c.method == 'bgEnqueue').length;
-    expect(enq, 2, reason: 'maxRetries=1 → 首次 + 一次重投，不能无限重投');
-    final cancels = calls.where((c) => c.method == 'bgCancel').length;
-    expect(cancels, greaterThanOrEqualTo(2),
-        reason: '每次停滞都要先取消系统里那个挂住的任务，否则会叠出僵尸任务');
+    expect(t.error, 'net', reason: '真失败要把系统错误码透传出去，不能吞成 bg_stall');
 
     await dl.dispose();
   });
