@@ -26,17 +26,40 @@ class AppNav {
   /// 需离线资源的屏幕（原型 RES_REQUIRED）。
   static const resRequired = {AppRoutes.listen, AppRoutes.face, AppRoutes.camera, AppRoutes.text};
 
-  /// 各屏幕真正依赖的资源包（W8 收口）。
+  /// 各屏幕真正依赖的资源包（2026-12-10 收口：四页全加 mt1）。
   ///
-  /// 听译 / 面对面依赖 asr + tts 包；文字 / 拍照翻译依赖的是**翻译引擎**，
-  /// 不依赖 asr/tts 包，故留空集合——引擎可用性由页面探测（ML Kit 无 GMS 时
-  /// 会明确提示），不能在这里按「全部包 done」卡住，否则真机永久不可达。
+  /// 方案 14 起 MT 统一为 Qwen3-0.6B 单整包 `mt1`，四页翻译都依赖它。
+  /// 历史坑：文字 / 拍照曾是空集——ML Kit 时代按语种模型、不依赖整包，
+  /// 但统一到 Qwen3 整包后没跟着改，导致 MT 下载到 2% 仍能进文字页、
+  /// 点「翻译」时引擎加载卡住。现在四页都把 mt1 计入门控（见 15 号文档）。
+  ///
+  /// tts 依赖按平台区分，见 [needsFor]：iOS 走系统发音人、不计 tts 包。
   static const Map<String, Set<String>> resNeeds = {
-    AppRoutes.listen: {'asr', 'tts'},
-    AppRoutes.face: {'asr', 'tts'},
-    AppRoutes.text: <String>{},
-    AppRoutes.camera: <String>{},
+    AppRoutes.listen: {'asr', 'tts', 'mt1'},
+    AppRoutes.face: {'asr', 'tts', 'mt1'},
+    AppRoutes.text: {'mt1', 'tts'},
+    AppRoutes.camera: {'mt1'},
   };
+
+  /// 该屏本次实际要校验的包集合（iOS 剔除 tts）。
+  ///
+  /// iOS 第一层 TTS 路由就命中系统发音人 AVSpeechSynthesizer（`kIosPreferSystemVoice`），
+  /// 不下载、也不需要 `tts` 神经包。若照搬 resNeeds 里的 tts，iOS 用户会被永久
+  /// 拦在门外——本机根本没有这个包的下载入口。Android 保留 tts 依赖。
+  /// 平台判定走 KunjingAiPlatform.isIOS（可测试注入、兼容 web 预览）。
+  static Set<String> needsFor(String target) {
+    final needs = resNeeds[target] ?? const <String>{};
+    if (KunjingAiPlatform.isIOS) {
+      return needs.where((id) => id != 'tts').toSet();
+    }
+    return needs;
+  }
+
+  /// 这组依赖里当前还没 done 的包（按状态表，顺序稳定：asr / tts / mt1）。
+  static Set<String> missingPkgs(AppState state, Set<String> needs) {
+    const order = ['asr', 'tts', 'mt1'];
+    return order.where((id) => needs.contains(id) && state.status(id) != PkgStatus.done).toSet();
+  }
 
   /// 翻译类屏幕（原型 TRANSLATE，用于未保存确认）。
   static const translate = {AppRoutes.listen, AppRoutes.face, AppRoutes.camera, AppRoutes.text};
@@ -125,6 +148,70 @@ class AppNav {
   /// 允许里面弹对话框再返回。
   static Future<bool> Function(BuildContext context, String target)? accessGate;
 
+  /// 门控弹窗的 (标题, 副标题)。
+  ///
+  /// 判定顺序：**先 ASR，再 MT，最后 TTS**。
+  ///
+  /// - 缺 asr：语音两页（同传 / 面对面）才可能命中。按「还缺什么」再分四档：
+  ///   三包全缺 / asr+tts / asr+mt1 / 只缺 asr。
+  /// - 缺 mt1（不含 asr）：三态共用标题，副标题按 idle / downloading / paused 变；
+  ///   同时缺 tts（仅安卓）时用 AndTts 版，避免连弹两个框。
+  /// - 只缺 tts（仅安卓，mt1 已 done）：语音包文案。
+  /// - 其余（只剩 asr 等）：沿用原有通用文案。
+  ///
+  /// **为什么 ASR 必须单列**（问题 C-2）：原来只有 mt1 / tts 两个维度，于是
+  /// 同传听译（缺 asr+tts+mt1）和文字翻译（缺 tts+mt1）落在同一句文案上 ——
+  /// 弹窗只让用户下「翻译模型 + 语音包」，用户照做之后回来照样进不去，因为
+  /// 真正缺的第一个包（语音识别）压根没被提起。
+  static (String, String) _gateCopy(BuildContext context, AppState state, Set<String> missing) {
+    final pct = '${state.progress('mt1').round()}';
+    final vars = {'pct': pct};
+    if (missing.contains('asr')) {
+      final withTts = missing.contains('tts');
+      final withMt = missing.contains('mt1');
+      if (withTts && withMt) {
+        // 三包全缺（安卓语音页）：定案一句话说清三个包，不报体积。
+        return (context.t('gd.resTitle2'), context.t('gate.all.sub'));
+      }
+      if (withTts) {
+        return (context.t('gate.asrTts.title'), context.t('gate.asrTts.sub'));
+      }
+      if (withMt) {
+        return (context.t('gate.asrMt.title'), context.t('gate.asrMt.sub'));
+      }
+      return (context.t('gate.asr.title'), context.t('gate.asr.sub'));
+    }
+    final title = context.t('gate.mt.title');
+    if (missing.contains('mt1')) {
+      final withTts = missing.contains('tts');
+      final subKey = switch (state.status('mt1')) {
+        PkgStatus.downloading =>
+          withTts ? 'gate.mt.dlAndTtsSub' : 'gate.mt.dlSub',
+        PkgStatus.paused =>
+          withTts ? 'gate.mt.pausedAndTtsSub' : 'gate.mt.pausedSub',
+        _ => withTts ? 'gate.mt.idleAndTtsSub' : 'gate.mt.idleSub',
+      };
+      return (title, context.t(subKey, vars));
+    }
+    if (missing.contains('tts')) {
+      return (context.t('gate.tts.title'), context.t('gate.tts.sub'));
+    }
+    return (context.t('gd.resTitle2'), context.t('gd.resSub2'));
+  }
+
+  /// 点「去资源包」后的续传动作。
+  ///
+  /// **按「这一页缺什么」精准下**（问题 C-1）：原来不管从哪一页进来都只起
+  /// asr / tts，而文字页真正缺的 mt1、拍照页唯一缺的 mt1 一个字节都没动 ——
+  /// 用户下去盯着 ASR 的进度条看完，回来还是被同一个弹窗拦住。
+  ///
+  /// 每个包的状态分流仍交给 `AppState.batchDownload`：idle 起、paused 续、
+  /// downloading / done 不动（`start()` 自身也幂等，不会起两个 runner）。
+  static void _resumeFromGate(AppState state, Set<String> missing) {
+    if (missing.isEmpty) return;
+    state.batchDownload(only: missing);
+  }
+
   /// 统一跳转。返回 true 表示实际发生了导航。
   ///
   /// [from] 是「我从哪一页发起」。非翻译页（历史 / 资源）必须传 —— 她们不登记
@@ -174,19 +261,22 @@ class AppNav {
     final current = _currentRoute(context, from) ?? AppRoutes.home;
 
     // 3) 资源门控：只校验该屏真正依赖的包（TC-GD-02/03）
-    final needs = resNeeds[target] ?? const <String>{};
+    final needs = needsFor(target);
     if (resRequired.contains(target) && !state.packagesReady(needs)) {
+      // 文案按「缺什么 + MT 什么状态」选，避免把「下载中」说成「未下载」（15 号文档 §4）
+      final missing = missingPkgs(state, needs);
+      final copy = _gateCopy(context, state, missing);
       final action = await showGateDialog(
         context,
         icon: 'download',
-        title: context.t('gd.resTitle2'),
-        subtitle: context.t('gd.resSub2'),
-        okText: context.t('gd.download'),
+        title: copy.$1,
+        subtitle: copy.$2,
+        okText: context.t('gate.mt.goto'),
         result: 'download',
       );
       if (action == 'download' && context.mounted) {
         state.markEnteredResViaGate();
-        state.batchDownload();
+        _resumeFromGate(state, missing);
         showProtoToast(context, context.t('toast.downloading'));
         // **不能 replacement**：那会把用户原来那一页换掉，栈里只剩资源页，
         // 左上角返回就成了死键（build 27 真机：门控进来的资源页点返回毫无反应）。

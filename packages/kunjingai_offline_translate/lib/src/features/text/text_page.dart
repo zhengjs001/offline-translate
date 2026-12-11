@@ -10,6 +10,7 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/screen_awake.dart';
 import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
 import '../../engine/translator_engine.dart';
@@ -42,7 +43,7 @@ class _TextPageState extends State<TextPage> {
   /// W7：真实引擎与管线。
   ///
   /// **不再自己 new、也不再在页面销毁时 dispose**：引擎现在由 `AppState` 按用户
-  /// 选择统一持有（ML Kit / Qwen3 二选一），页面各建一个会让 Qwen3 的 768 MB
+  /// 选择统一持有（唯一 Qwen3 int4），页面各建一个会让 Qwen3 的 542 MB
   /// 被四份实例叠起来。`widget.engine` 仍是最优先的注入口（测试用）。
   TranslatorEngine? _engineRef;
   TranslatorEngine get _engine =>
@@ -52,6 +53,8 @@ class _TextPageState extends State<TextPage> {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    unawaited(ScreenAwake.hold());
     // TC-TX-06：有原文或译文且未保存时，离开需确认。
     AppNav.registerUnsaved(
       AppRoutes.text,
@@ -92,6 +95,8 @@ class _TextPageState extends State<TextPage> {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     AppNav.unregisterUnsaved(AppRoutes.text);
     // 共享引擎不能在这里释放：另一个页面还在用它。
     _controller.dispose();
@@ -135,10 +140,9 @@ class _TextPageState extends State<TextPage> {
         await showMissingLangDialog(context, r.missingLang ?? pair.$2);
         return;
       }
-      // 选中 Qwen3 但整包用不了：那不是「设备不支持离线」，是包没下好/坏了，
-      // 引导去资源页下整包（弹窗里说了 768 MB 与可暂停）。
-      if (r.failure == TranslateFailure.engineUnavailable &&
-          AppScope.of(context).selectedMtEngine == MtEngine.qwen3) {
+      // 唯一的翻译引擎就是 Qwen3 整包：用不了只可能是包没下好/坏了，
+      // 引导去资源页（弹窗里写了约 542 MB 与可暂停），不再有引擎回退。
+      if (r.failure == TranslateFailure.engineUnavailable) {
         await showMissingMtPackDialog(context);
         return;
       }

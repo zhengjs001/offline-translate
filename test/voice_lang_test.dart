@@ -195,7 +195,7 @@ void main() {
       expect(find.text('未找到匹配的语言'), findsOneWidget);
     });
 
-    testWidgets('文字页语种弹窗仍是 59 种，无「仅文字」角标', (tester) async {
+    testWidgets('文字页语种弹窗按 Qwen3 全量计数，无「仅文字」角标', (tester) async {
       final state = AppState()..prepareReady();
       // 不手动 dispose：OfflineTranslateApp 卸载时会 dispose 同一个 state。
       await pumpPhone(tester, state);
@@ -205,7 +205,7 @@ void main() {
       await tester.tap(find.text('中文').first);
       await tester.pumpAndSettle();
 
-      expect(find.text('共 ${Languages.available().length} 种'), findsOneWidget);
+      expect(find.text('共 ${Languages.forEngine("qwen3").length} 种'), findsOneWidget);
       expect(find.text('仅文字'), findsNothing);
     });
   });

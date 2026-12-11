@@ -5,6 +5,7 @@ import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/screen_awake.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
@@ -63,7 +64,10 @@ class HistoryPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
     final state = AppScope.of(context);
-    return AnimatedBuilder(
+    // 问题 F：本页常亮。这里是 StatelessWidget，用 ScreenAwakeKeeper 这层壳
+    // 顶替 initState / dispose 的 hold-release，布局完全不变（壳原样返回 child）。
+    return ScreenAwakeKeeper(
+      child: AnimatedBuilder(
       animation: state,
       builder: (context, _) {
         // 每行把**记录本身**一起带着走：原来 onTap 用 `state.history[i]` 再取一次，
@@ -114,6 +118,7 @@ class HistoryPage extends StatelessWidget {
           ),
         );
       },
+      ),
     );
   }
 }

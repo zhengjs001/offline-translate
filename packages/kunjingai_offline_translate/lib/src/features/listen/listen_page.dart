@@ -16,6 +16,7 @@ import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/mic_foreground.dart';
 import '../../core/rec_config.dart';
+import '../../core/screen_awake.dart';
 import '../../core/promo_shots.dart';
 import '../../core/text_utils.dart';
 import '../../domain/pipeline_a.dart';
@@ -231,7 +232,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   OnnxAsrEngine get _asr => AsrService.instance.engine;
 
   /// 翻译引擎**恒为 ML Kit**，不跟用户选择走 —— 本页要同时常驻 ASR
-  /// （1.05 GB），再叠 Qwen3 的 781 MB 会直接被 jetsam 杀掉闪退。
+  /// （1.05 GB），再叠 Qwen3 int4 的约 542 MB 会明显推高 jetsam 风险。
   /// 详见 [AppState.voiceTranslatorEngine]。语种也因此恒为 ASR 的 28 种。
   TranslatorEngine? _mtRef;
   TranslatorEngine get _mt => _mtRef ??= AppScope.of(context).voiceTranslatorEngine;
@@ -352,6 +353,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮。引用计数在 ScreenAwake 里，页面栈切换时
+    // initState / dispose 的先后没有保证，逐页 toggle 会互相关掉。
+    unawaited(ScreenAwake.hold());
     // 语音页在场期间 ASR 与 Qwen3 MT 是**共存**的（约 1.83 GB）。告诉 AsrService
     // 别让 Qwen3 加载时把 ASR 踢掉 —— 那是这两页要用的大头，一踢就成乒乓闪退。
     AsrService.enterVoiceUi();
@@ -569,6 +573,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对，还回常亮名额。
+    unawaited(ScreenAwake.release());
     // 记下「销毁时是不是在录」，供闪断后的自动接管判断（见 [_wasRecording]）。
     // 必须在下面把 _recState 改掉之前取。
     _wasRecording = _recState == 'recording';

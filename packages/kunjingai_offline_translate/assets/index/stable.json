@@ -42,55 +42,13 @@
     {
       "id": "mt.qwen3-0.6b",
       "kind": "mt",
-      "variant": "int8",
-      "version": "1.0.0",
-      "versionCode": 100,
-      "totalBytes": 1234673399,
-      "minDeviceRamMb": 6000,
-      "default": true,
-      "priority": 1,
-      "sources": {
-        "cn": {
-          "repo": "zhengjs008/yileme-pkgs",
-          "ref": "2d613fddd7a0093b57f21bccc849f4067751ba1a"
-        }
-      },
-      "manifest": "packages/mt/qwen3-0.6b-int8/1.0.0/manifest.json"
-    },
-    {
-      "id": "mt.qwen3-0.6b",
-      "kind": "mt",
-      "variant": "int8g",
-      "version": "1.0.0",
-      "versionCode": 100,
-      "totalBytes": 767926131,
-      "minDeviceRamMb": 4000,
-      "default": false,
-      "priority": 2,
-      "preferWhen": {
-        "ramMbMax": 5999
-      },
-      "sources": {
-        "cn": {
-          "repo": "zhengjs008/yileme-pkgs",
-          "ref": "5346786869c7f6f4b0a500d82cde52b4abb68c61"
-        }
-      },
-      "manifest": "packages/mt/qwen3-0.6b-int8g/1.0.0/manifest.json"
-    },
-    {
-      "id": "mt.qwen3-0.6b",
-      "kind": "mt",
       "variant": "int4",
       "version": "1.0.0",
       "versionCode": 100,
       "totalBytes": 541837272,
       "minDeviceRamMb": 3000,
-      "default": false,
-      "priority": 3,
-      "preferWhen": {
-        "ramMbMax": 4095
-      },
+      "default": true,
+      "priority": 1,
       "sources": {
         "cn": {
           "repo": "zhengjs008/yileme-pkgs",

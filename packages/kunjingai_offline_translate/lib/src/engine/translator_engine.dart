@@ -129,9 +129,9 @@ abstract class TranslatorEngine {
 /// **故意不放进 [TranslatorEngine]**：接口上已经有十来个测试假引擎
 /// （`implements TranslatorEngine`），往里加成员会让它们全部编译不过，而且
 /// 每加一个假引擎都要补一遍。做成可选混入后，调用方问「这个引擎是谁、支持
-/// 哪些语种」时才需要它，取不到就按 ML Kit 处理（历史行为）。
+/// 哪些语种」时才需要它，取不到就按唯一的 `qwen3` 处理。
 mixin MtEngineMeta {
-  /// 引擎标识（`mlkit` / `qwen3`），与 `Languages.forEngine` 同一套词。
+  /// 引擎标识（现只有 `qwen3`），与 `Languages.forEngine` 同一套词。
   String get id;
 
   /// 引擎支持的语种；null = 不限制（按语种粒度由引擎自己判）。
@@ -141,9 +141,9 @@ mixin MtEngineMeta {
   bool get packsReady => true;
 }
 
-/// 读引擎标识，未混入 [MtEngineMeta] 的假引擎按 ML Kit 处理。
+/// 读引擎标识，未混入 [MtEngineMeta] 的假引擎按唯一的 Qwen3 处理。
 String engineIdOf(TranslatorEngine engine) =>
-    engine is MtEngineMeta ? (engine as MtEngineMeta).id : 'mlkit';
+    engine is MtEngineMeta ? (engine as MtEngineMeta).id : 'qwen3';
 
 /// 读引擎支持的语种集合（null = 不限制）。
 Set<String>? supportedLangsOf(TranslatorEngine engine) =>

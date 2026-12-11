@@ -4,9 +4,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 
+import '../api/kunjingai_platform.dart';
 import '../engine/model_downloader.dart';
 import '../engine/asr/asr_service.dart';
-import '../engine/mlkit_engine.dart';
+import '../engine/mt/legacy_mt_pack.dart';
 import '../engine/mt/qwen3_translator.dart';
 import '../engine/translator_engine.dart';
 import '../engine/tts/tts_router.dart';
@@ -20,25 +21,23 @@ import 'lang_retry_queue.dart';
 import 'languages.dart';
 import 'prefs.dart';
 import 'promo_shots.dart';
+import 'screen_awake.dart';
 
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
 enum PkgStatus { idle, downloading, paused, done }
 
-/// 翻译引擎（资源页的两个选项）。
+/// 翻译引擎（2026-12-10 起只剩一个）。
 ///
-/// 1.7B 已删除：包索引里从来没有它的下载源，选中也只会得到一个永远 idle 的
-/// 幽灵条目。`name` 就是 `Languages` 用的引擎标识，两边必须同一套词。
+/// ML Kit Translate / Qwen3-1.7B / int8 / int8g 均已删除，保留枚举是为了
+/// 兼容既有类型引用（`Languages.forEngine` 等），不再表示「可选引擎」。
+/// `name` 就是 `Languages` 用的引擎标识，两边必须同一套词。
 enum MtEngine {
-  mlkit,
   qwen3;
 
   String get id => name;
 
   /// 界面显示名（产品名不翻译）。
-  String get label => switch (this) {
-        MtEngine.mlkit => 'ML Kit Translate',
-        MtEngine.qwen3 => 'Qwen3-0.6B',
-      };
+  String get label => 'Qwen3-0.6B';
 }
 
 /// 切换引擎后语种对被改动的结果，供 UI 生成一次提示。
@@ -257,8 +256,8 @@ class AppState extends ChangeNotifier {
     AsrService.onVoiceUiIdle = _onVoiceUiIdle;
   }
 
-  /// 最后一个语音页离开。只有 Qwen3 在场时才需要收 ASR —— ML Kit 几乎不占内存，
-  /// 留着能省下次 4.8 s 重载。
+  /// 最后一个语音页离开。只剩 Qwen3 一个引擎，它不占 ASR 的内存，
+  /// 所以语音页走光后可以把 ASR 的 1.05 GB 收回去。
   ///
   /// 延迟再动手：同传听译 ↔ 面对面 互跳时，旧页 `dispose` 可能先于新页
   /// `initState`，那一刻计数会归零。立刻卸就等于每次换页白等 5 秒重载。
@@ -269,7 +268,6 @@ class AppState extends ChangeNotifier {
   /// 表现就是「进去说了两句话一个字都没有」。12 秒既覆盖「快速去回」，
   /// 又不会让 1.05 GB 在后台长期占着。
   Future<void> _onVoiceUiIdle() async {
-    if (_mtEngine != MtEngine.qwen3) return;
     _voiceIdleTimer?.cancel();
     _voiceIdleTimer = Timer(const Duration(seconds: 12), () {
       if (AsrService.voiceUiActive) return;
@@ -389,9 +387,10 @@ class AppState extends ChangeNotifier {
         ..clear()
         ..addAll(_decodeHistory(await store.read(_kHistory)));
       final mt = await store.read(_kMtEngine);
+      // 历史存档里的 `mlkit` 映射成唯一的 Qwen3：老用户升级后不能落空。
       _mtEngine = MtEngine.values.firstWhere(
         (e) => e.name == mt,
-        orElse: () => MtEngine.mlkit,
+        orElse: () => MtEngine.qwen3,
       );
     } catch (_) {
       // 存档损坏：保持默认值。
@@ -572,13 +571,7 @@ class AppState extends ChangeNotifier {
     // 通知文案：引擎层只管「现在在不在收字节」，话术归这里（要跟随 App 语言）。
     downloader.noticeBuilder = _downloadNotice;
     await downloader.restore();
-    _dlSub?.cancel();
-    _dlSub = downloader.changes.listen((t) {
-      final key = _revIdMap[t.id] ?? t.id;
-      if (!_pkgs.containsKey(key)) return;
-      _applyTask(key, t);
-      notifyListeners();
-    });
+    _bindDownloaderStream();
     // 把恢复出的状态（含 paused 断点）同步到 UI：
     // 只同步 done 会让「杀进程后重启」看起来像从没下过，用户以为白下了。
     for (final entry in idMap.entries) {
@@ -590,6 +583,39 @@ class AppState extends ChangeNotifier {
   }
 
   bool get hasRealDownloader => _downloader != null;
+
+  /// 把引擎的进度流接到 UI 状态上（可重入，先取消旧订阅）。
+  ///
+  /// **必须抽出来单独一份**，因为清缓存（[wipeAll]）会 `cancel` 掉这条订阅 ——
+  /// 当时为了防止「边删边被写回来」是对的，但清完之后再也没有人重建它：
+  /// 引擎照样在下、文件照样在写，`_pkgs` 却一条事件都收不到，界面就永远停在
+  /// 「0%，颗粒无收」。用户看到的「清缓存后点下载，进度永久 0%」就是这里。
+  ///
+  /// 于是把它做成可重复调用的：`attachDownloader` 装配时调一次，[wipeAll]
+  /// 收尾时再调一次，两边共用同一段逻辑，不会再出现「取消了却没人重建」。
+  void _bindDownloaderStream() {
+    _dlSub?.cancel();
+    final downloader = _downloader;
+    if (downloader == null) {
+      _dlSub = null;
+      return;
+    }
+    _dlSub = downloader.changes.listen((t) {
+      final key = _revIdMap[t.id] ?? t.id;
+      if (!_pkgs.containsKey(key)) return;
+      _applyTask(key, t);
+      notifyListeners();
+    });
+  }
+
+  /// 老版本遗留的 int8 / int8g 整包目录（方案 14 §3.3）。
+  /// 资源页进页时用它决定要不要弹「模型已升级」提示。
+  Future<List<Directory>> legacyMtPackDirs() =>
+      LegacyMtPack.find(extraRoot: _downloader?.rootDir);
+
+  /// 下载 int4 之前清掉旧变体目录，返回释放字节数（0 = 没有旧包）。
+  Future<int> cleanupLegacyMtPack() =>
+      LegacyMtPack.clear(extraRoot: _downloader?.rootDir);
 
   /// 前台服务通知的文案（中 / 英）。
   ///
@@ -735,18 +761,60 @@ class AppState extends ChangeNotifier {
     if (changed) notifyListeners();
   }
 
-  /// 回到前台：把界面上的数字拉回真值。
+  /// 回到前台：把界面上的数字拉回真值，然后把被系统打断的下载续上。
   ///
   /// 后台期间 Dart isolate 是冻住的（iOS 直接被系统挂起），`changes` 流一条
   /// 事件都收不到，界面就停在切走那一刻。而下载其实还在跑：
   ///   * iOS —— 系统守护进程在跑后台会话，只有 `bgState` 知道真实进度；
   ///   * 安卓 —— 前台服务在跑，磁盘上的 `.part` 已经涨了。
   ///
-  /// 只补进度，不判完成（那是 [reconcilePackages] 的事，要走 SHA 校验）。
+  /// 只补进度，不判完成（那是 [reconcilePackages] 的事，要走 SHA 校验）；
+  /// 收尾仍交给引擎的 `start()` —— 它重跑一遍发现文件齐了就自己置 done。
+  ///
+  /// 顺序不能反：先对齐进度再续传 —— 反过来会拿旧百分比去算断点。
   Future<void> onAppResumed() async {
     final dl = _downloader;
     if (dl == null) return;
     await dl.reconcileNative();
+    resumeInterruptedDownloads();
+  }
+
+  /// 把「被系统打断」的下载自动续上（Q-4）。
+  ///
+  /// 只认两种情况：
+  ///   * UI 侧还停在 `downloading`：切后台那一刻还在下，回来自然该继续；
+  ///   * 引擎侧 `interrupted == true`：被强杀 / 断网 / 系统回收打断留下的断点
+  ///     （用户主动按暂停时引擎会把 `interrupted` 清掉，两者不会混）。
+  ///
+  /// **用户手动按的 `paused` 绝不自动续** —— 那是他明确表达的意图，替他点
+  /// 「继续」等于把「先别下」当成「快下」。这条边界是定案，别因为「反正也不差
+  /// 这一次」而放宽。
+  ///
+  /// 前台期间的断网恢复不归这里管：引擎自带重试链（停滞看门狗 + `maxRetries`）
+  /// 会把单次抖动扛过去；真断到 `failed` 的，要用户看一眼提示再决定。
+  void resumeInterruptedDownloads() {
+    final dl = _downloader;
+    if (dl == null) return;
+    var changed = false;
+    for (final key in _pkgs.keys.toList()) {
+      final st = _pkgs[key];
+      if (st == PkgStatus.done || st == null) continue;
+      final task = dl.task(_taskId(key));
+      if (task == null || task.state == DlState.done) continue;
+      final wasRunning = st == PkgStatus.downloading;
+      final wasInterrupted = st == PkgStatus.paused && task.interrupted;
+      if (!wasRunning && !wasInterrupted) continue;
+      _pkgs[key] = PkgStatus.downloading;
+      _downloadEverStarted = true;
+      // 自动续上的这一轮同样要能报错：用户就在屏幕前，失败了得让他看见。
+      _failureArmed = true;
+      lastDownloadFailureId = null;
+      lastDownloadFailure = null;
+      // start() 自己幂等（真在跑就直接 return），不用先判引擎状态。
+      unawaited(dl.start(_taskId(key)));
+      changed = true;
+    }
+    if (changed) notifyListeners();
   }
 
   /// 由使用方（听译页）上报「这个包在磁盘上不完整」，把 UI 与引擎一起退回 idle。
@@ -879,7 +947,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// 必装资源包是否全部就绪（不含 MT —— MT 是三选一的引擎选择）。
-  bool get resourcesReady => packagesReady(requiredPkgIds);
+  ///
+  /// iOS 不计 tts：系统发音人用不上神经包、资源页也不显示那张卡（Q6），
+  /// 若把 tts 算进来，iOS 上永远等不到「全部下载完成」提示。
+  bool get resourcesReady =>
+      packagesReady(isIOS ? requiredPkgIds.where((id) => id != 'tts').toSet() : requiredPkgIds);
 
   /// 指定资源包是否全部就绪（资源门控按屏取子集，见 AppNav.resNeeds）。
   ///
@@ -919,160 +991,77 @@ class AppState extends ChangeNotifier {
   // ---------------------------------------------------------------------------
   LangDownloadHub? _langHub;
 
-  /// 测试注入的引擎（`ensureLangHub`）。非 null 时优先于用户选择 ——
-  /// 单测要的是「页面到底调了谁」，不是真的去建 ML Kit 通道。
+  /// 测试注入的引擎（`ensureLangHub`）。非 null 时优先于真实引擎 ——
+  /// 单测要的是「页面到底调了谁」，不是真的去建 542 MB 的会话。
   TranslatorEngine? _engine;
 
-  TranslatorEngine? _mlkitEngine;
   Qwen3TranslatorEngine? _qwen3Engine;
 
-  MtEngine _mtEngine = MtEngine.mlkit;
+  /// 兼容既有类型引用；2026-12-10 起只有 qwen3，旧存档的 `mlkit` 在恢复时映射过来。
+  MtEngine _mtEngine = MtEngine.qwen3;
 
-  /// 上次路由降级的原因（`pack` 整包未就绪 / `broken` 包坏了 / `noGms` 没有
-  /// Google 服务 / `none` 两条链路都不可用），供 UI 弹一次说明。
+  /// 整包不可用原因（`pack` 未下载 / `broken` 包损坏），供 UI 弹一次说明。
   String? _mtFallbackReason;
   String? get mtFallbackReason => _mtFallbackReason;
 
-  /// 用户选择的翻译引擎（持久化，冷启动读回）。
+  /// 当前引擎（恒为 Qwen3，保留 getter 兼容既有引用）。
   MtEngine get selectedMtEngine => _mtEngine;
 
   /// 语种下载协调器（懒创建，全 App 单实例）。
   LangDownloadHub get langHub => _langHub ??= _createLangHub();
 
-  /// 当前选中引擎的实例（四个翻译页统一从这里取）。
-  ///
-  /// 两个引擎各缓存一份：Qwen3 是 768 MB 常驻，反复 new 会直接 OOM；ML Kit
-  /// 的实例也持有原生 translator，重建要重新拉模型。
-  TranslatorEngine get translatorEngine => _engine ?? engineOf(_mtEngine);
+  /// 当前引擎实例（四个翻译页统一从这里取）。
+  /// Qwen3 是百 MB 级常驻，反复 new 会直接 OOM，所以全局缓存一份。
+  TranslatorEngine get translatorEngine => _engine ?? qwen3Engine;
 
-  /// 指定引擎的实例（不改变选中值）。
-  TranslatorEngine engineOf(MtEngine e) => switch (e) {
-        MtEngine.mlkit => _mlkitEngine ??= MlkitTranslatorEngine(),
-        MtEngine.qwen3 => _qwen3Engine ??= Qwen3TranslatorEngine(),
-      };
+  /// 兼容旧签名：传任何值都返回唯一的 Qwen3。
+  TranslatorEngine engineOf(MtEngine e) => qwen3Engine;
 
   /// Qwen3 引擎（预热 / 资源页要用它查加载状态）。
-  Qwen3TranslatorEngine get qwen3Engine => engineOf(MtEngine.qwen3) as Qwen3TranslatorEngine;
+  Qwen3TranslatorEngine get qwen3Engine => _qwen3Engine ??= Qwen3TranslatorEngine();
 
-  /// 语音两页（同传听译 / 面对面）专用的翻译引擎 —— **恒为 ML Kit**。
+  /// 语音两页（同传听译 / 面对面）的翻译引擎 —— 同为 Qwen3。
   ///
-  /// 不是「没来得及支持 Qwen3」，是物理上不成立：
-  /// 听译要同时常驻 **ASR（Qwen3-ASR 0.6B，实测 1.05 GB）** 和翻译引擎。
-  /// 若跟着用户选择走 Qwen3，再加 **781 MB** 就到 1.83 GB，叠上 TTS 与 Flutter
-  /// 基线越过 jetsam 红线 —— iOS 上的表现是**直接闪退回桌面、没有任何崩溃日志**
-  /// （SIGKILL 不算 crash，TestFlight 也不记）。2026-12-08 真机实测复现。
-  ///
-  /// 而且这不损失任何能力：这两页的语种本来就被 ASR 锁在 28 种
-  /// （见 [Languages.voiceAvailable]），全在 ML Kit 的覆盖内 —— 与
-  /// 语音两页用的翻译引擎：**跟随用户所选**（ML Kit / Qwen3）。
-  ///
-  /// 语种仍然被 ASR 锁在 28 种（见 [languagesFor]），但引擎跟着走 —— 否则选了
-  /// Qwen3 的用户在语音页会被要一份 Google 语言包，等于「切了引擎还依赖 Google」。
-  ///
-  /// 代价：ASR（约 1.05 GB）与 Qwen3 MT（781 MB）在语音页同时驻留。这是这个组合
-  /// 的固有成本，不能再靠互相让位解决（会让位成乒乓，见构造函数的说明）。
+  /// 语种仍被 ASR 锁在 28 种（见 [languagesFor]）。ASR（约 1.05 GB）与
+  /// Qwen3 MT（int4 约 542 MB）在语音页同时驻留，这是当前既定策略；
+  /// 离开语音页 12 秒后由 [_onVoiceUiIdle] 收回 ASR。
   TranslatorEngine get voiceTranslatorEngine => translatorEngine;
 
-  /// 把 Qwen3 常驻的 ~781 MB 还给系统（会话可重建，代价是下次 2.9 s 重载）。
-  ///
-  /// 调用点：切回 ML Kit 时（见 [setMtEngine]）—— 已经不用了就别占着。
-  /// **不再**在进语音页时调用：语音页跟着所选引擎走，Qwen3 正是它要用的。
+  /// 把 Qwen3 常驻的百 MB 级会话还给系统（可重建，代价是下次重新加载）。
+  /// 调用点：资源页删除整包 / 进程结束时；不再有「切回 ML Kit」这种场景。
   Future<void> releaseQwen3() async {
     final e = _qwen3Engine;
     if (e == null) return;
+    _qwen3Engine = null;
     await e.dispose();
   }
 
-  /// 切换引擎：落盘 + 校正四条路由的语种对。
+  /// 单引擎就绪判定：**不再有引擎间兜底**。
   ///
-  /// **不做可用性校验**：包没下、内存不够都允许先选中（FR-5 明确不置灰），
-  /// 由资源页在点选时给提示。真正的「现在能用哪条链路」由 [resolveMtEngine] 回答。
-  MtSwitchOutcome setMtEngine(MtEngine v) {
-    if (v == _mtEngine) return const MtSwitchOutcome();
-    _mtEngine = v;
-    _save(_kMtEngine, v.name);
-    final outcome = _fixPairsForEngine(v.id);
-    // 切回 ML Kit（几乎不占内存）时把 Qwen3 的 781 MB 还给系统：不切回去的话，
-    // 它会在整个进程生命周期里白占着，而下次用上它可能要很久。
-    if (v == MtEngine.mlkit) unawaited(releaseQwen3());
-    notifyListeners();
-    return outcome;
-  }
-
-  /// 切换引擎后校正各屏语种对（三级：保留 / 映射 / 回退默认）。
-  ///
-  /// 语音两页跳过：它们的语种被 ASR 锁在 28 种，全部落在两个引擎的交集内，
-  /// 改了反而会把用户选的 `th→en` 冲掉。
-  MtSwitchOutcome _fixPairsForEngine(String engine) {
-    final dropped = <String>[];
-    final mapped = <String>[];
-    var changed = false;
-    for (final route in _translateRoutes) {
-      if (_voiceRoutes.contains(route)) continue;
-      final cur = _langPairs[route] ?? (_fbZh, _fbEn);
-      var s = cur.$1;
-      var t = cur.$2;
-      final ms = Languages.mapForEngine(s, engine);
-      final mt = Languages.mapForEngine(t, engine);
-      if (ms == null) {
-        dropped.add(s);
-        s = _fbZh;
-      } else if (ms != s) {
-        mapped.add('$s→$ms');
-        s = ms;
-      }
-      if (mt == null) {
-        dropped.add(t);
-        t = _fbEn;
-      } else if (mt != t) {
-        mapped.add('$t→$mt');
-        t = mt;
-      }
-      if (s.toLowerCase() == t.toLowerCase()) t = _fallbackOther(s);
-      if (s != cur.$1 || t != cur.$2) {
-        _langPairs[route] = (s, t);
-        changed = true;
-      }
-    }
-    if (changed) _saveLangPairs();
-    return MtSwitchOutcome(dropped: dropped.toSet().toList(), mapped: mapped.toSet().toList());
-  }
-
-  /// 跑完三道闸，返回**现在实际能用**的引擎。
-  ///
-  /// 闸 1 包就绪 → 闸 2 机型内存（只提示不拦，这里不参与）→ 闸 3 通道可用。
-  /// 返回值与 [selectedMtEngine] 不同时，[mtFallbackReason] 说明原因。
+  /// 闸 1 包就绪 → 闸 2 通道可用；任一不过就返回不可用原因，
+  /// 由 UI 引导去资源页下载，而不是偷偷换一个引擎。
   Future<MtEngine> resolveMtEngine() async {
     _mtFallbackReason = null;
-    if (_mtEngine == MtEngine.qwen3) {
-      if (status('mt1') != PkgStatus.done) {
-        _mtFallbackReason = 'pack';
-        return MtEngine.mlkit;
-      }
-      if (!await engineOf(MtEngine.qwen3).isAvailable()) {
-        _mtFallbackReason = 'broken';
-        return MtEngine.mlkit;
-      }
+    if (status('mt1') != PkgStatus.done) {
+      _mtFallbackReason = 'pack';
       return MtEngine.qwen3;
     }
-    if (await engineOf(MtEngine.mlkit).isAvailable()) return MtEngine.mlkit;
-    // 没有 GMS：只有整包在的时候才有退路。
-    if (status('mt1') == PkgStatus.done) {
-      _mtFallbackReason = 'noGms';
+    if (!await qwen3Engine.isAvailable()) {
+      _mtFallbackReason = 'broken';
       return MtEngine.qwen3;
     }
-    _mtFallbackReason = 'none';
-    return MtEngine.mlkit;
+    return MtEngine.qwen3;
   }
 
   /// 某屏可选语种（唯一入口，四个页面不再各自拼列表）。
   ///
-  /// - 语音两页（听译 / 面对面）：恒 28 种，不随引擎变（两侧轮流当源语言，
-  ///   受 ASR 能力硬约束）；
-  /// - 文字 / 拍照：跟随当前引擎（ML Kit 59 / Qwen3 119）。
+  /// - 语音两页（听译 / 面对面）：恒 28 种，受 ASR 能力硬约束；
+  /// - 拍照：Qwen3 119 ∩ OCR 可识别，约 80 种，避免选了却拍不出字；
+  /// - 文字：Qwen3 全量 119 种。
   List<Language> languagesFor(String route, {required bool isSource}) {
     if (_voiceRoutes.contains(route)) return Languages.voiceAvailable();
-    return Languages.forEngine(_mtEngine.id);
+    if (route == '/s-camera') return Languages.cameraAvailable();
+    return Languages.forEngine(MtEngineId.qwen3);
   }
 
   /// 页面进来时调一次：把测试注入的引擎绑定到 hub 上。
@@ -1086,10 +1075,9 @@ class AppState extends ChangeNotifier {
 
   LangDownloadHub _createLangHub() {
     final hub = LangDownloadHub(
-      // 语种包只属于 ML Kit：Qwen3 是整包，没有「按语种下载」这回事。
-      // 早先这里传的是 `translatorEngine`，选中 Qwen3 后语种下载会落到一个
-      // downloadModel 恒返回 unsupported 的引擎上，资源页那 59 行永远下不动。
-      engine: _engine ?? (_mlkitEngine ??= MlkitTranslatorEngine()),
+      // 真实 App 已没有「按语种下载」入口（Qwen3 是整包），这里只保留
+      // 测试注入能力；未注入时传唯一引擎，downloadModel 会如实返回 unsupported。
+      engine: _engine ?? qwen3Engine,
       coreDownloading: () => hasCoreDownload,
     );
     // 用 addListener 而不是 `onChanged =`：资源页也要监听同一个 hub（重绘），
@@ -1317,6 +1305,19 @@ class AppState extends ChangeNotifier {
   void markEnteredResViaGate() => _enteredResViaGate = true;
   void clearEnteredResViaGate() => _enteredResViaGate = false;
 
+  /// iOS 走系统发音人（AVSpeechSynthesizer），神经 TTS 包用不上、资源页也不显示
+  /// （15 号文档 Q6）。判定统一走 KunjingAiPlatform.isIOS（可测试注入）。
+  bool get isIOS => KunjingAiPlatform.isIOS;
+
+  /// 测试专用：直接把某个包推到指定状态，用于精确构造门控场景
+  /// （门控依赖「哪个包缺、MT 处于 idle/dl/paused 哪态」，公开 API 只能粗粒度模拟）。
+  @visibleForTesting
+  void setPkgStatusForTest(String id, PkgStatus status) {
+    _pkgs[id] = status;
+    _progress[id] = status == PkgStatus.done ? 100 : 0;
+    notifyListeners();
+  }
+
   /// 开始下载。返回 false 表示被拦下：`lastDownloadBlock` 说明原因
   /// （`ram` 机型档位不足 / `source` 该包没有配置下载源，如仓库仍是占位符）。
   ///
@@ -1365,7 +1366,7 @@ class AppState extends ChangeNotifier {
     return true;
   }
 
-  /// 把「该下但没在下」的必装包全部推起来。
+  /// 把「该下但没在下」的包全部推起来。
   ///
   /// **暂停的必须一并续上**（曾经只认 idle，漏了 paused）：用户在资源页点了
   /// 「暂停」→ 回首页点同传 → 门控弹「离线资源未下载」→ 点「去下载」→
@@ -1374,9 +1375,20 @@ class AppState extends ChangeNotifier {
   /// 「去下载」的语义是「我要它继续下」，不是「只下还没开始下的」。
   ///
   /// downloading 不重复启动（[startDownload] 也拦着）；done 无需再动。
-  void batchDownload() {
-    // 只批量下载必装包；MT 是引擎选择，等用户选定再下。
-    for (final id in requiredPkgIds) {
+  ///
+  /// [only] 是门控传进来的「**这一页到底缺哪几个包**」。不传时退回必装两包
+  /// （首页 / 资源页「全部下载」的语义）。
+  ///
+  /// 为什么必须能指定：`AppNav.resNeeds` 里文字翻译要的是 `{mt1, tts}`、拍照只要
+  /// `{mt1}`，而这里原来写死 `requiredPkgIds = {asr, tts}` —— 用户从文字翻译页被
+  /// 门控拦下，点「去资源包」，结果下去下一堆**这一页根本不需要的 ASR**，真正
+  /// 要的 mt1 一个字节都没动，回来还是进不去。这就是「门控去资源包下错包」。
+  void batchDownload({Set<String>? only}) {
+    final ids = only ?? requiredPkgIds;
+    for (final id in ids) {
+      // iOS 跳过 tts：系统发音人不需要神经包（Q6），资源页也不显示那张卡，
+      // 若照下会产生一个用户永远看不到、也无法在界面控制的隐藏下载任务。
+      if (id == 'tts' && isIOS) continue;
       switch (_pkgs[id]) {
         case PkgStatus.idle:
           startDownload(id);
@@ -1479,8 +1491,22 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 是否该弹「全部下载完成」。
+  ///
+  /// 除了必装包就绪之外，**MT 也必须 done**：`resourcesReady` 只看 `{asr, tts}`
+  /// （MT 是引擎选择，不在必装集合里），于是「只下了 ASR + TTS」那一刻它就为真，
+  /// `downloadInProgress` 也已经是 false（mt1 停在 idle，既不是 downloading 也不是
+  /// paused）→ 用户从门控进来、刚下完两个包，就被弹一句「全部下载完成」，而翻译
+  /// 模型一个字节都没有，回去文字翻译照样进不去。
+  ///
+  /// 只在这里加条件，`resourcesReady` **不动**：它还被门控 / 卡片状态复用，
+  /// 改它会连带把「资源就绪」判成 false，牵连面比这个大得多。
   bool get shouldShowAllDone =>
-      _downloadEverStarted && !downloadInProgress && resourcesReady && _enteredResViaGate;
+      _downloadEverStarted &&
+      !downloadInProgress &&
+      resourcesReady &&
+      _pkgs['mt1'] == PkgStatus.done &&
+      _enteredResViaGate;
 
   void _ensureTicker() {
     if (_ticker != null) return;
@@ -1588,14 +1614,21 @@ class AppState extends ChangeNotifier {
     _dataBytes = 0;
     _enteredResViaGate = false;
     _downloadEverStarted = false;
+    // 收尾必须把进度订阅接回来：上面为「边删边写」取消过一次，但清完之后
+    // 引擎还是那个引擎，用户马上再点下载，没有订阅就一条进度事件都收不到。
+    // （问题 A：清缓存后点下载，进度永久 0%。）
+    _bindDownloaderStream();
     notifyListeners();
   }
 
   /// 测试辅助：一键置为「已连接 + 资源就绪」，跳过门控。
   void prepareReady() {
     _deviceConnected = true;
-    // 只把必装包置为完成：MT 保持原状，避免改变资源页引擎卡的既有呈现。
-    for (final id in requiredPkgIds) {
+    // 全部资源就绪：asr / tts + MT 整包。
+    // 2026-12-10 起 MT 是四页翻译的唯一引擎，也是资源门控的必需依赖（15 号文档），
+    // prepareReady 的语义是「两道门控都过、四页都能进」，若 MT 仍 idle 则文字/拍照
+    // 会被新门控拦下，与这个方法名的承诺不符。iOS 的 tts 包虽然用不上，置 done 也无害。
+    for (final id in {...requiredPkgIds, 'mt1'}) {
       _pkgs[id] = PkgStatus.done;
       _progress[id] = 100;
     }
@@ -1607,6 +1640,10 @@ class AppState extends ChangeNotifier {
     _ticker?.cancel();
     _voiceIdleTimer?.cancel();
     _dlSub?.cancel();
+    // 屏幕常亮计数归零（问题 F）：宿主「退出离线翻译」可能整段 pop 掉，
+    // 某些页面的 dispose 根本不会跑，计数就会一直 > 0 —— 用户的屏幕再也不会
+    // 自动息屏，而且完全看不出是我们干的。
+    unawaited(ScreenAwake.reset());
     // 语种下载队列（含自动重试）必须在这里收：它还持有 Timer 和引擎回调，
     // 留着只会在树拆掉之后继续朝已经不存在的 UI 发通知。
     _langHub?.dispose();
@@ -1616,7 +1653,6 @@ class AppState extends ChangeNotifier {
     unawaited(DownloadForeground.stop());
     // 引擎是进程级单例（Qwen3 常驻 768 MB）：AppState 销毁时要关掉会话，
     // 否则重进 App（热重启 / 测试多次建 state）会叠着两个 768 MB。
-    unawaited(_mlkitEngine?.dispose() ?? Future<void>.value());
     unawaited(_qwen3Engine?.dispose() ?? Future<void>.value());
     super.dispose();
   }

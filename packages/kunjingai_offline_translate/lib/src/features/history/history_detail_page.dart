@@ -11,6 +11,7 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/screen_awake.dart';
 import '../../engine/tts/tts_service.dart';
 import '../history/history_page.dart';
 import '../shared/proto_dialogs.dart';
@@ -706,6 +707,8 @@ class _PhotoFrameState extends State<_PhotoFrame> {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    unawaited(ScreenAwake.hold());
     _ratio = _knownRatio ?? _fallbackRatio;
     _resolve();
   }
@@ -724,6 +727,8 @@ class _PhotoFrameState extends State<_PhotoFrame> {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     _detach();
     super.dispose();
   }

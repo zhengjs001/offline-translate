@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/core/device_tier.dart';
@@ -40,9 +41,61 @@ void main() {
   });
 
   group('resolveTtsRoute（叠加平台与已装发音人）', () {
+    // 假原生：本机装着泰语/英语/中文发音人。
+    const systtsChannel = MethodChannel('kunjingai/systts');
+    void mockVoices(List<String> langs) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systtsChannel, (call) async {
+        if (call.method == 'voices') return langs;
+        if (call.method == 'available') return true;
+        return null;
+      });
+    }
+
     tearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systtsChannel, null);
       SystemTts.debugReset();
       DeviceProbe.debugSetCachedRamMb(null);
+    });
+
+    test('首次判定：resolveTtsRouteAsync 先把清单探出来，th 才命中 system', () async {
+      // 这条钉住 2026-12-10 真机反馈的那个 bug：「中文→泰语点喇叭不出声，
+      // 弹『该语种暂不支持语音播报』」。现场是探测从未被执行 —— 它只写在
+      // warmUp 的 `case TtsRoute.system:` 里，而能否进那个分支又取决于
+      // 清单探没探过。th 端侧没模型，于是永远 unsupported。
+      SystemTts.debugPlatformOverride = true;
+      mockVoices(['th-TH', 'en-US', 'zh-CN']);
+      expect(SystemTts.isProbed, isFalse);
+
+      // 同步版此时只能「宁可少承诺」，这正是线上用户看到的现象。
+      expect(resolveTtsRoute('th'), TtsRoute.unsupported,
+          reason: '清单还没探，同步判定必须保守 —— 但要能自愈，见下一条');
+
+      expect(await resolveTtsRouteAsync('th'), TtsRoute.system,
+          reason: '异步版必须先 ensureProbed 再判，否则泰语永远没有出声路径');
+      expect(SystemTts.canSpeak('th'), isTrue);
+      // 探完是幂等的，第二句不该再跑通道。
+      expect(await resolveTtsRouteAsync('th'), TtsRoute.system);
+    });
+
+    test('探测首次抛异常不禁用整台设备：下一次 ensureProbed 还能探到', () async {
+      SystemTts.debugPlatformOverride = true;
+      var boom = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(systtsChannel, (call) async {
+        if (call.method != 'voices') return null;
+        if (boom) throw PlatformException(code: 'boom');
+        return ['th-TH'];
+      });
+
+      await SystemTts.ensureProbed();
+      expect(SystemTts.isProbed, isFalse,
+          reason: '一次通道抖动不该判死整台设备（置 probed 就再也不会重探）');
+
+      boom = false;
+      await SystemTts.ensureProbed();
+      expect(SystemTts.canSpeak('th'), isTrue);
     });
 
     test('安卓：没有发音人通道，th / ms 一路判不支持', () {

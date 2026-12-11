@@ -81,23 +81,22 @@ void main() {
     return state;
   }
 
-  testWidgets('低内存机型：ASR 与 ML Kit 卡改口成「内存不足」', (tester) async {
+  testWidgets('低内存机型：ASR 与 MT 卡改口成「内存不足」', (tester) async {
     await pumpResources(tester, ramMb: 2000); // 低于所有门槛
     await tester.pumpAndSettle();
 
     expect(find.text('可运行'), findsNothing,
         reason: '被门控拦下时不能还写着可运行');
-    // ASR 卡与 MT 卡（当前选中 ML Kit）各一处。
-    expect(find.text('内存不足'), findsNWidgets(2));
+    // ASR 卡写「内存不足」；MT 卡按 index 门槛写「需 3 GB」。
+    expect(find.text('内存不足'), findsOneWidget);
   });
 
-  testWidgets('低内存机型 + 选中 Qwen3：MT 卡写出门槛数字', (tester) async {
-    final state = await pumpResources(tester, ramMb: 2000);
-    await state.setMtEngine(MtEngine.qwen3);
+  testWidgets('低内存机型：MT 卡写出门槛数字', (tester) async {
+    await pumpResources(tester, ramMb: 2000);
     await tester.pumpAndSettle();
 
-    // 整包才有「需 N GB」：只写「内存不足」用户不知道自己差多少（FR-5）。
-    expect(find.text('需 4 GB'), findsOneWidget, reason: 'mt1 门槛 4000 MB');
+    // 整包门槛来自 index 的 3000 MB（int4），只写「内存不足」用户不知道差多少。
+    expect(find.text('需 3 GB'), findsOneWidget);
   });
 
   testWidgets('内存充足：仍显示「可运行」，不无谓地打成不可用', (tester) async {
@@ -105,7 +104,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('内存不足'), findsNothing);
-    expect(find.text('可运行'), findsNWidgets(2));
+    // 只有 ASR 卡仍写「可运行」；MT 卡固定写机型门槛。
+    expect(find.text('可运行'), findsOneWidget);
   });
 
   testWidgets('iOS 3779（含平台折算）：4GB iPhone 不再被判内存不足', (tester) async {
@@ -116,7 +116,7 @@ void main() {
 
       expect(find.text('内存不足'), findsNothing,
           reason: '3779 × 折算后应能跑 ASR 4500 / TTS 5000 / MT 4000');
-      expect(find.text('可运行'), findsNWidgets(2));
+      expect(find.text('可运行'), findsOneWidget);
     } finally {
       // 必须在测试体内复位：flutter_test 在 body 结束后立刻校验 foundation
       // 调试变量，放在 addTearDown 里已经太晚。

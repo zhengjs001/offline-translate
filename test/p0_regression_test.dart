@@ -85,8 +85,8 @@ void main() {
     await tester.pump(); // 触发异步翻译
     await tester.pump(const Duration(milliseconds: 300)); // 等待引擎探测失败返回
 
-    expect(find.textContaining('不支持离线翻译'), findsWidgets,
-        reason: '无 GMS 时应明确提示暂不支持离线，而非静默失败');
+    expect(find.text('翻译模型未就绪'), findsWidgets,
+        reason: '整包没就绪时引导去资源页，不再有「无 GMS 降级」这条路径');
     expect(find.text('译文将显示在这里'), findsOneWidget, reason: '失败时不应产生译文');
     expect(state.history, isEmpty, reason: 'TC-TX-04：译文不立即写入历史');
 
@@ -94,31 +94,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 1900));
   });
 
-  testWidgets('W8：有 GMS 但语种模型未下载，提示缺模型而非性能不足', (tester) async {
-    // 真机上「有 GMS 但连不上 Google」就是这个状态：isModelDownloaded 正常
-    // 应答 false（不抛错），若不单独判断，ML Kit 会挂着等下载，12s 后落进
-    // timeout 分支提示「设备性能不足」——把网络问题说成性能问题。
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('kunjingai/system'),
-      (call) async => call.method == 'hasGms' ? true : null,
-    );
-    const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
-    messenger.setMockMethodCallHandler(mlkitChannel, (call) async {
-      // 插件的 ModelManager 所有操作都走同一个方法，靠 task 区分：
-      //   check → 是否已下载；download → 触发下载。
-      if (call.method == 'nlp#manageLanguageModelModels') {
-        final args = (call.arguments as Map).cast<String, dynamic>();
-        if (args['task'] == 'check') return false;
-        return true;
-      }
-      return null;
-    });
-    addTearDown(() {
-      restoreSystemChannelStub();
-      messenger.setMockMethodCallHandler(mlkitChannel, null);
-    });
-
+  testWidgets('W8：整包未就绪引导去资源页，不甩锅性能或网络', (tester) async {
     final state = AppState()..prepareReady();
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.text);
@@ -128,55 +104,11 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
-    expect(find.text('缺少英语语言包'), findsOneWidget,
-        reason: '模型缺失要说清缺哪个语种，不能等 12s 超时后甩锅设备性能');
-    expect(find.text('去下载'), findsOneWidget,
-        reason: '弹窗里就要能直接下，不用用户自己去资源包 59 行里找');
+    expect(find.text('翻译模型未就绪'), findsOneWidget);
+    expect(find.text('去资源包'), findsOneWidget);
     expect(find.textContaining('设备性能不足'), findsNothing);
+    expect(find.textContaining('无法连接 Google'), findsNothing);
     expect(find.text('译文将显示在这里'), findsOneWidget);
-
-    await tester.pump(const Duration(milliseconds: 1900));
-  });
-
-  testWidgets('W8：模型缺失时不误报网络不通，仍引导去资源包', (tester) async {
-    // 反例纠偏：曾按「能否访问 firebaseinstallations.googleapis.com」预判
-    // 下载能力，结果在 PCHM00 上判断反了 —— 该域名 6s 超时，但语种模型照样
-    // 能下（走 dl.google.com 那条 CDN）。按域名可达性预判会把「能下」误判成
-    // 「下不了」，反而拦住用户。所以翻译阶段一律引导去资源包，网络问题只在
-    // 真正下载超时后才说。
-    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(
-      const MethodChannel('kunjingai/system'),
-      (call) async => call.method == 'hasGms' ? true : null,
-    );
-    const mlkitChannel = MethodChannel('google_mlkit_on_device_translator');
-    messenger.setMockMethodCallHandler(mlkitChannel, (call) async {
-      if (call.method == 'nlp#manageLanguageModelModels') {
-        final args = (call.arguments as Map).cast<String, dynamic>();
-        if (args['task'] == 'check') return false;
-        return true;
-      }
-      return null;
-    });
-    addTearDown(() {
-      restoreSystemChannelStub();
-      messenger.setMockMethodCallHandler(mlkitChannel, null);
-    });
-
-    final state = AppState()..prepareReady();
-    await pumpReady(tester, state: state);
-    await tester.pushNamedAndSettle(AppRoutes.text);
-
-    await tester.enterText(find.byType(TextField), 'hello');
-    await tester.tap(find.text('翻译'));
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 300));
-
-    expect(find.text('缺少英语语言包'), findsOneWidget,
-        reason: '模型缺失就该点名语种并给下载入口，不该预判用户下不动');
-    expect(find.text('去下载'), findsOneWidget);
-    expect(find.textContaining('无法连接 Google'), findsNothing,
-        reason: '域名可达性不代表下载能力，不能据此拦人');
 
     await tester.pump(const Duration(milliseconds: 1900));
   });
@@ -218,32 +150,16 @@ void main() {
     expect(langBar, findsWidgets);
   });
 
-  testWidgets('TC-RS-05/07：资源页 MT 只剩两档，选 Qwen3 先排队整包', (tester) async {
+  testWidgets('TC-RS-05/07：资源页 MT 只有 Qwen3 int4 整包，无引擎选择器', (tester) async {
     final state = AppState()..prepareReady();
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.resources);
 
-    expect(find.text('ML Kit Translate'), findsWidgets);
-    await tester.tap(find.text('ML Kit Translate').first);
-    await tester.pumpAndSettle();
-    expect(find.text('选择翻译引擎'), findsOneWidget);
-    // 1.7B 已删除：index 里从来没有它的下载源。
-    expect(find.text('Qwen3-1.7B'), findsNothing);
-
-    // 整包没就绪时点选 Qwen3 不会立刻切换（切了也翻不了），而是先排队下载，
-    // 下完由资源页自动生效。这里只验「下载真的开始了」。
-    await tester.tap(find.text('Qwen3-0.6B').last);
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
-    expect(state.selectedMtEngine, MtEngine.mlkit, reason: '包没好之前不切换');
-    expect(state.status('mt1'), isNot(PkgStatus.idle), reason: '应先开始下载整包');
-
-    // 让桩进度跑完（下完会自动切到 Qwen3 并弹一次 toast），再把 toast 的
-    // 1800 ms 定时器走完，否则测试结束会报 pending timer。
-    await tester.pump(const Duration(seconds: 8));
-    await tester.pumpAndSettle();
-    await tester.pump(const Duration(seconds: 2));
-    expect(state.selectedMtEngine, MtEngine.qwen3, reason: '下完应自动生效');
+    expect(find.text('Qwen3-0.6B · int4'), findsOneWidget);
+    expect(find.text('选择翻译引擎'), findsNothing);
+    expect(find.text('ML Kit Translate'), findsNothing);
+    expect(find.text('按语种下载'), findsNothing);
+    expect(state.selectedMtEngine, MtEngine.qwen3);
   });
 
   testWidgets('TC-CM-05：一张照片只写一条历史，重复保存不新增', (tester) async {
@@ -673,19 +589,12 @@ void main() {
     expect(find.text('资源包管理'), findsNothing, reason: '暂停态应能直接离开');
   });
 
-  testWidgets('TC-RS-11c：语种下载中离页，队列搬到 AppState 后继续存活', (tester) async {
-    // 这是本次改动的核心：语种队列原来在页面 State 里，pop 就断了 ——
-    // 当前那个下完后，排队的 58 个永远不会开始。现在挂在 AppState 上，
-    // 页面销毁不影响它。
+  testWidgets('TC-RS-11c：资源页状态由 AppState 持有，离页不重建', (tester) async {
     final state = AppState();
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.resources);
 
-    // hub 是懒创建的，进过资源页就已经绑好了。
     final hub = state.langHub;
-    expect(hub.probed || hub.blockReason != null, isTrue,
-        reason: '进页面就该探过一次');
-
     unawaited(AppNav.go(
       tester.element(find.byType(ResourcesPage)),
       AppRoutes.home,
@@ -693,10 +602,9 @@ void main() {
     ));
     await tester.pumpAndSettle();
     expect(find.text('资源包管理'), findsNothing);
-    // 页面没了，hub 还在同一个实例上（不是被重建），探测结论也留着。
+    // 页面没了，hub 仍是同一个实例（方案 14 后资源页不再做逐语种探测）。
     expect(identical(state.langHub, hub), isTrue,
         reason: 'hub 跟着 App 走，不随页面销毁');
-    expect(state.langHub.probed || state.langHub.blockReason != null, isTrue);
   });
 
   testWidgets('TC-RS-11d：大包下载中离开资源页再回来，进度条要显示最新值', (tester) async {

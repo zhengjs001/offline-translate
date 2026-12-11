@@ -88,14 +88,6 @@ final class BgSession: NSObject, URLSessionDownloadDelegate {
     cfg.isDiscretionary = false
     // 弱网先等，别一上来就失败 —— 地铁里出站那几秒不该把任务打成 failed。
     cfg.waitsForConnectivity = true
-    // 但「等」必须有上限。后台会话默认 `timeoutIntervalForResource` 是 **7 天**，
-    // `waitsForConnectivity` 又让任务在没网时不失败而是挂着；两者叠加，一旦
-    // 「系统认为有网、数据却一个字节都不动」（CDN 边缘黑洞、代理半死、切换网络
-    // 后旧连接留在半开状态），`didCompleteWithError` 永远不来，原生不报错、
-    // Dart 侧也收不到事件 —— 12-10 实测就是这样：MT 包**一直停在 7%**，
-    // 没失败、没重试，用户只能干等。
-    // 2 小时够下最慢档（528 MB 需要 74 KB/s），又不至于让一个死任务挂到明天。
-    cfg.timeoutIntervalForResource = 7200
     session = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
     DiagLog.Info("bgsession: 会话就绪，队列 \(order.count) 项，active=\(active)")
     reattach()

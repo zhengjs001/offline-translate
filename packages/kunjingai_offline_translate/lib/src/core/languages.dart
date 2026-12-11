@@ -1,9 +1,9 @@
-/// 语种表：ML Kit On-Device Translation 支持的全量 59 种。
+/// 语种表：基础 59 条（历史上对齐 Google TranslateLanguage 的 BCP-47 写法）
+/// + Qwen3 独有的扩展条目。
 ///
-/// `code` 严格取 `google_mlkit_translation` 1.0.3 里 `TranslateLanguage` 的
-/// BCP-47 值（逐条比对过枚举与 `BCP47Code` extension，59 条一一对应），不是
-/// 凭印象写的 —— 写错一个，引擎侧 `mlkitLanguageOf` 找不到就静默降级成
-/// 「语种不支持」。
+/// 2026-12-10 起翻译引擎只剩 Qwen3：基础表仍保留，用于语种名反查与 OCR
+/// 脚本判定；选择器实际取 [Languages.forEngine]（119）或
+/// [Languages.cameraAvailable]（OCR 可识别的交集）。
 ///
 /// 排序：前 8 位固定是端侧 TTS 能出声的语种（见 [Languages.ttsFirst]），
 /// 之后是其余常用语种，最后按英文名字母序。弹窗「共 N 种」与资源页列表都
@@ -13,7 +13,6 @@
 /// 放在这里而不是 app_state：语种表要按引擎过滤，而 app_state 已经依赖语种表，
 /// 反向导入会成环。字符串常量最轻。
 class MtEngineId {
-  static const String mlkit = 'mlkit';
   static const String qwen3 = 'qwen3';
 }
 
@@ -22,16 +21,15 @@ class Language {
   final String zh;
   final String en;
 
-  /// 支持该语种的引擎集合。
+  /// 支持该语种的 MT 引擎集合。默认只有 Qwen3。
   ///
-  /// 默认两个都支持 —— 56 种高频语种是两个引擎的交集，写两遍只会写错。
-  /// 只有三个例外需要覆盖：
-  /// - `eo` 世界语：Qwen3 的 119 种里**完全没有**，真缺口；
-  /// - `no` 挪威语 / `sq` 阿尔巴尼亚语：Qwen3 拆成了 `nb`/`nn` 与 `als`，
-  ///   列表里不重复出现，切引擎时由 [Languages.mapForEngine] 静默映射。
+  /// 三个历史例外写空集（不参与任何 MT 选择）：
+  /// - `eo` 世界语：Qwen3 完全没有；
+  /// - `no` / `sq`：Qwen3 拆成了 `nb`/`nn` 与 `als`，由 [Languages.mapForEngine]
+  ///   在恢复旧存档时映射，不在列表里重复出现。
   final Set<String> engines;
 
-  const Language(this.code, this.zh, this.en, {this.engines = const {MtEngineId.mlkit, MtEngineId.qwen3}});
+  const Language(this.code, this.zh, this.en, {this.engines = const {MtEngineId.qwen3}});
 
   bool supports(String engine) => engines.contains(engine);
 }
@@ -94,7 +92,7 @@ class Languages {
     // —— 其余按英文名字母序 ——
     Language('af', '南非荷兰语', 'Afrikaans'),
     // Qwen3 只有托斯克方言 `als`，切引擎时静默映射。
-    Language('sq', '阿尔巴尼亚语', 'Albanian', engines: {MtEngineId.mlkit}),
+    Language('sq', '阿尔巴尼亚语', 'Albanian', engines: {}),
     Language('be', '白俄罗斯语', 'Belarusian'),
     Language('bn', '孟加拉语', 'Bengali'),
     Language('bg', '保加利亚语', 'Bulgarian'),
@@ -104,7 +102,7 @@ class Languages {
     Language('da', '丹麦语', 'Danish'),
     Language('nl', '荷兰语', 'Dutch'),
     // Qwen3 的 119 种里没有世界语：切过去必须指名告知，不能静默改语种。
-    Language('eo', '世界语', 'Esperanto', engines: {MtEngineId.mlkit}),
+    Language('eo', '世界语', 'Esperanto', engines: {}),
     Language('et', '爱沙尼亚语', 'Estonian'),
     Language('tl', '菲律宾语', 'Tagalog'),
     Language('fi', '芬兰语', 'Finnish'),
@@ -125,7 +123,7 @@ class Languages {
     Language('mt', '马耳他语', 'Maltese'),
     Language('mr', '马拉地语', 'Marathi'),
     // Qwen3 拆成书面形式 `nb` / `nn`，切引擎时静默映射到 `nb`。
-    Language('no', '挪威语', 'Norwegian', engines: {MtEngineId.mlkit}),
+    Language('no', '挪威语', 'Norwegian', engines: {}),
     Language('fa', '波斯语', 'Persian'),
     Language('pl', '波兰语', 'Polish'),
     Language('ro', '罗马尼亚语', 'Romanian'),
@@ -240,25 +238,20 @@ class Languages {
       final hit = _all.where((l) => l.code.toLowerCase() == lower).toList();
       c = hit.isNotEmpty ? hit.first.code : c.split('-').first;
     }
-    if (engine == MtEngineId.mlkit) {
-      // 反向映射：`nb`/`nn` 都回到 ML Kit 的 `no`；`als` 回到 `sq`；三字母码
-      // 一律不认（ML Kit 只有 ISO 639-1），如实返回 null 让调用方回退。
-      const back = {'nb': 'no', 'nn': 'no', 'als': 'sq'};
-      final mapped = back[c] ?? c;
-      return _all.any((l) => l.code == mapped && l.supports(MtEngineId.mlkit)) ? mapped : null;
-    }
     final mapped = _qwen3Map[c] ?? c;
-    return _all.any((l) => l.code == mapped && l.supports(engine)) ? mapped : null;
+    return _all.any((l) => l.code == mapped && l.supports(MtEngineId.qwen3)) ? mapped : null;
   }
 
-  /// 某引擎支持的语种（列表顺序即选择器顺序）。
+  /// Qwen3 支持的语种（119 条，列表顺序即文字翻译选择器顺序）。
+  /// `engine` 参数保留兼容既有调用点，现只接受 Qwen3。
+  static List<Language> forEngine(String engine) => _qwen3;
+
+  /// 拍照翻译可选语种：Qwen3 能翻 **且** OCR 有对应文字模型。
   ///
-  /// ML Kit 模式的列表**保持原 59 条顺序不动**（golden 与既有习惯都依赖它），
-  /// Qwen3 模式在交集之后插入各自的变体，两个列表的公共前缀一致。
-  static List<Language> forEngine(String engine) {
-    if (engine == MtEngineId.mlkit) return available();
-    return _qwen3;
-  }
+  /// 约 80 种；西里尔 / 阿拉伯 / 泰 / 希伯来 / 希腊 / 缅甸 / 高棉等约 40 种
+  /// 虽然在 Qwen3 的 119 里，但没有 OCR 脚本包，拍了也认不出字，不给选。
+  static List<Language> cameraAvailable() =>
+      List.unmodifiable(_qwen3.where((l) => ocrSupported(l.code)).toList());
 
   static final List<Language> _qwen3 = _buildQwen3();
 
@@ -288,7 +281,8 @@ class Languages {
     return List.unmodifiable(out);
   }
 
-  /// ML Kit 全量（59 条）：资源页语种包列表与「按语种下载」都按这张表。
+  /// 历史上对齐 Google 翻译码的基础 59 条。现在只用于语种名反查与 OCR
+  /// 脚本判定，不再作为 MT 选择器的数据源。
   static List<Language> available() => List.unmodifiable(fallback);
 
   static String name(Language l, {bool english = false}) => english ? l.en : l.zh;
@@ -305,7 +299,7 @@ class Languages {
 
   /// 按 code 反查，找不到返回 null（用于从持久化存档恢复语种对）。
   ///
-  /// 查的是**两个引擎的并集**：Qwen3 独有的语种也要能显示名字。
+  /// 查的是**基础表 + Qwen3 扩展的并集**：Qwen3 独有的语种也要能显示名字。
   static Language? byCode(String code) {
     for (final l in _all) {
       if (l.code == code) return l;

@@ -25,6 +25,17 @@ class KunjingAiPlatform {
   /// 本期支持的平台名，写进 `diagnostics()` 与报错文案。
   static const supported = 'android, ios';
 
+  /// 测试专用平台覆盖：设 true/false 强制按 iOS / Android 判定。
+  ///
+  /// 之所以不用 Flutter 的 `debugDefaultTargetPlatformOverride`：那个全局量在
+  /// 每个 test 结束由 framework 校验必须复位，tearDown 晚于校验点会误报
+  /// 「debug variable was changed」。SDK 自己的静态量没有这条约束（同 SystemTts）。
+  @visibleForTesting
+  static bool? debugIsIOS;
+
+  /// 是否 iOS（资源门控剔除 tts、资源页隐藏 TTS 卡片都读这里）。
+  static bool get isIOS => debugIsIOS ?? (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS);
+
   /// iOS 语音能力（同传 / 面对面）是否已就绪。
   ///
   /// **2026-12-07 置为 `true`**，依据是原来挡路的两件事都不成立了：

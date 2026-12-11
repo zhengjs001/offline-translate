@@ -77,10 +77,13 @@ class SystemTts {
       if (ok != true) _unsupported = true;
       return ok == true;
     } on MissingPluginException {
+      // 通道根本不存在（安卓 / 桌面 / 通道没注册）：这才是「永久没有」。
       _unsupported = true;
       return false;
     } catch (_) {
-      _unsupported = true;
+      // **偶发异常不要永久否定**：可能是通道还没就绪的时序问题，下次再问一次
+      // 就好。一次抖动就 latch 成 false，等于整台设备永久「没有系统发音人」，
+      // 用户点喇叭只会看到「该语种暂不支持语音播报」。
       return false;
     }
   }
@@ -113,12 +116,32 @@ class SystemTts {
       _unsupported = true;
       _probed = true;
     } catch (_) {
-      // 通道偶发异常不永久否定：下次 refresh 还能再试。
-      _probed = true;
+      // 通道偶发异常**不能置 [_probed]**：置了就再也不会重探，一次抖动 =
+      // 这台设备永久判「没发音人」。留在未探测状态，下一次 [ensureProbed]
+      // 或 refresh 还能再试。
     } finally {
       _probing = null;
     }
     return _voiceLangs;
+  }
+
+  /// 确保发音人清单**至少探过一次**（幂等，<1 ms，安卓 / 已探过直接返回）。
+  ///
+  /// **为什么必须有这个入口**：`resolveTtsRoute` 是同步函数，而第一层判定
+  /// 「本机有发音人吗」只能读缓存。缓存没探过时 [canSpeak] 一律 false，于是
+  /// `th` / `ms` 这类**端侧没有模型**的语种会一路走到 `unsupported` ——
+  /// 用户点喇叭看到的就是「该语种暂不支持语音播报」（实际是支持的）。
+  ///
+  /// 这个死循环曾经真的存在：探测只写在 `warmUp` 的 `case TtsRoute.system:`
+  /// 分支里，而能不能进那个分支又取决于清单探没探过 → 生产环境里
+  /// `voiceLangs()` 一次都没跑过，整套系统发音人形同不存在。
+  static Future<void> ensureProbed() async {
+    if (_probed) return;
+    if (!platformSupported || _unsupported) {
+      _probed = true;
+      return;
+    }
+    await voiceLangs();
   }
 
   /// 这台设备现在能不能用系统发音人念 [lang]。

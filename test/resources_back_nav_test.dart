@@ -74,7 +74,8 @@ void main() {
 
     await tester.tap(find.text('同声听译').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('去下载'));
+    // 门控按钮文案 2026-12-10 起统一为「去资源包」（15 号文档 Q5）
+    await tester.tap(find.text('去资源包'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.byType(ResourcesPage), findsOneWidget);

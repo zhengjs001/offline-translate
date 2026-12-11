@@ -114,6 +114,21 @@ TtsRoute resolveTtsRoute(String? lang) {
   return TtsRoute.unsupported;
 }
 
+/// 异步版 [resolveTtsRoute]：**先把发音人清单探一次，再判**。
+///
+/// 所有「点下去要出声」的入口（`speakText` / `TtsService.speak` / `warmUp`）
+/// 都该走它。原因见 [SystemTts.ensureProbed]：同步版的 [canSpeak] 在清单没探过
+/// 时返回 false，而 `th` / `ms` 这种端侧没模型的语种会因此被判
+/// `unsupported` —— 表现就是「设备明明有泰语发音人，点喇叭却说暂不支持」。
+///
+/// 探过之后是一次同步返回（`_probed` 为 true 直接短路），不影响每句播报的开销。
+/// 安卓上 [SystemTts.platformSupported] 为 false，`ensureProbed` 立即返回，
+/// 语义与同步版完全一致。
+Future<TtsRoute> resolveTtsRouteAsync(String? lang) async {
+  if (!SystemTts.isProbed) await SystemTts.ensureProbed();
+  return resolveTtsRoute(lang);
+}
+
 /// 安卓整机内存够不够跑神经 TTS。非安卓 / 没探到内存一律放行。
 bool get _androidRamAllowsNeuro {
   if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;

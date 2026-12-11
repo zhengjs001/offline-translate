@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../app/routes.dart';
+import '../engine/tts/system_tts.dart';
 import '../engine/tts/tts_router.dart';
 import '../engine/tts/tts_service.dart';
 import 'languages.dart';
@@ -49,6 +50,22 @@ Future<TtsOutcome> speakText(
   }
   final l = lang ?? TtsService.detectLang(content);
 
+  // **按需补探，而不是无条件 await。** [canSpeakLang] 读的是发音人缓存，
+  // 清单没探过时它一律返回 false —— 端侧没神经模型的 `th` / `ms` 就会掉进
+  // 「该语种暂不支持语音播报」，而设备上其实装着泰语发音人。
+  //
+  // 只在「同步判定落到不支持 + iOS + 还没探过」时才付一次 await：
+  // 绝大多数语种（en / zh / ja…）走到这里都是纯同步的，下面所有 context
+  // 用法不会跨 async gap。
+  var route = resolveTtsRoute(l);
+  if (route == TtsRoute.unsupported &&
+      SystemTts.platformSupported &&
+      !SystemTts.isProbed) {
+    await SystemTts.ensureProbed();
+    if (!context.mounted) return TtsOutcome.unsupported;
+    route = resolveTtsRoute(l);
+  }
+
   // 语种本身就不支持：合成一定失败，没必要让用户等一次加载。
   // 24+4 里那 4 种是「仅文字」的产品设定，给专门文案，别和 27 种表外语种
   // 混成一句「暂不支持语音播报」——用户会觉得是 bug。
@@ -82,7 +99,7 @@ Future<TtsOutcome> speakText(
   // 弹「正在加载语音引擎」反而让用户以为卡了。而且这句话会把「系统发音人
   // 不需要资源包」这件事说反 —— 没装包也能出声，别吓人。
   final cold = !TtsService.instance.isReady;
-  if (cold && resolveTtsRoute(l) != TtsRoute.system) {
+  if (cold && route != TtsRoute.system) {
     showProtoToast(context, context.t('toast.ttsLoading'));
   }
 

@@ -330,7 +330,9 @@ class TtsService {
     final sw = Stopwatch()..start();
     var outcome = TtsOutcome.failed;
     try {
-      switch (resolveTtsRoute(l)) {
+      // 先用异步版探一次清单：同步版在**首次**播报时可能还没探过，`th` / `ms`
+      // 会被误判成 unsupported，白白丢掉一次出声机会（见 [SystemTts.ensureProbed]）。
+      switch (await resolveTtsRouteAsync(l)) {
         // iOS 第一层就命中（见 [resolveTtsRoute]）：系统发音人在系统进程里跑，
         // 对本进程零内存，首字约 100 ms，连 ONNX 会话都不用建。
         case TtsRoute.system:
@@ -568,14 +570,20 @@ class TtsService {
   /// 失败静默，真正点播报时 `speak` 会用同一套判断给出提示。
   Future<void> warmUp({String? lang}) async {
     try {
+      // **发音人清单必须先探，且不能写成某个 case 的分支。**
+      //
+      // 原来它只写在下面 `case TtsRoute.system:` 里，而「能不能进那个 case」
+      // 又取决于清单探没探过 —— 端侧没模型的 `th` / `ms` 会先判成
+      // `unsupported` 直接 return，于是 `voiceLangs()` 在生产里**一次都没跑过**，
+      // 用户点泰语喇叭只会看到「该语种暂不支持语音播报」。探完再判，死循环
+      // 才解得开（`ensureProbed` 幂等，探过之后是一次同步返回）。
+      await SystemTts.ensureProbed();
       // 语音页里 ASR + MT 已经在册（约 1425 MB），TTS 再进来就是第三个大引擎。
       // 内存不够时宁可不预热：首句播报会晚 1~3 秒，但不会把进程推到 jetsam 线。
       switch (resolveTtsRoute(lang ?? 'zh')) {
         // 系统发音人没有「会话」要建：原生那头是个常驻的 synthesizer。
-        // 但发音人清单值得在这里探一次 —— 它是 [resolveTtsRoute] 第一层的
-        // 依据，不探就永远是空集，第一层永远不命中。
         case TtsRoute.system:
-          unawaited(SystemTts.voiceLangs());
+          return;
         case TtsRoute.zh:
           if (_zh.isLoaded) return;
           if (!KokoroTtsEngine.isPlatformSupported) return;

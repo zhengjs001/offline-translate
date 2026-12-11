@@ -105,7 +105,8 @@ void main() {
       addTearDown(tester.view.reset);
 
       // 模拟「客户只调了 initialize、忘了套 wrap」：状态只在全局运行时里。
-      KunjingAiRuntime.state = AppState();
+      // Android 文字页门控依赖 MT + TTS（15 号文档），两者都就绪才放行。
+      KunjingAiRuntime.state = AppState()..prepareReady();
 
       await tester.pumpWidget(
         zhApp(
@@ -152,7 +153,10 @@ void main() {
 
       // 门控把用户挡在门外是预期行为；但必须是「一条可操作的弹窗」，
       // 而不是进去一个永远转圈的听译页。
+      // 问题 C-2 起：语音页缺 asr+tts+mt1 走「三包全缺」文案，三个包都点名，
+      // 旧文案只说「翻译模型 + 语音包」，语音识别被漏掉。
       expect(find.text('离线资源未下载'), findsOneWidget);
+      expect(find.text('请在资源包页下载语音识别、语音合成和翻译模型。'), findsOneWidget);
       expect(find.byType(ListenPage), findsNothing);
     });
   });
@@ -396,7 +400,8 @@ void main() {
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
 
-      KunjingAiRuntime.state = AppState();
+      // iOS 剔除 tts 依赖，但文字页仍要 MT 就绪（Q7）；MT done 才能放行文字页。
+      KunjingAiRuntime.state = AppState()..setPkgStatusForTest('mt1', PkgStatus.done);
 
       await tester.pumpWidget(
         zhApp(
@@ -443,7 +448,8 @@ void main() {
     testWidgets('iOS 上 AppNav.go：语音页与文字页都放行', (tester) async {
       debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
       try {
-        KunjingAiRuntime.state = AppState();
+        // 文字页要 MT 就绪（Q7）；asr 保持 idle，go-listen 仍走资源门控。
+        KunjingAiRuntime.state = AppState()..setPkgStatusForTest('mt1', PkgStatus.done);
 
         // 放行那一路**不能 await 返回值**：`AppNav.go` 内部是
         // `await navigator.push(...)`，这个 Future 要等页面被 pop 才完成

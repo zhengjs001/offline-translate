@@ -19,6 +19,7 @@ import '../../core/app_state.dart';
 import '../../core/gallery_saver.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/screen_awake.dart';
 import '../../domain/pipeline_a.dart';
 import '../../domain/shot_render.dart';
 import '../../engine/mlkit_engine.dart';
@@ -142,6 +143,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    // 问题 F：本页常亮（引用计数，见 ScreenAwake）。
+    unawaited(ScreenAwake.hold());
     // 切后台要主动放掉相机：不释放的话，回到前台预览是黑屏，而且相机会被
     // 我们一直占着，别的 App 打不开。
     WidgetsBinding.instance.addObserver(this);
@@ -173,6 +176,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    // 问题 F：与 initState 的 hold 成对。
+    unawaited(ScreenAwake.release());
     WidgetsBinding.instance.removeObserver(this);
     AppNav.unregisterUnsaved(AppRoutes.camera);
     // 相机必须在这里放掉：页面被 pop 掉时 dispose 先于任何路由回调，
@@ -609,9 +614,9 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         // 缺语种模型：弹窗点名缺哪个语言并直接可下（与文字页同一套口径）。
         if (r.failure == TranslateFailure.modelMissing) {
           unawaited(showMissingLangDialog(context, r.missingLang ?? pair.$2));
-        } else if (r.failure == TranslateFailure.engineUnavailable &&
-            AppScope.of(context).selectedMtEngine == MtEngine.qwen3) {
-          // 选中整包引擎却没加载起来：去资源页下 768 MB 的整包，别提示「设备不支持」。
+        } else if (r.failure == TranslateFailure.engineUnavailable) {
+          // 唯一的翻译引擎没加载起来：去资源页下约 542 MB 的整包，
+          // 别提示「设备不支持」—— 那会误导用户去换手机。
           unawaited(showMissingMtPackDialog(context));
         } else {
           showProtoToast(context, _failureText(r.failure));
@@ -1120,11 +1125,15 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     );
   }
 
-  /// 取景态图层：相机画面 + 九宫格 + 退出胶囊。
+  /// 取景态图层：相机画面 + 九宫格 + 居中引导 + 退出胶囊。
   List<Widget> _framingLayers() {
     return [
       _CoverPreview(controller: _cam!),
       const Positioned.fill(child: CameraGrid()),
+      // 「文字对准参考线」：只剩一行小字，无框无线（见 [CameraFramingHint]）。
+      // 这句话说的是九宫格那几根线，不需要我们再画一根 —— 取景态画面上任何
+      // 多出来的形状都会被读成"要拍的范围"，反而压住用户要识别的文字。
+      const Positioned.fill(child: CameraFramingHint()),
       Positioned(top: 12, right: 12, child: _exitFramingChip()),
     ];
   }
@@ -1292,6 +1301,63 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       if (_mt.isNotEmpty)
         Align(alignment: const Alignment(0.76, 0.48), child: ShotPill(text: _mt)),
     ];
+  }
+}
+
+/// 取景态的画面引导：**一行小字**，无框无线。
+///
+/// 单独抽成公开 widget 是为了可单测 —— 取景态要真机 CameraController 才能进，
+/// widget 测试里泵不出来；把这一层独立出来就能直接 pump 验证文案与样式。
+///
+/// 2026-12-10 真机改版（两轮反馈合起来的结果）：
+/// 1. 原来是「橙色描边方框 + 17px 大字」→ 用户要求**删掉方框**。方框会被读成
+///    "要拍的范围"，可拍照翻译并不受它约束（九宫格才是取景语义），框线还正好
+///    压在要识别的文字上；
+/// 2. 改成「一条橙色横线 + 压在线上小字」后 → 用户要求**线也去掉**。
+///    留下的只有那句提示：它指的是九宫格那几根线，不需要我们再画一根。
+///
+/// 所以现在刻意保持"零装饰"：不加背景、不加边框、不加引线。取景态画面上任何
+/// 多出来的形状都会被当成拍摄约束，用户的字反而被压住。
+class CameraFramingHint extends StatelessWidget {
+  /// 引导字号。17 在真机上压住了键盘上的字母（用户就是这么反馈的），
+  /// 降到 12 之后用户仍嫌大，再降到 10 —— 这基本是下限：再小在白字 + 轻阴影
+  /// 下会发虚，反而变成画面上的噪点。
+  static const double fontSize = 10;
+
+  const CameraFramingHint({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      // 纵向位置：九宫格两条横线落在画面 1/3 与 2/3 处。用户要求「放在**第一条**
+      // 横线的下面」—— 就是画面 1/3 那条，不是最后一条。y=-0.29 → 画面 35.5%，
+      // 字顶距线约 18px：贴在第一格下沿外侧，既不在线上，也不落到第二格中央去。
+      child: Align(
+        alignment: const Alignment(0, -0.29),
+        child: FractionallySizedBox(
+          widthFactor: 0.74,
+          child: Text(
+            context.t('camera.framingHint'),
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: fontSize,
+              height: 1.0,
+              fontWeight: FontWeight.w500,
+              color: Color(0xFFEDEDED),
+              shadows: [
+                // 阴影跟着字号一起收：10 号字配 blur 3 会把自己糊成一团，
+                // 2 刚好托出轮廓、又不脏。
+                Shadow(
+                  offset: Offset(0, 1),
+                  blurRadius: 2,
+                  color: Color(0x99000000),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

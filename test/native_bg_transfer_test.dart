@@ -99,10 +99,20 @@ void main() {
         sha256: sha256.convert(bytes).toString(),
       );
 
-  ModelDownloader mkDl({int retries = 2, NativeBgTransfer? bg}) => ModelDownloader(
+  /// 本文件测的就是原生后台会话那条路。
+  ///
+  /// A+ 之后**不再按前后台分流**：只要注入了 `bgTransfer` 就整批交给系统会话，
+  /// 所以这里也不需要（也没有）`isForeground` 可传。
+  ModelDownloader mkDl({
+    int retries = 2,
+    NativeBgTransfer? bg,
+    Duration? stall,
+  }) =>
+      ModelDownloader(
         rootDir: tmp,
         bgTransfer: bg ?? NativeBgTransfer(),
         maxRetries: retries,
+        stallTimeout: stall ?? const Duration(seconds: 30),
         noticeThrottle: Duration.zero,
       );
 
@@ -129,15 +139,18 @@ void main() {
     expect(await dl.fileOf('pkg', 'sub/b.bin').length(), b.length);
 
     final enq = calls.where((c) => c.method == 'bgEnqueue').toList();
-    expect(enq.length, 2, reason: '一个文件一次投递，串行');
-    final first = ((enq.first.arguments as Map)['files'] as List).first as Map;
+    // A+：**一次投递，两个文件一起排队**。
+    // 旧实现是一个文件一次 enqueue，投下一个要等 Dart 醒过来 —— 用户在中间
+    // 锁屏，Dart 冻住，第二个文件永远投不出去，这就是「锁屏后进度不动」。
+    expect(enq.length, 1, reason: '整批一次投递，不依赖 Dart 是否还活着');
+    final files = ((enq.first.arguments as Map)['files'] as List).cast<Map>();
+    expect(files.length, 2, reason: '两个待下文件要在同一次 enqueue 里');
+    final first = files.first;
     expect(first['id'], 'pkg|a.bin', reason: 'id 必须是「包id|相对路径」');
     expect(first['dest'], dl.fileOf('pkg', 'a.bin').path);
     expect(first['url'], 'https://example.test/pkg/a.bin',
         reason: 'URL 相对 manifest 解析，与 HttpClient 路线一致');
-    expect((enq.last.arguments as Map)['files'], isNotEmpty,
-        reason: '第二个文件同样要投递');
-    final second = ((enq.last.arguments as Map)['files'] as List).first as Map;
+    final second = files.last;
     expect(second['id'], 'pkg|sub/b.bin', reason: '包内子目录也要能区分');
 
     await dl.dispose();
@@ -317,6 +330,95 @@ void main() {
     );
     expect(clean.toJson().containsKey('interrupted'), isFalse);
     expect(DlTask.fromJson(clean.toJson()).interrupted, isFalse);
+  });
+
+  test('批量并行时进度按「已完成 + 各在跑」聚合，事件交错也不会跳回 0', () async {
+    // A+ 的核心风险点：串行版 `receivedBytes = baseBytes + e.done` 里只有一个
+    // 文件在跑，怎么写都对；批量后多个文件同时收字节，那个公式会让后到的
+    // 事件把别人的进度覆盖掉，肉眼看到的就是「进度条一会儿涨一会儿退」。
+    mute = true; // 先只排队，事件我们自己按需推
+    final a = List<int>.generate(4096, (i) => i % 251);
+    final b = List<int>.generate(2048, (i) => (i * 7) % 253);
+    final dl = mkDl();
+    final ta = mkFile('a.bin', a);
+    final tb = mkFile('sub/b.bin', b);
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length + b.length,
+      files: [ta, tb],
+    ));
+    content[dl.fileOf('pkg', 'a.bin').path] = a;
+    content[dl.fileOf('pkg', 'sub/b.bin').path] = b;
+
+    await dl.start('pkg');
+    await _until(() => calls.any((c) => c.method == 'bgEnqueue'));
+
+    pushEvent({
+      'id': 'pkg|a.bin', 'done': 2048, 'total': a.length,
+      'state': 'running', 'error': '',
+    });
+    pushEvent({
+      'id': 'pkg|sub/b.bin', 'done': 1024, 'total': b.length,
+      'state': 'running', 'error': '',
+    });
+    pushEvent({
+      'id': 'pkg|a.bin', 'done': 4096, 'total': a.length,
+      'state': 'running', 'error': '',
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(dl.task('pkg')!.receivedBytes, 4096 + 1024,
+        reason: '两个在跑文件的字节要相加；交集覆盖的话这里只有 4096 或 1024');
+
+    // 收尾：文件落盘后推 done，两个 waiter 都应在阶段 2 就预约好、这里直接命中。
+    await dl.fileOf('pkg', 'a.bin').writeAsBytes(a);
+    await dl.fileOf('pkg', 'sub/b.bin').writeAsBytes(b);
+    pushEvent({
+      'id': 'pkg|a.bin', 'done': a.length, 'total': a.length,
+      'state': 'done', 'error': '',
+    });
+    pushEvent({
+      'id': 'pkg|sub/b.bin', 'done': b.length, 'total': b.length,
+      'state': 'done', 'error': '',
+    });
+
+    final t = await _waitFor(dl, 'pkg',
+        (x) => x.state == DlState.done || x.state == DlState.failed);
+    expect(t.state, DlState.done);
+    expect(t.receivedBytes, a.length + b.length, reason: '完成后要顶到总量');
+    await dl.dispose();
+  });
+
+  test('原生停滞：看门狗取消重投，用尽重试后 failed/bg_stall 而不是永远等', () async {
+    // 这是「98% 停一整晚」的直接回归钉子。旧代码在这里 `continue`，系统既不
+    // 回调也不报错时没有任何出口。
+    mute = true;
+    final a = List<int>.generate(4096, (i) => i % 97);
+    final dl = mkDl(retries: 1, stall: const Duration(milliseconds: 120));
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length,
+      files: [mkFile('a.bin', a)],
+    ));
+    content[dl.fileOf('pkg', 'a.bin').path] = a;
+
+    await dl.start('pkg');
+    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.failed);
+
+    expect(t.state, DlState.failed);
+    expect(t.error, 'bg_stall', reason: '要能区分「停滞」和「校验失败/网络失败」');
+
+    final enq = calls.where((c) => c.method == 'bgEnqueue').length;
+    expect(enq, 2, reason: 'maxRetries=1 → 首次 + 一次重投，不能无限重投');
+    final cancels = calls.where((c) => c.method == 'bgCancel').length;
+    expect(cancels, greaterThanOrEqualTo(2),
+        reason: '每次停滞都要先取消系统里那个挂住的任务，否则会叠出僵尸任务');
+
+    await dl.dispose();
   });
 }
 
