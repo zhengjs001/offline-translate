@@ -571,6 +571,12 @@ class ModelDownloader {
     }
   }
 
+  /// 暂停时被拷到原生临时目录的 `.keep` 字节（`restore` 的进度校正用）。
+  ///
+  /// ⚠️ **只数 `.keep`，不要加上 `.part`**：`.part` 已经由 [_bytesOnDisk] 算进
+  /// `onDisk`，两边都加会重复计（12-12 实测：40 KB + 15 KB 的现场显示成 70 KB，
+  /// `test/downloader_test.dart`「进度以磁盘真值为准」当场抓住）。两处相加见
+  /// `restore()` 的 `shown = onDisk + kept`。
   Future<int> _keptBytesOf(DlTask t) async {
     final bg = _bg;
     if (bg == null || !t.isMultiFile) return 0;
@@ -1100,6 +1106,13 @@ class ModelDownloader {
     // ② 只有扫完才知道这一批到底要投几个文件。
     var doneBytes = 0;
     final pending = <DlFile>[];
+    // 文件在 Dart `.part` 里已有的字节。**这不是可有可无的账**：上一轮
+    // 「暂停 → 继续」把前缀移交给 Dart 之后，这个文件就由 Dart 的 `HttpClient`
+    // 在写；此时再暂停，原生侧根本无字节可留（2026-12-12 18:14 实测
+    // `[dm] 暂停 11 个、保留 0 字节`），几十 MB 全在 `.part` 里。
+    // 只认 `.keep` 的话，续传会把这个文件丢回 DownloadManager（不支持 Range）
+    // → 从 0 重下，界面还会从 216 MB 掉回 68 MB。
+    final partBytes = <String, int>{};
     for (final f in t.files) {
       if (runner.cancelled) return null;
       if (runner.paused) break;
@@ -1112,17 +1125,34 @@ class ModelDownloader {
         continue;
       }
       if (await finalFile.exists()) await _tryDelete(finalFile);
+      final part = partOf(t.id, f.path);
+      if (await part.exists()) {
+        final len = await part.length();
+        if (len >= f.size) {
+          // 脏数据（比清单还大）：留着只会把续传偏移算错。
+          await _tryDelete(part);
+        } else if (len > 0) {
+          partBytes[f.path] = len;
+        }
+      }
       pending.add(f);
     }
-    // 暂停留下的前缀（在原生 `.keep` 里）：它算进度，但**不算** [doneBytes] ——
+    // 暂停留下的前缀（原生 `.keep`）：它算进度，但**不算** [doneBytes] ——
     // 后者是「已完整落盘」的基线，事件里的 done 还要叠加上去，重复计会虚高。
     final kept = pending.isEmpty
         ? const <String, int>{}
         : await bg.offsets();
+
+    /// 这个文件已有多少字节可以直接算进度（`.keep` 与 `.part` 取大的那个）。
+    int prefixOf(DlFile f) {
+      final k = kept[NativeBgTransfer.fileId(t.id, f.path)] ?? 0;
+      final p = partBytes[f.path] ?? 0;
+      return k > p ? k : p;
+    }
+
     var keptBytes = 0;
     for (final f in pending) {
-      final n = kept[NativeBgTransfer.fileId(t.id, f.path)] ?? 0;
-      if (n > 0) keptBytes += n;
+      keptBytes += prefixOf(f);
     }
 
     // 批量投递前唯一可信的进度就是「已完整落盘的那些文件」+ 保留下来的前缀。
@@ -1145,47 +1175,53 @@ class ModelDownloader {
     // 最终整文件重下、拼接分支一次没进）。Dart 的 `HttpClient` 那条路是**真续**的
     // （单文件包一直在用，有 `.part` + `bytes=N-`），把前缀交给它即可，
     // 语义与「继续」一致：只下剩下的部分。
-    if (kept.isNotEmpty) {
-      final resume = [
-        for (final f in pending)
-          if ((kept[NativeBgTransfer.fileId(t.id, f.path)] ?? 0) > 0) f,
-      ];
-      if (resume.isNotEmpty) {
-        final moved = await bg.takePrefix({
-          for (final f in resume)
+    //
+    // 两类文件都要走这里：
+    //   ① 上次暂停留下了 `.keep`（原生那份前缀）→ 搬到 `.part` 再接；
+    //   ② 上一轮已经是 Dart 在写，`.part` 里就有字节 → 直接接（没有 `.keep` 可搬）。
+    // 只看 `.keep` 会把 ② 漏给 DownloadManager，从 0 重下。
+    final resume = [
+      for (final f in pending)
+        if (prefixOf(f) > 0) f,
+    ];
+    if (resume.isNotEmpty) {
+      // **只有 `.keep` 比 `.part` 长才搬**：`takePrefix` 是覆盖写，
+      // 拿一小段 `.keep` 盖掉更长的 `.part` 等于白扔字节。
+      final move = {
+        for (final f in resume)
+          if ((kept[NativeBgTransfer.fileId(t.id, f.path)] ?? 0) >
+              (partBytes[f.path] ?? 0))
             NativeBgTransfer.fileId(t.id, f.path): partOf(t.id, f.path).path,
-        });
-        if (moved > 0) {
-          pending.removeWhere((f) => resume.contains(f));
-          for (final f in resume) {
-            if (runner.cancelled) return null;
-            if (runner.paused) {
-              t.state = DlState.paused;
-              _emit(t);
-              await _persist();
-              return null;
-            }
-            final part = partOf(t.id, f.path);
-            final finalFile = fileOf(t.id, f.path);
-            await finalFile.parent.create(recursive: true);
-            final ok = await _downloadOneFile(
-              t,
-              f,
-              part,
-              finalFile,
-              runner,
-              baseBytes: doneBytes,
-            );
-            if (!ok) return null;
-            doneBytes += f.size;
-            t.receivedBytes = doneBytes;
-            _emit(t);
-            await _persist();
-          }
-          if (pending.isEmpty) return doneBytes;
-          unawaited(diagLog('[dl] 续传完成 ${resume.length} 个文件（Dart Range）'));
+      };
+      if (move.isNotEmpty) await bg.takePrefix(move);
+      pending.removeWhere((f) => resume.contains(f));
+      for (final f in resume) {
+        if (runner.cancelled) return null;
+        if (runner.paused) {
+          t.state = DlState.paused;
+          _emit(t);
+          await _persist();
+          return null;
         }
+        final part = partOf(t.id, f.path);
+        final finalFile = fileOf(t.id, f.path);
+        await finalFile.parent.create(recursive: true);
+        final ok = await _downloadOneFile(
+          t,
+          f,
+          part,
+          finalFile,
+          runner,
+          baseBytes: doneBytes,
+        );
+        if (!ok) return null;
+        doneBytes += f.size;
+        t.receivedBytes = doneBytes;
+        _emit(t);
+        await _persist();
       }
+      if (pending.isEmpty) return doneBytes;
+      unawaited(diagLog('[dl] 续传完成 ${resume.length} 个文件（Dart Range）'));
     }
 
     // ---- 阶段 2 · 批量投递：一次全给 ----
@@ -1483,8 +1519,12 @@ class ModelDownloader {
         final code = ev.error.isEmpty ? 'bg_${ev.state}' : ev.error;
         // 失败必须是可查的：原来只进 debugPrint，release 包里一个字都没有，
         // 「清缓存后点下载、几百毫秒就退回去」这种只能靠猜。
+        //
+        // 分母是 `maxRetries + 1`：`maxRetries` 是**重试**次数，首轮不算重试，
+        // 所以总共会走 6 次。12-12 实测打出过「第6/5 次」——日志自相矛盾，
+        // 排查时会以为重试还有富余。
         unawaited(diagLog(
-          '[dl] 文件失败 ${f.path} code=$code 第${attempt + 1}/$maxRetries 次',
+          '[dl] 文件失败 ${f.path} code=$code 第${attempt + 1}/${maxRetries + 1} 次',
         ));
         _dropInflight(t, ctx, nid);
         if (attempt >= maxRetries) {
@@ -1549,6 +1589,14 @@ class ModelDownloader {
   /// 只回一个「本文件失败」是不够的：整批都在系统里跑，进度要退回已完成的那
   /// 一档（原生分片随临时文件一起丢），状态要落到 paused / idle。
   Future<bool> _abortBatchFile(DlTask t, _Runner runner, _BatchCtx ctx) async {
+    // **只能算一次。** 这个函数是「每个在跑文件的 watcher 各自调」的：暂停时
+    // 11 个文件会各调一次。第一次已经把 `inflight` 汇总进 `receivedBytes` 并清空，
+    // 后面 10 次再算一遍 `doneBytes` 就等于把刚保住的字节又抹掉 ——
+    // 2026-12-12 18:07 实测：`用户暂停 … 已下 147373854`，界面 1 秒后变成
+    // `68 MB / 705 MB`（= 已完成小文件之和），差 79 MB。
+    if (ctx.aborted) return false;
+    ctx.aborted = true;
+
     // **取消（含清缓存）必须归零**：`cancel()` 已经把 receivedBytes 写成 0，
     // 但 runner 收尾还会跑到这里，若把 inflight 汇总写回去，就等于「取消之后
     // 进度又长回来了」——2026-12-12 实测：清缓存后点下载，日志 `已下 541837124
@@ -1699,6 +1747,15 @@ class ModelDownloader {
         // **赋值全部先落定，再做异步清理，最后才置状态。** 反过来的话
         // "状态已归位而 receivedBytes 还停在满格" 会有一个 await 宽度的
         // 窗口，轮询/监听正好撞进去就会被 UI 读到（就是「失败但进度条 100%」）。
+        //
+        // 留证：这条路线（Dart Range 续传）原来只有一句「归位 paused code=sha」，
+        // 看不出是哪个文件坏了、落盘多少字节 —— 2026-12-12 DL-19 构造时，
+        // 前缀被故意篡改 16 字节，日志里连文件路径都没有，只能靠百分比推。
+        final onDisk = await part.exists() ? await part.length() : -1;
+        unawaited(diagLog(
+          '[dl] 校验不符 ${f.path}（落盘 $onDisk / 清单 ${f.size}，'
+          '续传基线 $existing）',
+        ));
         t.receivedBytes = baseBytes;
         await _tryDelete(part);
         await _settleFailed(t, 'sha');
@@ -2086,6 +2143,14 @@ class _BatchCtx {
 
   /// 每个在跑文件的最新 done 字节（按 nid）。事件乱序到达也无所谓，取最大值。
   final Map<String, int> inflight = {};
+
+  /// 本批是否已经收过尾（暂停 / 取消各只算一次）。
+  ///
+  /// 为什么需要：`_abortBatchFile` 由**每个在跑文件的 watcher 各调一次**，
+  /// 而它做的第一件事就是把 `inflight` 汇总进 `receivedBytes` 再清空。
+  /// 没有这个闸，第 2..N 次调用会拿空掉的 `inflight` 重算 `doneBytes`，
+  /// 把刚保住的字节又抹掉（12-12 18:07：147 MB → 68 MB）。
+  bool aborted = false;
 
   /// 续传基线：这个 nid 在暂停时留下的前缀字节数（在 `.keep` 里）。
   ///

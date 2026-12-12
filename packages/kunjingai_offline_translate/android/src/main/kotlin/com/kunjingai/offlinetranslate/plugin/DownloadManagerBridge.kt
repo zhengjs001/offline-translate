@@ -763,6 +763,9 @@ object DownloadManagerBridge {
     private var ticker: Runnable? = null
     private val lastPushed = mutableMapOf<String, Long>()
 
+    /** 每个 nid 连续「查不到」的次数。见 [ensureTicker] 里的消失判定。 */
+    private val missing = mutableMapOf<String, Int>()
+
     fun ensureTicker(ctx: Context, onEvent: (Map<String, Any>) -> Unit) {
         if (ticker != null) return
         val app = ctx.applicationContext
@@ -773,8 +776,10 @@ object DownloadManagerBridge {
                 if (manager == null || map.isEmpty()) {
                     ticker = null
                     lastPushed.clear()
+                    missing.clear()
                     return
                 }
+                val seen = mutableSetOf<Long>()
                 runCatching {
                     manager.query(DownloadManager.Query().setFilterById(*map.values.toLongArray()))
                         .use { c ->
@@ -782,6 +787,7 @@ object DownloadManagerBridge {
                                 val id = c.getLong(
                                     c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
                                 )
+                                seen.add(id)
                                 val nid = map.entries.firstOrNull { it.value == id }?.key
                                     ?: continue
                                 val status = c.getInt(
@@ -814,6 +820,41 @@ object DownloadManagerBridge {
                             }
                         }
                 }
+                // **任务在系统里消失要当场报，不能等冷启动。**
+                // 2026-12-12 实测：`pm clear com.android.providers.downloads` 之后
+                // 我们的映射还在、系统里一条都没有，界面就永远停在 12%、
+                // 按钮还是「暂停」—— 用户看到的就是「卡住」。原来只有 snapshot
+                // 做幽灵检测，而 snapshot 只在冷启动 / 回前台调一次。
+                // 连查 3 次（约 3 秒）都没有才判，避免刚投递那一瞬间误伤。
+                for (nid in map.keys.toList()) {
+                    val did = map[nid] ?: continue
+                    if (did in seen) {
+                        missing.remove(nid)
+                        continue
+                    }
+                    val n = (missing[nid] ?: 0) + 1
+                    missing[nid] = n
+                    if (n < 3) continue
+                    missing.remove(nid)
+                    lastPushed.remove(nid)
+                    map.remove(nid)
+                    runCatching { tmpFile(app, nid).delete() }
+                    runCatching { segFile(app, nid).delete() }
+                    runCatching { keepFile(app, nid).delete() }
+                    prefs(app).edit()
+                        .remove("$KEY_DEST:$nid")
+                        .remove("$KEY_OFF:$nid")
+                        .remove("$KEY_EXPECT:$nid")
+                        .apply()
+                    DiagLog.write(app, "[dm] 任务消失 $nid（连续 $n 次查不到）", false)
+                    onEvent(
+                        mapOf(
+                            "id" to nid, "done" to 0, "total" to 0,
+                            "state" to "failed", "error" to "dm_lost",
+                        ),
+                    )
+                }
+                if (map.isEmpty()) saveMap(app, map)
                 // `this` 就是本 Runnable：`val r = object : Runnable` 的初始化器里
                 // 看不到 `r` 自己（Kotlin 不允许自引用），写 `r` 会编译不过。
                 ticker = this
@@ -829,5 +870,6 @@ object DownloadManagerBridge {
         ticker?.let { main.removeCallbacks(it) }
         ticker = null
         lastPushed.clear()
+        missing.clear()
     }
 }

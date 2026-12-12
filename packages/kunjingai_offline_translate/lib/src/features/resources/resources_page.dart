@@ -12,6 +12,7 @@ import '../../core/screen_awake.dart';
 import '../../engine/model_downloader.dart';
 import '../../engine/translator_engine.dart';
 import '../../engine/tts/tts_router.dart';
+import 'dl_failure_text.dart';
 import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
@@ -125,20 +126,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
     _netWatchStop = null;
   }
 
-  /// 这个错误码算不算「网络类」。
-  ///
-  /// 只有网络类的归位才允许出现「网络不稳定」这类措辞，其余（写盘、投递被系统拒、
-  /// 校验失败）必须说清真实原因 —— 否则用户被引去开关飞行模式，白折腾一趟。
-  ///
-  /// `dm_enqueue` / `dm_*` 是系统下载器拒绝或搬运失败，**不是**网络；
-  /// `dm_lost` 是系统里的任务被 ROM 清了，也不是网络。
-  static bool _isNetworkish(String code) =>
-      code == 'io' ||
-      code == 'stall' ||
-      code == 'timeout' ||
-      code == 'manifest_io' ||
-      code == 'bg_channel';
-
   /// 下载中途归位的 toast：由 AppState 的 failureSeq 驱动，**弹一次即消费**。
   ///
   /// `_maybeShowAllDone` 同款 postFrameCallback，避免在 build 期间操作 Overlay。
@@ -158,7 +145,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     // 序号已是 0，不会重复弹。
     _state.consumeDownloadFailure();
 
-    final networkish = _isNetworkish(code);
+    final networkish = isNetworkishFailure(code);
     if (!networkish) {
       // 非网络类：校验失败要说「文件坏了」，其余说「已暂停，可重试」。
       // 都不能说成网络问题 —— 那会把人引去开关飞行模式，白折腾一趟。
@@ -168,7 +155,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
       };
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        showProtoToast(context, context.t(key, {'x': _friendlyFailure(code)}));
+        showProtoToast(context, context.t(key, {'x': dlFailureText(code)}));
       });
       return;
     }
@@ -187,26 +174,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
     if (!mounted) return;
     showProtoToast(context, context.t(online == false ? 'res.noNetwork' : 'res.dlPausedNet'));
   }
-
-  static String _friendlyFailure(String code) => switch (code) {
-        'io' || 'manifest_io' || 'stall' || 'timeout' => '网络连接中断',
-        'sha' => '文件校验失败',
-        'incomplete' || 'size' => '文件不完整',
-        'range' => '续传失败',
-        'bg_channel' => '后台下载服务不可用',
-        'space' => '存储空间不足',
-        'dm_file' => '文件写入失败',
-        'dm_lost' => '后台下载被系统清理',
-        'dm_enqueue' => '系统下载服务拒绝投递',
-        'dm_move' => '文件落盘失败',
-        'http_404' || 'manifest_http_404' => '资源不存在',
-        'http_403' || 'manifest_http_403' => '无权访问资源',
-        _ => code.startsWith('http_') || code.startsWith('manifest_')
-            ? '服务暂时不可用'
-            : code.startsWith('dm_')
-                ? '后台下载失败'
-                : '未知错误',
-      };
 
   /// MB → 「4」（GB 整数）。用户脑子里的内存是 4 GB / 6 GB，不是 3779 MB。
   /// 门槛值一律来自 index（`ramNeedMb` 内部按平台折算），不写死在文案里。
@@ -484,10 +451,10 @@ class _ResourcesPageState extends State<ResourcesPage> {
               padding: const EdgeInsets.only(top: 8),
               child: Text(
                 _state.failedOnce(id)
-                    ? (_isNetworkish(_state.lastError(id))
+                    ? (isNetworkishFailure(_state.lastError(id))
                         ? context.t('res.dlNetFlaky', {'pct': '$pct'})
                         : context.t('res.dlPausedOther', {
-                            'x': _friendlyFailure(_state.lastError(id)),
+                            'x': dlFailureText(_state.lastError(id)),
                           }))
                     : context.t('res.interrupted', {'pct': '$pct'}),
                 style: TextStyle(fontSize: 11, color: p.t2),
