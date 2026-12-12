@@ -46,8 +46,24 @@ class NativeBgTransfer {
   static const channelName = 'kunjingai/bg';
   static const eventsName = 'kunjingai/bg/events';
 
-  /// 只有 iOS 有后台会话实现。桌面 / 测试 / 安卓都走原来的 `HttpClient`。
-  static bool get available => !kIsWeb && Platform.isIOS;
+  /// 安卓侧走系统 `DownloadManager`（L3）。
+  ///
+  /// **默认关闭，这是刻意的。** 传输层从 `HttpClient` 换成系统下载管理器，会
+  /// 同时改掉这些语义：落盘位置（系统临时目录 → 完成后搬运）、进度来源
+  /// （逐 chunk → 500ms 轮询）、失败重试（我们自己退避 → 系统自己重试）。
+  /// 编译通过只能说明接口对得上，说明不了「断网 24 小时能不能下完」——
+  /// 那必须在 K80 上真机跑过。
+  ///
+  /// 打开方式：宿主在 `KunjingAiTranslateKit` 装配前置 true，或由我们发版时改默认值。
+  /// 关闭时安卓仍是原来的 `HttpClient` + Range 续传（配合 L1/L2 已经能扛住
+  /// 前台抖动、回前台续传、网络恢复自动续）。
+  static bool androidEnabled = false;
+
+  /// iOS 有后台会话实现；安卓在 [androidEnabled] 打开后用 `DownloadManager`。
+  /// 桌面 / 测试都走原来的 `HttpClient`。
+  static bool get available =>
+      !kIsWeb &&
+      (Platform.isIOS || (Platform.isAndroid && androidEnabled));
 
   /// 原生侧认的文件标识：`<包 id>|<包内相对路径>`。
   ///

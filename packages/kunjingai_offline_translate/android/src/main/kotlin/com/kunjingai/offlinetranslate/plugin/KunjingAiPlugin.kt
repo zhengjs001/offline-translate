@@ -3,6 +3,7 @@ package com.kunjingai.offlinetranslate.plugin
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -61,6 +62,7 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
          */
         const val CH_SYSTEM = "kunjingai/system"
         const val CH_DOWNLOAD = "kunjingai/bg"
+        const val CH_BG_EVENTS = "kunjingai/bg/events"
         const val CH_MIC = "kunjingai/mic"
 
         /** 存图权限请求码。宿主自己的请求码请避开 4001/4002。 */
@@ -76,6 +78,7 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
 
     private var systemChannel: MethodChannel? = null
     private var downloadChannel: MethodChannel? = null
+    private var bgEventsChannel: MethodChannel? = null
     private var micChannel: MethodChannel? = null
 
     /**
@@ -114,6 +117,11 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         micChannel = MethodChannel(messenger, CH_MIC).also {
             it.setMethodCallHandler { call, result -> onMicCall(call, result) }
         }
+        // L3：下载完成事件从原生推给 Dart。单独一条通道，不复用 kunjingai/bg ——
+        // 那条通道的两个方向都在用（Dart→原生调用、原生→Dart 的通知点击路由），
+        // 混在一起迟早互相顶掉。
+        bgEventsChannel = MethodChannel(messenger, CH_BG_EVENTS)
+        registerDmReceiver()
         // L2：网络恢复要能在不解锁的情况下把下载叫起来。
         startNetworkWatch()
     }
@@ -121,13 +129,16 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         systemChannel?.setMethodCallHandler(null)
         downloadChannel?.setMethodCallHandler(null)
+        bgEventsChannel?.setMethodCallHandler(null)
         micChannel?.setMethodCallHandler(null)
         systemChannel = null
         downloadChannel = null
+        bgEventsChannel = null
         micChannel = null
         pendingSave = null
         pendingRoute = null
         stopNetworkWatch()
+        unregisterDmReceiver()
     }
 
     // ------------------------------------------------------------------
@@ -230,7 +241,83 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
                 pendingRoute = null
                 result.success(r)
             }
+            // ---- L3：DownloadManager 搬字节（Dart 侧见 NativeBgTransfer）----
+            "bgEnqueue" -> {
+                val files = mutableListOf<Map<String, String>>()
+                for (raw in (call.argument<List<*>>("files") ?: emptyList<Any>())) {
+                    val m = raw as? Map<*, *> ?: continue
+                    val item = mutableMapOf<String, String>()
+                    for ((k, v) in m) {
+                        if (k is String && v != null) item[k] = "$v"
+                    }
+                    files.add(item)
+                }
+                // 目标路径落盘：完成广播只给 downloadId，拿不到 Dart 当初传的 dest。
+                for (f in files) {
+                    val nid = f["id"] ?: continue
+                    val dest = f["dest"] ?: continue
+                    DownloadManagerBridge.rememberDest(appContext, nid, dest)
+                }
+                result.success(DownloadManagerBridge.enqueue(appContext, files) { emitBgEvent(it) })
+            }
+            "bgCancel" -> {
+                val ids = ((call.argument<List<*>>("ids")) ?: emptyList<Any>())
+                    .map { "$it" }
+                DownloadManagerBridge.cancel(appContext, ids)
+                result.success(null)
+            }
+            "bgState" -> result.success(
+                DownloadManagerBridge.snapshot(appContext) { emitBgEvent(it) },
+            )
             else -> result.notImplemented()
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // DownloadManager 完成广播（L3）
+    // ------------------------------------------------------------------
+
+    private var dmReceiver: android.content.BroadcastReceiver? = null
+
+    /**
+     * 系统下完只会发一条广播，没有别的通知途径。
+     *
+     * `registerReceiver` 在 Android 14 起必须显式声明导出标志；系统广播用
+     * `RECEIVER_NOT_EXPORTED` 收得到，且不会把我们的接收器暴露给其它 App。
+     */
+    private fun registerDmReceiver() {
+        if (dmReceiver != null) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action != DownloadManager.ACTION_DOWNLOAD_COMPLETE) return
+                val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+                if (id <= 0) return
+                DownloadManagerBridge.onComplete(appContext, id) { emitBgEvent(it) }
+            }
+        }
+        try {
+            val filter = android.content.IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                appContext.registerReceiver(r, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                appContext.registerReceiver(r, filter)
+            }
+            dmReceiver = r
+        } catch (e: Exception) {
+            DiagLog.write(appContext, "[dm] 注册完成广播失败：$e", false)
+        }
+    }
+
+    private fun unregisterDmReceiver() {
+        val r = dmReceiver ?: return
+        dmReceiver = null
+        runCatching { appContext.unregisterReceiver(r) }
+    }
+
+    /** 通道必须在主线程调用；`finish` 的搬运在后台线程，所以统一 post 一下。 */
+    private fun emitBgEvent(payload: Map<String, Any>) {
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            runCatching { bgEventsChannel?.invokeMethod("file", payload) }
         }
     }
 
