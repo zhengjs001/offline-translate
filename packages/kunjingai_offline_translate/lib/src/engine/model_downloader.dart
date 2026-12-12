@@ -741,6 +741,29 @@ class ModelDownloader {
     return true;
   }
 
+  /// `.part` 已经和清单一样大时，验 SHA 并原子落盘，不再走网络。
+  ///
+  /// 这是「暂停→继续」在 K80 上的必由之路：原生 `bgPause` 拷出的 `.keep`
+  /// 可能就是完整文件，`takePrefix` 搬到 `.part` 后无需再发 Range。
+  /// 失败返回 false（坏分片已删），外层按 retryable 从 0 重下。
+  Future<bool> _commitFullPart(
+    DlTask t,
+    DlFile f,
+    File part,
+    File finalFile,
+  ) async {
+    if (f.sha256.isNotEmpty && !await _shaMatches(part, f.sha256)) {
+      unawaited(diagLog(
+        '[dl] 续传分片已满但 SHA 不符 ${f.path}，删掉重下',
+      ));
+      await _tryDelete(part);
+      return false;
+    }
+    if (await finalFile.exists()) await _tryDelete(finalFile);
+    await part.rename(finalFile.path);
+    return true;
+  }
+
   /// 串行化写盘：多个 _persist 并发对同一文件 writeAsString 会互相截断，
   /// 重启后读到损坏 JSON 会整体丢弃任务列表（下载完立刻杀进程即复现）。
   Future<void> _writeChain = Future<void>.value();
@@ -1514,7 +1537,11 @@ class ModelDownloader {
           return true;
         case _FileOutcome.cancelled:
         case _FileOutcome.paused:
+          return false;
         case _FileOutcome.fatal:
+          // 这里以前只是 return false，状态留在 downloading、进度还在满格，
+          // 用户看到的就是永久「校验中…」。任何 fatal 都必须归位成可续传。
+          await _settleFailed(t, r.code);
           return false;
         case _FileOutcome.retryable:
           // 用户按了暂停 / 取消：不要把这次「可重试的失败」变成重试循环。
@@ -1778,6 +1805,17 @@ class ModelDownloader {
       await _tryDelete(part);
       existing = 0;
     }
+    // K80 现场：暂停时原生把**整个文件**拷进 `.keep`，继续后前缀移交到
+    // `.part`，此时 existing == f.size。旧代码照样发 `Range: bytes=size-`，
+    // 服务器回 416（Range Not Satisfiable）→ fatal → 外层直接 return false，
+    // 任务永远停在 downloading/100%，界面就是「校验中…」不动。
+    // 分片已满就直接验 SHA 并原子落盘，别再发这个注定 416 的请求。
+    if (f.size > 0 && existing == f.size) {
+      final ok = await _commitFullPart(t, f, part, finalFile);
+      return ok
+          ? (outcome: _FileOutcome.ok, code: '')
+          : (outcome: _FileOutcome.retryable, code: 'sha_part');
+    }
 
     final url = t.url.resolve(f.path);
     late HttpClientResponse resp;
@@ -1892,7 +1930,8 @@ class ModelDownloader {
         ));
         t.receivedBytes = baseBytes;
         await _tryDelete(part);
-        await _settleFailed(t, 'sha');
+        // 归位统一由外层 `_downloadOneFile()` 的 fatal 分支做，避免两处
+        // 同时 _settleFailed 把日志和状态写两遍。
         return (outcome: _FileOutcome.fatal, code: 'sha');
       }
 

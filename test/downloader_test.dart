@@ -369,6 +369,38 @@ void main() {
       await srv.stop();
     });
 
+    test('续传分片已满：直接验 SHA 落盘，不发注定 416 的 Range（K80 现场）', () async {
+      final a = _randomBytes(100 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a});
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
+      // 暂停时原生拷出的 .keep 就是整文件，takePrefix 搬到 .part 后已满。
+      await dl.dirFor('asr').create(recursive: true);
+      await dl.partOf('asr', 'a.bin').writeAsBytes(a);
+
+      await dl.start('asr');
+      await _waitFor(
+        dl,
+        'asr',
+        (x) => x.state == DlState.done || x.state == DlState.paused,
+      );
+
+      final t = dl.task('asr')!;
+      expect(t.state, DlState.done, reason: '完整分片应直接认领，不该停在 100%');
+      expect(
+        srv.rangesFor('pkg/a.bin'),
+        isEmpty,
+        reason: 'bytes=<整文件尺寸>- 必得 416，根本不该发',
+      );
+      expect(await dl.fileOf('asr', 'a.bin').length(), a.length);
+      expect(await dl.partOf('asr', 'a.bin').exists(), isFalse);
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
     test('切档位变体后清掉旧权重，但不动清单外的小文件', () async {
       // 变体共用 <root>/<id> 一个目录：从 int8g 换到 int4 时，旧权重不属于新
       // 清单，verify 会报 missing（对），但下载只补缺的、从不删多的 ——
