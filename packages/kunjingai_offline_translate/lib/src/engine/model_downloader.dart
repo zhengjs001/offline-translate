@@ -1481,6 +1481,11 @@ class ModelDownloader {
           return _abortBatchFile(t, runner, ctx);
         }
         final code = ev.error.isEmpty ? 'bg_${ev.state}' : ev.error;
+        // 失败必须是可查的：原来只进 debugPrint，release 包里一个字都没有，
+        // 「清缓存后点下载、几百毫秒就退回去」这种只能靠猜。
+        unawaited(diagLog(
+          '[dl] 文件失败 ${f.path} code=$code 第${attempt + 1}/$maxRetries 次',
+        ));
         _dropInflight(t, ctx, nid);
         if (attempt >= maxRetries) {
           await _settleFailed(t, code);
@@ -1544,10 +1549,23 @@ class ModelDownloader {
   /// 只回一个「本文件失败」是不够的：整批都在系统里跑，进度要退回已完成的那
   /// 一档（原生分片随临时文件一起丢），状态要落到 paused / idle。
   Future<bool> _abortBatchFile(DlTask t, _Runner runner, _BatchCtx ctx) async {
-    // **暂停不能把进度打回「已完整落盘」的基线**：`ctx.inflight` 里是各文件
-    // 真实下到的字节（已含续传前缀），这些字节紧接着会被 `_pauseNative` 拷成
-    // `.keep` 保留下来。原来这里直接写 `doneBytes`，界面就从 11% 跳回 0 ——
-    // 用户说的「点暂停进度条就归零」正是这一行。
+    // **取消（含清缓存）必须归零**：`cancel()` 已经把 receivedBytes 写成 0，
+    // 但 runner 收尾还会跑到这里，若把 inflight 汇总写回去，就等于「取消之后
+    // 进度又长回来了」——2026-12-12 实测：清缓存后点下载，日志 `已下 541837124
+    // /541837124`，界面一个字节没下却显示满格。
+    if (runner.cancelled) {
+      ctx.inflight.clear();
+      t.receivedBytes = 0;
+      t.state = DlState.idle;
+      t.error = null;
+      t.interrupted = false;
+      _emit(t);
+      await _persist();
+      return false;
+    }
+    // 暂停则相反：inflight 里是各文件真实下到的字节（已含续传前缀），
+    // 这些字节紧接着会被 `_pauseNative` 拷成 `.keep` 保留下来。原来这里直接写
+    // `doneBytes`，界面就从 11% 跳回 0 —— 用户说的「点暂停进度条就归零」正是这一行。
     final live = ctx.inflight.values.fold<int>(0, (a, b) => a + b);
     ctx.inflight.clear();
     final raw = ctx.doneBytes + live;
@@ -1886,6 +1904,9 @@ class ModelDownloader {
   void cancel(String id) {
     final t = _tasks[id];
     if (t == null) return;
+    // 谁按的取消必须留证：清缓存 / 用户点取消 / 上层重试都会走到这里，
+    // release 包里没有这条，就只能看着「刚点下载就被取消」发呆。
+    unawaited(diagLog('[dl] cancel ${t.id} ← ${_callerHint()}'));
     _runners[id]?.cancelled = true;
     t.state = DlState.idle;
     t.receivedBytes = 0;
@@ -1922,6 +1943,22 @@ class ModelDownloader {
     t.pausedByUser = false;
     _emit(t);
     await _persist();
+  }
+
+  /// 调用方线索：只取本项目里的前两帧，日志一行放得下。
+  String _callerHint() {
+    final lines = StackTrace.current.toString().split('\n');
+    final keep = <String>[];
+    for (final raw in lines) {
+      final line = raw.trim();
+      if (line.contains('_callerHint') || line.contains('StackTrace')) continue;
+      if (line.contains('package:kunjingai_offline_translate/') ||
+          line.contains('package:yileme/')) {
+        keep.add(line);
+        if (keep.length >= 2) break;
+      }
+    }
+    return keep.isEmpty ? '未知' : keep.join(' ← ');
   }
 
   /// 原生侧的「保字节式暂停」：拷前缀 → 停系统任务。
