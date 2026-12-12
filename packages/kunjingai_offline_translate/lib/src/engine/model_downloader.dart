@@ -569,14 +569,21 @@ class ModelDownloader {
   /// 这里只把数字对齐，收尾仍交给 [start]。
   Future<void> reconcileNative() async {
     final bg = _bg;
-    if (bg == null) return;
+    if (bg == null) {
+      unawaited(diagLog('[dl] 对账跳过：没有原生传输层'));
+      return;
+    }
     Map<String, dynamic> snap;
     try {
       snap = await bg.snapshot();
-    } catch (_) {
+    } catch (e) {
+      // 原来这里是静默 `return`，于是「进程被杀后重开、不进对账」在日志里
+      // 一条痕迹都没有，只能靠猜。对账是冷启动恢复的唯一入口，必须留证。
+      unawaited(diagLog('[dl] 对账失败 $e'));
       return;
     }
     final list = (snap['nativeTasks'] as List?) ?? const [];
+    unawaited(diagLog('[dl] 对账快照 ${list.length} 条、本地任务 ${_tasks.length} 个'));
     // 先把「其实早就完成」的等待者放掉，否则下载协程会一直等到用户手动暂停。
     bg.drainWaiters(list);
 

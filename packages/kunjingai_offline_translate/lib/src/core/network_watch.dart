@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+
+import 'network_probe.dart';
 
 /// 网络可用性变化监听（L2）。
 ///
@@ -37,6 +41,23 @@ class NetworkWatch {
       }
       return null;
     });
+    // **冷启动补一脚**：原生只在「网络从坏变好」时才推 `netChanged`。
+    // 而最常见的场景恰恰是「网络一直是好的，只是 App 被杀过」—— 这时回调永远
+    // 不会来，任务就停在「上次中断，点继续」，用户不解锁点它就不动。
+    // 真机实测（2026-12-12）：`am force-stop` 后重开，界面停在 33%，
+    // 系统下载器其实还在跑。所以装完先自己探一次，在线就当场续。
+    unawaited(_probeOnce(onAvailable));
+  }
+
+  static Future<void> _probeOnce(void Function() onAvailable) async {
+    // 给引擎 restore / 对账留出时间：`start()` 会读任务表，太早调用等于空转。
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    try {
+      // 探测可能返回 null（平台没给答案）：那就当「不知道」，什么都不做。
+      if (await NetworkProbe.isOnline() ?? false) onAvailable();
+    } catch (_) {
+      // 探测失败（平台没给答案）就什么都不做，别拿猜测去触发下载。
+    }
   }
 
   @visibleForTesting

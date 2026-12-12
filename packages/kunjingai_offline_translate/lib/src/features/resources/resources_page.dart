@@ -125,6 +125,20 @@ class _ResourcesPageState extends State<ResourcesPage> {
     _netWatchStop = null;
   }
 
+  /// 这个错误码算不算「网络类」。
+  ///
+  /// 只有网络类的归位才允许出现「网络不稳定」这类措辞，其余（写盘、投递被系统拒、
+  /// 校验失败）必须说清真实原因 —— 否则用户被引去开关飞行模式，白折腾一趟。
+  ///
+  /// `dm_enqueue` / `dm_*` 是系统下载器拒绝或搬运失败，**不是**网络；
+  /// `dm_lost` 是系统里的任务被 ROM 清了，也不是网络。
+  static bool _isNetworkish(String code) =>
+      code == 'io' ||
+      code == 'stall' ||
+      code == 'timeout' ||
+      code == 'manifest_io' ||
+      code == 'bg_channel';
+
   /// 下载中途归位的 toast：由 AppState 的 failureSeq 驱动，**弹一次即消费**。
   ///
   /// `_maybeShowAllDone` 同款 postFrameCallback，避免在 build 期间操作 Overlay。
@@ -144,11 +158,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     // 序号已是 0，不会重复弹。
     _state.consumeDownloadFailure();
 
-    final networkish = code == 'io' ||
-        code == 'stall' ||
-        code == 'timeout' ||
-        code == 'manifest_io' ||
-        code == 'bg_channel';
+    final networkish = _isNetworkish(code);
     if (!networkish) {
       // 非网络类：校验失败要说「文件坏了」，其余说「已暂停，可重试」。
       // 都不能说成网络问题 —— 那会把人引去开关飞行模式，白折腾一趟。
@@ -187,6 +197,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
         'space' => '存储空间不足',
         'dm_file' => '文件写入失败',
         'dm_lost' => '后台下载被系统清理',
+        'dm_enqueue' => '系统下载服务拒绝投递',
         'dm_move' => '文件落盘失败',
         'http_404' || 'manifest_http_404' => '资源不存在',
         'http_403' || 'manifest_http_403' => '无权访问资源',
@@ -462,18 +473,23 @@ class _ResourcesPageState extends State<ResourcesPage> {
           // 上次被强杀 / 崩溃 / 网络打断：进度不会自己往前，得说清「点了才会继续」。
           // 用户自己按的暂停不出这句 —— 他知道自己在干什么。
           //
-          // 两种文案分得很细，因为对用户的意义不同：
-          //   * failedOnce —— 刚才试过、没成（网络不稳），所以「请继续下载」；
-          //   * interrupted —— 上次被杀 / 息屏，所以「点继续」。
+          // 三档文案，按**错误码**分而不是按「失败过」一刀切：
+          //   * 网络类归位（io/stall/timeout/manifest_io/bg_channel）→「网络不稳定」；
+          //   * 非网络类归位（投递被系统拒、写盘失败、校验失败）→ 说真实原因，
+          //     否则用户会去开关飞行模式，白折腾一趟；
+          //   * interrupted（上次被杀 / 息屏）→「点继续」。
           if (status == PkgStatus.paused &&
               (_state.failedOnce(id) || _state.interrupted(id)))
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                context.t(
-                  _state.failedOnce(id) ? 'res.dlNetFlaky' : 'res.interrupted',
-                  {'pct': '$pct'},
-                ),
+                _state.failedOnce(id)
+                    ? (_isNetworkish(_state.lastError(id))
+                        ? context.t('res.dlNetFlaky', {'pct': '$pct'})
+                        : context.t('res.dlPausedOther', {
+                            'x': _friendlyFailure(_state.lastError(id)),
+                          }))
+                    : context.t('res.interrupted', {'pct': '$pct'}),
                 style: TextStyle(fontSize: 11, color: p.t2),
               ),
             ),

@@ -595,6 +595,26 @@ class AppState extends ChangeNotifier {
     // 语义不变：只补进度、不改终态（算不算下完仍归 restore 的 allPresent 与
     // 之后的 SHA 校验）。
     await downloader.reconcileNative();
+    // **再对一次**（冷启动兜底）。上面这一次跑在启动最早的阶段，原生通道偶尔
+    // 还没就绪就抛 MissingPluginException，而引擎侧吞掉异常只留一行日志 ——
+    // 表现就是「系统里明明还在下，界面停在杀进程那一刻的百分比」。
+    // 真机实测（2026-12-12，`am force-stop` 后重开）就是这个形态，
+    // 所以补一次延迟对账：幂等（只增不减），代价一次通道往返。
+    unawaited(
+      Future<void>.delayed(const Duration(milliseconds: 800), () async {
+        if (_disposed) return;
+        await downloader.reconcileNative();
+        if (_disposed) return;
+        // 对账只改字节数，不改状态机；这里把结果照到 UI 上，
+        // 否则「其实已经下完」也得等用户点到那一页才刷新。
+        for (final entry in idMap.entries) {
+          final t = downloader.task(entry.value);
+          if (t == null) continue;
+          _applyTask(entry.key, t);
+        }
+        notifyListeners();
+      }),
+    );
     _bindDownloaderStream();
     // L2：网络一恢复就把「等待中」的任务接着下，不需要用户解锁或点任何东西。
     // iOS 跳过 —— 那边的恢复由系统后台会话 + `BgSession` 原生重投负责，装这个是空转。
@@ -1485,6 +1505,15 @@ class AppState extends ChangeNotifier {
     return t != null && t.pausedByUser;
   }
 
+  /// 上一次归位时的错误码（没有就空串）。
+  ///
+  /// 卡片文案要用它分辨「网络不稳」和「写盘失败」这类**非网络**归位：
+  /// 只靠 `failedOnce` 无法区分，一律说成网络问题会把用户引去开关飞行模式。
+  String lastError(String uiId) {
+    final t = _downloader?.task(_taskId(uiId));
+    return t?.error ?? '';
+  }
+
   void resume(String id) {
     if (_pkgs[id] != PkgStatus.paused) return;
     _pkgs[id] = PkgStatus.downloading;
@@ -1721,8 +1750,16 @@ class AppState extends ChangeNotifier {
     // 引擎是进程级单例（Qwen3 常驻 768 MB）：AppState 销毁时要关掉会话，
     // 否则重进 App（热重启 / 测试多次建 state）会叠着两个 768 MB。
     unawaited(_qwen3Engine?.dispose() ?? Future<void>.value());
+    _disposed = true;
     super.dispose();
   }
+
+  /// 已经 `dispose()`。
+  ///
+  /// 延迟回调（冷启动补对账那 800 ms）可能落在销毁之后：测试里每次 `pumpWidget`
+  /// 都建一个 AppState，上一份被销毁时那个 Future 还在飞 —— 直接 `notifyListeners()`
+  /// 会抛 `A AppState was used after being disposed`。生产上重建引擎同理。
+  bool _disposed = false;
 }
 
 /// 大包下载的通知出口：把状态交给 [AppState] 合并，而不是自己直接推通知。

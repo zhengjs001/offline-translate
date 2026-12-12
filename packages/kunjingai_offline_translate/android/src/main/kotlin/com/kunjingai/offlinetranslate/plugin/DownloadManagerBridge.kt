@@ -3,6 +3,7 @@ package com.kunjingai.offlinetranslate.plugin
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -101,6 +102,25 @@ object DownloadManagerBridge {
 
     private fun tmpFile(ctx: Context, nid: String) = File(tmpDir(ctx), tmpName(nid))
 
+    /**
+     * 系统下载器的通知可见性。
+     *
+     * **唯一不能用的就是 `VISIBILITY_HIDDEN`（值 2）**：它要求 signature 级权限
+     * `android.permission.DOWNLOAD_WITHOUT_NOTIFICATION`，普通应用即使写进 manifest
+     * 也拿不到授权，系统会在 `enqueue` 那一刻直接抛
+     * `SecurityException: Invalid value for visibility: 2` —— 而且这是**每个文件都抛**，
+     * 结果是「一个字节都没投出去，包归位 paused」。（2026-12-12 K80 / Android 14 实测）
+     *
+     * 所以只能退到噪声最小的合法值：API 29+ 用「仅完成时通知」，更低版本用「下载中可见」。
+     * 这条通知不常驻：搬运成功后我们 `manager.remove`，系统会把通知一并撤掉。
+     */
+    private fun notifyVisibility(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_ONLY_COMPLETION
+        } else {
+            DownloadManager.Request.VISIBILITY_VISIBLE
+        }
+
     /** 一条系统下载记录的三个关键列。 */
     private data class Row(val status: Int, val done: Long, val total: Long)
 
@@ -180,8 +200,11 @@ object DownloadManagerBridge {
                 .setDestinationInExternalFilesDir(
                     ctx, Environment.DIRECTORY_DOWNLOADS, "$TMP_DIR/${tmp.name}",
                 )
-                // 静默：进度由我们自己的前台服务通知呈现，系统那条会和它打架。
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
+                .setNotificationVisibility(notifyVisibility())
+                // 系统必然要发这条通知（见 notifyVisibility 的注释），那就让内容有用一点：
+                // 我们在搬运完成后会 manager.remove，通知随之消失，不会常驻。
+                .setTitle(nid.substringAfter('|', nid))
+                .setDescription("译了么 · 离线资源包")
                 .setAllowedOverMetered(true)   // Q-5：移动数据也自动续
                 .setAllowedOverRoaming(false)  // 漫游费不该被「自动续」带出来
             runCatching {
@@ -323,6 +346,13 @@ object DownloadManagerBridge {
         }
         if (ghosts.isNotEmpty()) saveMap(ctx, map)
 
+        // 冷启动对账的唯一证据链：报了几条、其中几条是「下完待搬」。
+        DiagLog.write(
+            ctx,
+            "[dm] snapshot 映射 ${map.size + ghosts.size} 个 → 报 ${tasks.size} 条" +
+                if (ghosts.isEmpty()) "" else "（幽灵 ${ghosts.size}）",
+            false,
+        )
         return mapOf("nativeTasks" to tasks)
     }
 
