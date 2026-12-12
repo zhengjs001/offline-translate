@@ -948,7 +948,7 @@ class ModelDownloader {
 
       final onDisk = await _bytesOnDisk(t);
       unawaited(diagLog(
-        '[dl] 收尾超时 ${t.id}：界面已 100% ${fullSince} 起 ${finalizeTimeout.inSeconds}s '
+        '[dl] 收尾超时 ${t.id}：界面已 100% $fullSince 起 ${finalizeTimeout.inSeconds}s '
         '未结算，磁盘 $onDisk/${t.totalBytes}',
       ));
       runner.cancelled = true;
