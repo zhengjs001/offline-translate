@@ -10,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../core/app_state.dart';
 import '../core/device_port.dart';
 import '../core/device_tier.dart';
+import '../core/diag.dart';
 import '../core/l10n/app_strings.dart';
 import '../core/prefs.dart';
 import '../diag/asr_probe.dart';
@@ -462,7 +463,15 @@ class _LifecycleSyncState extends State<_LifecycleSync>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // 前后台切换本身要留一行：24 小时锁屏场景里，「用户什么时候退的、什么时候
+    // 回来的」是判断「进程被冻结多久」的唯一依据（安卓 release 包原本没有任何
+    // 现场证据）。两个打点都很便宜（单线程文件 append）。
+    if (state == AppLifecycleState.paused) {
+      unawaited(diagLog('[app] 退后台'));
+      return;
+    }
     if (state != AppLifecycleState.resumed) return;
+    unawaited(diagLog('[app] 回前台'));
     // 后台期间 iOS 由系统守护进程替我们下，Dart 一个事件都收不到 —— 回前台
     // 必须主动拉一次原生快照，否则进度条停在切走那一刻，用户以为卡死了。
     unawaited(widget.state.onAppResumed());

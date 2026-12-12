@@ -764,6 +764,9 @@ class ModelDownloader {
     t.pausedByUser = false;
     _emit(t);
     await _persist();
+    unawaited(diagLog(
+      '[dl] 归位 paused ${t.id} code=$code 已下 ${t.receivedBytes}/${t.totalBytes}',
+    ));
   }
 
   /// 回前台时对账：把「界面说着正在下载、实际一个字节都不动」的僵死任务归位。
@@ -845,6 +848,11 @@ class ModelDownloader {
     t.pausedByUser = false;
     _emit(t);
     await _persist();
+    // 打点：安卓 release 包原本没有任何现场证据，失败到底是「断网」还是
+    // 「服务没起来」全靠猜（23 号问题 A）。这一行是取证链的起点。
+    unawaited(diagLog(
+      '[dl] start ${t.id} 已下 ${t.receivedBytes}/${t.totalBytes}',
+    ));
 
     final runner = _Runner();
     _runners[id] = runner;
@@ -1739,6 +1747,7 @@ class ModelDownloader {
     t.pausedByUser = true;
     t.failedOnce = false;
     _emit(t);
+    unawaited(diagLog('[dl] 用户暂停 ${t.id} 已下 ${t.receivedBytes}/${t.totalBytes}'));
     // 原生那条连接只能主动停；不停的话系统会一直下完再交付，界面却写着「已暂停」。
     _cancelNative(t);
     unawaited(_persist());

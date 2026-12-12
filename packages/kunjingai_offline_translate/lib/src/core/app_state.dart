@@ -19,6 +19,7 @@ import 'download_foreground.dart';
 import 'lang_download_hub.dart';
 import 'lang_retry_queue.dart';
 import 'languages.dart';
+import 'network_watch.dart';
 import 'prefs.dart';
 import 'promo_shots.dart';
 import 'screen_awake.dart';
@@ -595,6 +596,11 @@ class AppState extends ChangeNotifier {
     // 之后的 SHA 校验）。
     await downloader.reconcileNative();
     _bindDownloaderStream();
+    // L2：网络一恢复就把「等待中」的任务接着下，不需要用户解锁或点任何东西。
+    // iOS 跳过 —— 那边的恢复由系统后台会话 + `BgSession` 原生重投负责，装这个是空转。
+    if (!isIOS) {
+      NetworkWatch.install(resumeInterruptedDownloads);
+    }
     // 把恢复出的状态（含 paused 断点）同步到 UI：
     // 只同步 done 会让「杀进程后重启」看起来像从没下过，用户以为白下了。
     for (final entry in idMap.entries) {

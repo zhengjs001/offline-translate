@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.os.Build
@@ -77,6 +78,19 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
     private var downloadChannel: MethodChannel? = null
     private var micChannel: MethodChannel? = null
 
+    /**
+     * 默认网络回调（L2）。
+     *
+     * 为什么必须有：Android 上「断网 → 恢复」不会有任何事件通知 Dart。
+     * 断网那一刻 Dart 的重试链跑完 31 秒就归位成 paused，之后就只剩
+     * 「等用户解锁打开 App」这一条路 —— 而用户要的是「24 小时内反复断网
+     * 也要下完，人不用一直开着」。系统回调是唯一能在不解锁的情况下叫醒下载的入口。
+     *
+     * 不用 `connectivity_plus`：仓库没这个依赖，自带 40 行更轻，也不用担心
+     * 它与 `NetworkProbe.isOnline()` 的口径不一致（两边都用 INTERNET 能力）。
+     */
+    private var netCallback: ConnectivityManager.NetworkCallback? = null
+
     /** 通知点击带来的目标路由。Dart 侧起来后会主动取一次（`takePendingRoute`）。 */
     private var pendingRoute: String? = null
 
@@ -100,6 +114,8 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         micChannel = MethodChannel(messenger, CH_MIC).also {
             it.setMethodCallHandler { call, result -> onMicCall(call, result) }
         }
+        // L2：网络恢复要能在不解锁的情况下把下载叫起来。
+        startNetworkWatch()
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -111,6 +127,7 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         micChannel = null
         pendingSave = null
         pendingRoute = null
+        stopNetworkWatch()
     }
 
     // ------------------------------------------------------------------
@@ -293,6 +310,16 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
             "rxBytes" -> result.success(TrafficStats.getTotalRxBytes())
             "freeBytes" -> result.success(freeBytes())
             "online" -> result.success(isOnline())
+            // 诊断日志（23 号问题 A 的取证手段）：安卓 release 包原本一行都留不下来，
+            // 现场只能靠猜。写到外部私有目录，用户能直接拷出来发给我们。
+            "appendDiagLog" -> {
+                DiagLog.write(
+                    appContext,
+                    call.argument<String>("text") ?: "",
+                    call.argument<Boolean>("sync") ?: false,
+                )
+                result.success(null)
+            }
             "keepScreenOn" -> result.success(setKeepScreenOn(call.argument<Boolean>("on") ?: false))
             "saveImageToGallery" -> {
                 val path = call.argument<String>("path")
@@ -399,6 +426,58 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } catch (_: Exception) {
         false
+    }
+
+    // ------------------------------------------------------------------
+    // 网络变化回调（L2）
+    // ------------------------------------------------------------------
+
+    /**
+     * 注册默认网络回调。
+     *
+     * 只做一件事：可用性变化时把 `netChanged` 推给 Dart。**不做去重** ——
+     * `onCapabilitiesChanged` 会很频繁，但 Dart 侧收到 true 后走的
+     * `resumeInterruptedDownloads()` 本身幂等（真在跑的任务 `start()` 直接返回），
+     * 在这里维护「上次是什么状态」只会多一处可能出错的状态。
+     */
+    private fun startNetworkWatch() {
+        if (netCallback != null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = push(isOnline())
+
+            override fun onLost(network: Network) = push(isOnline())
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                caps: NetworkCapabilities,
+            ) = push(caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET))
+
+            private fun push(online: Boolean) {
+                runCatching { systemChannel?.invokeMethod("netChanged", online) }
+            }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            netCallback = cb
+            DiagLog.write(appContext, "[net] 网络回调已注册", false)
+        } catch (e: Exception) {
+            // 个别 ROM 会拒绝注册。退化成「只能靠回前台续传」，其它功能不受影响，
+            // 但要在日志里留一笔，免得下次又当成「网络回调没生效」重新查一遍。
+            DiagLog.write(appContext, "[net] 注册网络回调失败：$e", false)
+        }
+    }
+
+    private fun stopNetworkWatch() {
+        val cb = netCallback ?: return
+        netCallback = null
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as? ConnectivityManager
+            cm?.unregisterNetworkCallback(cb)
+        }
     }
 
     // ------------------------------------------------------------------
