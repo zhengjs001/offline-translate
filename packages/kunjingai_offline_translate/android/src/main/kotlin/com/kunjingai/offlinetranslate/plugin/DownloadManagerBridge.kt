@@ -2,11 +2,13 @@ package com.kunjingai.offlinetranslate.plugin
 
 import android.app.DownloadManager
 import android.content.Context
-import android.database.Cursor
 import android.net.Uri
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import java.io.File
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.concurrent.Executors
 
 /**
@@ -20,24 +22,39 @@ import java.util.concurrent.Executors
  *
  * 与 iOS `BgSession` 的分工一致：**系统搬字节，Dart 只做清单、SHA、解压、状态机**。
  *
- * 三个不显然的约束：
+ * 四个不显然的约束：
  *   1. `DownloadManager` **不能写 App 内部目录**（`/data/user/0/<pkg>/...`），
- *      所以先落到 `externalCacheDir/kunjing-dl/`，完成后由 [copyTo] 搬到目标路径。
- *      峰值因此是「单文件 + 单文件」≈ 最大文件体积的两倍，空间不足必须报错而不是静默失败。
+ *      所以先落到 `externalFilesDir/Download/kunjing-dl/`，完成后由 [finish]
+ *      搬到目标路径。峰值因此是「单文件 + 单文件」≈ 最大文件体积的两倍。
  *   2. id ↔ nid 的映射必须落盘（SharedPreferences）：进程重启后系统里那些任务还在，
  *      没有映射就对不上号，界面会显示 0%。
  *   3. 完成回调只能靠广播（`ACTION_DOWNLOAD_COMPLETE`），且 Android 14 起
- *      `registerReceiver` 必须显式给导出标志。
+ *      `registerReceiver` 必须显式给导出标志。**进程被杀时广播收不到** ——
+ *      所以 [snapshot] 必须在回前台时补做搬运，这是唯一的兜底。
+ *   4. 「系统说下完了」≠「Dart 能校验了」。系统把文件放在自己的目录里，
+ *      要等我们 copy 到 dest 才算数。**在这之前 [snapshot] 一律报 `running`**，
+ *      否则 Dart 会拿着一个还不存在的 dest 去 stat，判成 `io` 失败并删档重下
+ *      （一晚上白下几轮，这正是 24 小时实验最容易踩的坑）。
  */
 object DownloadManagerBridge {
     private const val PREFS = "kunjing_dm"
     private const val KEY_MAP = "nid_to_download_id"
+    private const val KEY_DEST = "nid_to_dest"
     private const val TMP_DIR = "kunjing-dl"
+    private const val PART_SUFFIX = ".dmpart"
 
     /** copy 大文件（最大 568 MB）不能占主线程，也不能和日志抢同一个线程。 */
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "kunjing-dm").apply { isDaemon = true }
     }
+
+    /**
+     * 正在搬运的 downloadId。
+     *
+     * 广播和 [snapshot] 会同时命中同一条已完成任务（广播先到、回前台又扫一次），
+     * 两个 copy 并行写同一个 dest 会互相截断 —— 表现是「文件下完了但校验不过」。
+     */
+    private val moving: MutableSet<Long> = Collections.synchronizedSet(mutableSetOf())
 
     private fun dm(ctx: Context) =
         ctx.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
@@ -55,6 +72,10 @@ object DownloadManagerBridge {
     }
 
     private fun saveMap(ctx: Context, map: Map<String, Long>) {
+        if (map.isEmpty()) {
+            prefs(ctx).edit().remove(KEY_MAP).apply()
+            return
+        }
         prefs(ctx).edit()
             .putString(KEY_MAP, map.entries.joinToString("\n") { "${it.key}=${it.value}" })
             .apply()
@@ -66,10 +87,39 @@ object DownloadManagerBridge {
         return d.joinToString("") { "%02x".format(it) }
     }
 
+    /**
+     * 系统临时目录。**必须与 `setDestinationInExternalFilesDir` 的落点一致**。
+     *
+     * 原来这里用 `externalCacheDir`，而投递用的是 `externalFilesDir/Download`，
+     * 两个路径根本不是同一个 —— 搬运永远找不到那份临时文件，只能退回
+     * `getUriForDownloadedFile` 全量再拷一遍（慢，而且系统条目一被清就彻底丢）。
+     */
     private fun tmpDir(ctx: Context): File {
-        val base = ctx.externalCacheDir ?: ctx.cacheDir
+        val base = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
         return File(base, TMP_DIR).apply { mkdirs() }
     }
+
+    private fun tmpFile(ctx: Context, nid: String) = File(tmpDir(ctx), tmpName(nid))
+
+    /** 一条系统下载记录的三个关键列。 */
+    private data class Row(val status: Int, val done: Long, val total: Long)
+
+    private fun rowOf(manager: DownloadManager, id: Long): Row? = runCatching {
+        manager.query(DownloadManager.Query().setFilterById(id)).use { c ->
+            if (c != null && c.moveToFirst()) {
+                Row(
+                    c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)),
+                    c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                    c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)),
+                )
+            } else {
+                null
+            }
+        }
+    }.getOrNull()
+
+    private fun destOf(ctx: Context, nid: String): String? =
+        prefs(ctx).getString("$KEY_DEST:$nid", null)
 
     /**
      * 批量投递。返回 `{accepted: n, skipped: n}`。
@@ -101,11 +151,35 @@ object DownloadManagerBridge {
                 )
                 continue
             }
-            val tmp = File(tmpDir(ctx), tmpName(nid))
+            // 这一条系统里可能还在跑、或者已经下完还没搬。**不能重投**：
+            // 重投要先删 tmp、再 remove 旧 id，那 568 MB 就白下了 —— 而这恰好是
+            // 「App 被杀 → 系统下完 → 用户重新打开」最常见的形态。
+            // 报 running，让 Dart 接着等；完成由广播 / snapshot 里的 finish 推。
+            val oldId = map[nid]
+            if (oldId != null) {
+                val row = rowOf(manager, oldId)
+                if (row != null && row.status != DownloadManager.STATUS_FAILED) {
+                    skipped++
+                    onEvent(
+                        mapOf(
+                            "id" to nid, "done" to row.done, "total" to row.total,
+                            "state" to "running", "error" to "",
+                        )
+                    )
+                    continue
+                }
+                // 旧任务确实失败了 / 系统里已经没了：清掉再投。
+                runCatching { manager.remove(oldId) }
+                map.remove(nid)
+            }
+
+            val tmp = tmpFile(ctx, nid)
             if (tmp.exists()) tmp.delete() // 旧残片：DownloadManager 不会续一个来路不明的文件
 
             val req = DownloadManager.Request(Uri.parse(url))
-                .setDestinationInExternalFilesDir(ctx, Environment.DIRECTORY_DOWNLOADS, "$TMP_DIR/${tmp.name}")
+                .setDestinationInExternalFilesDir(
+                    ctx, Environment.DIRECTORY_DOWNLOADS, "$TMP_DIR/${tmp.name}",
+                )
                 // 静默：进度由我们自己的前台服务通知呈现，系统那条会和它打架。
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_HIDDEN)
                 .setAllowedOverMetered(true)   // Q-5：移动数据也自动续
@@ -132,13 +206,17 @@ object DownloadManagerBridge {
     fun cancel(ctx: Context, nids: List<String>) {
         val manager = dm(ctx) ?: return
         val map = loadMap(ctx)
+        val p = prefs(ctx).edit()
         val targets = if (nids.isEmpty()) map.keys.toList() else nids
         for (nid in targets) {
             val id = map.remove(nid) ?: continue
             runCatching { manager.remove(id) }
-            runCatching { File(tmpDir(ctx), tmpName(nid)).delete() }
+            runCatching { tmpFile(ctx, nid).delete() }
+            p.remove("$KEY_DEST:$nid")
         }
+        p.apply()
         saveMap(ctx, map)
+        DiagLog.write(ctx, "[dm] 取消 ${targets.size} 个", false)
     }
 
     /**
@@ -146,6 +224,10 @@ object DownloadManagerBridge {
      *
      * 对应 Dart 的 `bgState`。**必须包含系统里所有还在跑 / 已完成待搬的任务**：
      * Dart 回前台时靠它把「后台早已下完」补上，否则任务会永远停在 downloading。
+     *
+     * 报 `done` 的唯一条件是 **dest 已经就绪**（存在且非空）。系统侧状态是
+     * `STATUS_SUCCESSFUL` 但还没搬过来的，报 `running` 并异步触发 [finish]，
+     * 搬完由 [finish] 推终态 —— 那条事件才是 Dart 校验的起点。
      */
     fun snapshot(ctx: Context, onEvent: (Map<String, Any>) -> Unit): Map<String, Any> {
         val manager = dm(ctx) ?: return mapOf("nativeTasks" to emptyList<Any>())
@@ -153,35 +235,94 @@ object DownloadManagerBridge {
         if (map.isEmpty()) return mapOf("nativeTasks" to emptyList<Any>())
 
         val tasks = mutableListOf<Map<String, Any>>()
-        val q = DownloadManager.Query().setFilterById(*map.values.toLongArray())
+        val seen = mutableSetOf<Long>()
         runCatching {
-            manager.query(q).use { c ->
-                while (c.moveToNext()) {
-                    val id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))
-                    val nid = map.entries.firstOrNull { it.value == id }?.key ?: continue
-                    val done =
-                        c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                    val total = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                    val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                    val reason =
-                        c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                    val t = when (status) {
-                        DownloadManager.STATUS_SUCCESSFUL -> "done"
-                        DownloadManager.STATUS_FAILED -> "failed"
-                        DownloadManager.STATUS_PAUSED -> "running" // 等网：对 Dart 就是「还在跑」
-                        else -> "running"
+            manager.query(DownloadManager.Query().setFilterById(*map.values.toLongArray()))
+                .use { c ->
+                    while (c != null && c.moveToNext()) {
+                        val id = c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID))
+                        val nid = map.entries.firstOrNull { it.value == id }?.key ?: continue
+                        seen.add(id)
+                        val done = c.getLong(
+                            c.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                        )
+                        val total =
+                            c.getLong(c.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+                        val status = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                        val reason = c.getInt(c.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+
+                        when (status) {
+                            DownloadManager.STATUS_SUCCESSFUL -> {
+                                val dest = destOf(ctx, nid)?.let { File(it) }
+                                val ready = dest != null && dest.exists() && dest.length() > 0
+                                if (ready) {
+                                    // 上一轮已经搬好了（进程在收尾那几毫秒被杀），只差清账。
+                                    tasks.add(
+                                        mapOf(
+                                            "id" to nid, "done" to dest.length(),
+                                            "total" to dest.length(),
+                                            "state" to "done", "error" to "",
+                                        )
+                                    )
+                                    runCatching { manager.remove(id) }
+                                    map.remove(nid)
+                                    prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
+                                } else {
+                                    // 关键：别报 done。dest 还不存在，Dart 一 stat 就会判失败。
+                                    tasks.add(
+                                        mapOf(
+                                            "id" to nid, "done" to done, "total" to total,
+                                            "state" to "running", "error" to "",
+                                        )
+                                    )
+                                    finish(ctx, manager, id, nid, onEvent)
+                                }
+                            }
+                            DownloadManager.STATUS_FAILED -> {
+                                tasks.add(
+                                    mapOf(
+                                        "id" to nid, "done" to done, "total" to total,
+                                        "state" to "failed", "error" to reasonCode(reason),
+                                    )
+                                )
+                                runCatching { manager.remove(id) }
+                                map.remove(nid)
+                                prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
+                            }
+                            // PENDING / RUNNING / PAUSED（等网或等重试）对 Dart 都是「还在跑」。
+                            // 断网一小时期间就是 PAUSED，绝不能被误报成失败。
+                            else -> tasks.add(
+                                mapOf(
+                                    "id" to nid, "done" to done, "total" to total,
+                                    "state" to "running", "error" to "",
+                                )
+                            )
+                        }
                     }
-                    tasks.add(
-                        mapOf(
-                            "id" to nid, "done" to done, "total" to total,
-                            "state" to t, "error" to if (t == "failed") "dm_$reason" else "",
-                        ),
-                    )
-                    // 已经完成但还没搬过来的：顺手把事件推给 Dart，让它去校验。
-                    if (t == "done") finish(ctx, manager, id, nid, onEvent)
                 }
-            }
+            saveMap(ctx, map)
+        }.onFailure {
+            DiagLog.write(ctx, "[dm] snapshot 查询失败：$it", false)
+            return mapOf("nativeTasks" to tasks)
         }
+
+        // 幽灵：映射里还在、系统里查不到（用户清了下载 / ROM 清了数据）。
+        // 不报出来 Dart 就会一直等一个永远不会来的事件，界面卡在某个百分比不动。
+        // 先收集再删，别在遍历 map 的同时改它。
+        val ghosts = map.filter { it.value !in seen }.keys.toList()
+        for (nid in ghosts) {
+            runCatching { tmpFile(ctx, nid).delete() }
+            prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
+            map.remove(nid)
+            tasks.add(
+                mapOf(
+                    "id" to nid, "done" to 0, "total" to 0,
+                    "state" to "failed", "error" to "dm_lost",
+                )
+            )
+        }
+        if (ghosts.isNotEmpty()) saveMap(ctx, map)
+
         return mapOf("nativeTasks" to tasks)
     }
 
@@ -196,7 +337,12 @@ object DownloadManagerBridge {
     /**
      * 把系统临时文件搬到 Dart 指定的目标路径，然后推终态事件。
      *
-     * 搬运动作放到后台线程：最大单文件 568 MB，主线程 copy 会 ANR。
+     * 三个要点：
+     *   * 先写 `dest.dmpart` 再 rename —— 进程在 copy 中途被杀时，目标目录里
+     *     不会出现一个「大小看着对、内容其实半截」的文件（那会让下一轮扫描
+     *     因为「长度恰好等于清单」而误判成已完成）；
+     *   * 只有 copy 成功后才 `manager.remove` —— remove 会把系统侧那份一起删掉；
+     *   * 最大单文件 568 MB，整个动作放后台线程，主线程 copy 会 ANR。
      */
     private fun finish(
         ctx: Context,
@@ -205,13 +351,10 @@ object DownloadManagerBridge {
         nid: String,
         onEvent: (Map<String, Any>) -> Unit,
     ) {
-        val map = loadMap(ctx)
-        // 目标路径不在映射里 —— 由 snapshot 的调用方（插件）补；这里从 tmp 找。
-        val tmp = File(tmpDir(ctx), tmpName(nid))
-        val mapKey = "nid_to_dest"
-        val destPath = prefs(ctx).getString("$mapKey:$nid", null)
+        if (!moving.add(downloadId)) return
+        val destPath = destOf(ctx, nid)
         if (destPath == null) {
-            // 没有目标路径就没法搬。报失败，别让 Dart 白等。
+            moving.remove(downloadId)
             onEvent(
                 mapOf(
                     "id" to nid, "done" to 0, "total" to 0,
@@ -220,30 +363,53 @@ object DownloadManagerBridge {
             )
             return
         }
+        val tmp = tmpFile(ctx, nid)
+        val dest = File(destPath)
+        val part = File(destPath + PART_SUFFIX)
+
         io.execute {
+            // 期望大小必须在 `remove` 之前取：remove 之后系统那条记录就查不到了，
+            // 长度校验会静默失效（然后就可能出现「大小刚好不对却当成品交付」）。
+            val expect = rowOf(manager, downloadId)?.total ?: -1L
             try {
-                val dest = File(destPath)
-                dest.parentFile?.mkdirs()
                 if (!tmp.exists()) {
-                    // 系统可能已把文件移到它自己的目录（部分 ROM 行为）：按 id 再找一次。
+                    // 系统可能已把文件移到它自己的目录（部分 ROM 行为），按 id 再找一次。
                     val uri = manager.getUriForDownloadedFile(downloadId)
-                    if (uri == null) throw IllegalStateException("临时文件不存在")
+                        ?: throw IllegalStateException("临时文件不存在")
+                    dest.parentFile?.mkdirs()
+                    if (part.exists()) part.delete()
                     ctx.contentResolver.openInputStream(uri)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
+                        part.outputStream().use { output -> input.copyTo(output) }
                     } ?: throw IllegalStateException("无法打开系统下载文件")
+                    runCatching { manager.remove(downloadId) }
                 } else {
-                    if (dest.exists()) dest.delete()
-                    if (!tmp.renameTo(dest)) {
-                        tmp.inputStream().use { input ->
-                            dest.outputStream().use { output -> input.copyTo(output) }
-                        }
-                        tmp.delete()
+                    dest.parentFile?.mkdirs()
+                    if (part.exists()) part.delete()
+                    tmp.inputStream().use { input ->
+                        part.outputStream().use { output -> input.copyTo(output) }
                     }
+                    // copy 成功才删系统那份；顺序反了就是「两边都没了」。
+                    runCatching { manager.remove(downloadId) }
+                    runCatching { tmp.delete() }
                 }
-                manager.remove(downloadId)
+
+                if (part.length() <= 0) throw IllegalStateException("搬运得到 0 字节")
+                if (expect > 0 && part.length() != expect) {
+                    throw IllegalStateException("搬运长度不符 ${part.length()}/$expect")
+                }
+
+                if (dest.exists()) dest.delete()
+                if (!part.renameTo(dest)) {
+                    part.inputStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    part.delete()
+                }
+
+                val map = loadMap(ctx)
                 map.remove(nid)
                 saveMap(ctx, map)
-                prefs(ctx).edit().remove("$mapKey:$nid").apply()
+                prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
                 DiagLog.write(ctx, "[dm] 完成搬运 $nid → $destPath", false)
                 onEvent(
                     mapOf(
@@ -252,6 +418,7 @@ object DownloadManagerBridge {
                     ),
                 )
             } catch (e: Exception) {
+                runCatching { if (part.exists()) part.delete() }
                 DiagLog.write(ctx, "[dm] 搬运失败 $nid：$e", false)
                 onEvent(
                     mapOf(
@@ -259,12 +426,116 @@ object DownloadManagerBridge {
                         "state" to "failed", "error" to "dm_move",
                     ),
                 )
+            } finally {
+                moving.remove(downloadId)
             }
         }
     }
 
+    /**
+     * `COLUMN_REASON` → Dart 侧错误码。
+     *
+     * 只翻「用户能听懂、且我们真能分开处理」的几类；其余一律 `dm_<reason>`，
+     * 让日志里有原始值可查，界面走通用文案。
+     */
+    private fun reasonCode(reason: Int): String = when (reason) {
+        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "space"
+        // 不用 "io"：那个码在 Dart 侧代表「连接中途断了」，会显示成「网络连接中断」。
+        // 系统侧的写盘失败与网络无关，混进去只会误导用户。
+        DownloadManager.ERROR_FILE_ALREADY_EXISTS,
+        DownloadManager.ERROR_FILE_ERROR -> "dm_file"
+        DownloadManager.ERROR_HTTP_DATA_ERROR,
+        DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "http"
+        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "redirect"
+        DownloadManager.ERROR_CANNOT_RESUME -> "dm_cannot_resume"
+        else -> "dm_$reason"
+    }
+
     /** 目标路径要落盘：`snapshot` 与广播都拿不到 Dart 的 dest 参数。 */
     fun rememberDest(ctx: Context, nid: String, dest: String) {
-        prefs(ctx).edit().putString("nid_to_dest:$nid", dest).apply()
+        prefs(ctx).edit().putString("$KEY_DEST:$nid", dest).apply()
+    }
+
+    // ------------------------------------------------------------------
+    // 进度推送
+    //
+    // `DownloadManager` **只在完成时发一条广播**，中间没有任何进度回调。
+    // 不补这个轮询，界面会从 0% 一直停到 100% 才跳一下 —— 用户看到的就是
+    // 「点了没反应」。iOS 那边不用补，`didWriteData` 本来就一直在报。
+    //
+    // 只在 `done` 真的涨了才推，语义与 iOS 的 `didWriteData` 对齐：
+    // Dart 的停滞看门狗靠「有没有事件」判断系统是否还活着，空推会把它喂傻。
+    // ------------------------------------------------------------------
+
+    private val main = Handler(Looper.getMainLooper())
+    private var ticker: Runnable? = null
+    private val lastPushed = mutableMapOf<String, Long>()
+
+    fun ensureTicker(ctx: Context, onEvent: (Map<String, Any>) -> Unit) {
+        if (ticker != null) return
+        val app = ctx.applicationContext
+        val r = object : Runnable {
+            override fun run() {
+                val manager = dm(app)
+                val map = loadMap(app)
+                if (manager == null || map.isEmpty()) {
+                    ticker = null
+                    lastPushed.clear()
+                    return
+                }
+                runCatching {
+                    manager.query(DownloadManager.Query().setFilterById(*map.values.toLongArray()))
+                        .use { c ->
+                            while (c != null && c.moveToNext()) {
+                                val id = c.getLong(
+                                    c.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                                )
+                                val nid = map.entries.firstOrNull { it.value == id }?.key
+                                    ?: continue
+                                val status = c.getInt(
+                                    c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                                )
+                                // 终态交给广播 / snapshot：那里要做搬运，这里只管进度。
+                                if (status == DownloadManager.STATUS_SUCCESSFUL ||
+                                    status == DownloadManager.STATUS_FAILED
+                                ) {
+                                    continue
+                                }
+                                val done = c.getLong(
+                                    c.getColumnIndexOrThrow(
+                                        DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR
+                                    )
+                                )
+                                if (done <= (lastPushed[nid] ?: -1L)) continue
+                                lastPushed[nid] = done
+                                onEvent(
+                                    mapOf(
+                                        "id" to nid, "done" to done,
+                                        "total" to c.getLong(
+                                            c.getColumnIndexOrThrow(
+                                                DownloadManager.COLUMN_TOTAL_SIZE_BYTES
+                                            )
+                                        ),
+                                        "state" to "running", "error" to "",
+                                    ),
+                                )
+                            }
+                        }
+                }
+                // `this` 就是本 Runnable：`val r = object : Runnable` 的初始化器里
+                // 看不到 `r` 自己（Kotlin 不允许自引用），写 `r` 会编译不过。
+                ticker = this
+                main.postDelayed(this, 1000)
+            }
+        }
+        ticker = r
+        main.postDelayed(r, 1000)
+    }
+
+    /** 引擎销毁 / App 退后台时停掉，别每秒醒一次白白耗电。 */
+    fun stopTicker() {
+        ticker?.let { main.removeCallbacks(it) }
+        ticker = null
+        lastPushed.clear()
     }
 }

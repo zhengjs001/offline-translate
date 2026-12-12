@@ -139,6 +139,8 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         pendingRoute = null
         stopNetworkWatch()
         unregisterDmReceiver()
+        // 轮询会每秒 query 一次系统下载库，引擎没了就该停。
+        DownloadManagerBridge.stopTicker()
     }
 
     // ------------------------------------------------------------------
@@ -259,6 +261,8 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
                     DownloadManagerBridge.rememberDest(appContext, nid, dest)
                 }
                 result.success(DownloadManagerBridge.enqueue(appContext, files) { emitBgEvent(it) })
+                // DownloadManager 中间不发进度事件，靠自己轮询补上（否则界面停在 0%）。
+                DownloadManagerBridge.ensureTicker(appContext) { emitBgEvent(it) }
             }
             "bgCancel" -> {
                 val ids = ((call.argument<List<*>>("ids")) ?: emptyList<Any>())
@@ -266,9 +270,13 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
                 DownloadManagerBridge.cancel(appContext, ids)
                 result.success(null)
             }
-            "bgState" -> result.success(
-                DownloadManagerBridge.snapshot(appContext) { emitBgEvent(it) },
-            )
+            "bgState" -> {
+                result.success(
+                    DownloadManagerBridge.snapshot(appContext) { emitBgEvent(it) },
+                )
+                // 回前台也要把轮询接回来：后台期间它可能因为进程冻结停过一轮。
+                DownloadManagerBridge.ensureTicker(appContext) { emitBgEvent(it) }
+            }
             else -> result.notImplemented()
         }
     }

@@ -48,16 +48,19 @@ class NativeBgTransfer {
 
   /// 安卓侧走系统 `DownloadManager`（L3）。
   ///
-  /// **默认关闭，这是刻意的。** 传输层从 `HttpClient` 换成系统下载管理器，会
-  /// 同时改掉这些语义：落盘位置（系统临时目录 → 完成后搬运）、进度来源
-  /// （逐 chunk → 500ms 轮询）、失败重试（我们自己退避 → 系统自己重试）。
-  /// 编译通过只能说明接口对得上，说明不了「断网 24 小时能不能下完」——
-  /// 那必须在 K80 上真机跑过。
+  /// **2026-12-12 打开**。原来默认关闭，因为换传输层会同时改掉这些语义：落盘位置
+  /// （系统目录 → 完成后搬运）、进度来源（逐 chunk → 500ms 轮询）、失败重试
+  /// （我们自己退避 → 系统自己重试）。现在开是因为**不开就满足不了 24 小时需求**：
+  /// 前 6 小时靠 `dataSync` 前台服务扛得住，之后配额触顶、进程被冻结，Dart 写的
+  /// 重试与 `NetworkCallback` 全都不再跑；`DownloadManager` 活在系统进程，
+  /// 不受配额与进程存活影响，断网自动等、恢复自动续、被杀也能自己下完。
   ///
-  /// 打开方式：宿主在 `KunjingAiTranslateKit` 装配前置 true，或由我们发版时改默认值。
-  /// 关闭时安卓仍是原来的 `HttpClient` + Range 续传（配合 L1/L2 已经能扛住
-  /// 前台抖动、回前台续传、网络恢复自动续）。
-  static bool androidEnabled = false;
+  /// 关闭时安卓仍是原来的 `HttpClient` + Range 续传（配合 L1/L2 能扛前台抖动、
+  /// 回前台续传、网络恢复自动续，但跨不过 6 小时那条线）。
+  ///
+  /// 宿主要回退可写：`NativeBgTransfer.androidEnabled = false;`（必须在
+  /// `KunjingAiTranslateKit` 装配之前设）。
+  static bool androidEnabled = true;
 
   /// iOS 有后台会话实现；安卓在 [androidEnabled] 打开后用 `DownloadManager`。
   /// 桌面 / 测试都走原来的 `HttpClient`。

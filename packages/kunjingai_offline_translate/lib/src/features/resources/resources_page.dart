@@ -184,11 +184,17 @@ class _ResourcesPageState extends State<ResourcesPage> {
         'incomplete' || 'size' => '文件不完整',
         'range' => '续传失败',
         'bg_channel' => '后台下载服务不可用',
+        'space' => '存储空间不足',
+        'dm_file' => '文件写入失败',
+        'dm_lost' => '后台下载被系统清理',
+        'dm_move' => '文件落盘失败',
         'http_404' || 'manifest_http_404' => '资源不存在',
         'http_403' || 'manifest_http_403' => '无权访问资源',
         _ => code.startsWith('http_') || code.startsWith('manifest_')
             ? '服务暂时不可用'
-            : '未知错误',
+            : code.startsWith('dm_')
+                ? '后台下载失败'
+                : '未知错误',
       };
 
   /// MB → 「4」（GB 整数）。用户脑子里的内存是 4 GB / 6 GB，不是 3779 MB。
