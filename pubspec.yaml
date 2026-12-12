@@ -2,7 +2,7 @@ name: offline_translate
 description: "离线翻译 - 独立离线翻译 APP（一期：UI 对齐 + 白噪音真实出声）"
 publish_to: 'none'
 
-version: 1.0.0+4095
+version: 1.0.0+4096
 
 environment:
   sdk: ^3.13.4
