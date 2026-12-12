@@ -668,9 +668,13 @@ class ModelDownloader {
   }
 
 
-  /// 任务当前在磁盘上真正落了多少字节（已完成文件 + 首个未完成文件的分片）。
+  /// 任务当前在磁盘上真正落了多少字节（所有已完成文件 + 每个文件的分片）。
   ///
-  /// 多文件包按 manifest 顺序下载，因此「第一个不完整文件」之后的一定没开始。
+  /// ⚠️ 不能「遇到第一个不完整文件就 break」。那条假设只在单线程顺序下载时成立；
+  /// 安卓 L3 走系统 DownloadManager，三路并行会乱序完成：K80 实测 ASR 的
+  /// `token_embedding.bin`（149 MB）已落盘、排在它前面的两个 `.data` 还在下，
+  /// 旧实现一 break 就把这 149 MB 和两个前缀漏掉 —— 暂停时界面从 351 MB
+  /// 掉到 85 MB（2026-12-12 P9）。现在每个文件独立判断，全部累加。
   Future<int> _bytesOnDisk(DlTask t) async {
     if (!t.isMultiFile) {
       final f = fileFor(t.id);
@@ -687,7 +691,6 @@ class ModelDownloader {
       }
       final pp = partOf(t.id, f.path);
       if (await pp.exists()) acc += await pp.length();
-      break;
     }
     return acc;
   }

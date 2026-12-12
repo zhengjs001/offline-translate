@@ -333,4 +333,36 @@ void main() {
     expect(find.text('一键下载全部'), findsNothing);
     expect(find.text('选择翻译引擎'), findsNothing);
   });
+
+  // ---------------------------------------------------------------------------
+  // 12-12 P10：收尾校验要显示「校验中」，不再伪装成 100% 下载中
+  // ---------------------------------------------------------------------------
+
+  test('AppState：DlState.verifying 不再压成 downloading', () async {
+    downloader.upsert(
+      DlTask(
+        id: 'engine-asr',
+        url: Uri.parse('https://example.invalid/asr/manifest.json'),
+        sha256: null,
+        totalBytes: 100,
+        state: DlState.verifying,
+        receivedBytes: 100,
+      ),
+    );
+    final state = AppState();
+    addTearDown(state.dispose);
+    await state.attachDownloader(downloader, idMap: {'asr': 'engine-asr'});
+    expect(state.status('asr'), PkgStatus.verifying);
+  });
+
+  testWidgets('资源页：校验中显示「校验中…」，不提供暂停按钮', (tester) async {
+    final state = AppState();
+    addTearDown(state.dispose);
+    state.setPkgStatusForTest('asr', PkgStatus.verifying);
+    await _pumpPage(tester, state);
+
+    expect(find.text('校验中…'), findsOneWidget);
+    expect(find.text('暂停'), findsNothing);
+    expect(find.text('取消'), findsWidgets);
+  });
 }

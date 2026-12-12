@@ -431,6 +431,31 @@ class _ResourcesPageState extends State<ResourcesPage> {
         ),
       ]);
     }
+    // 收尾校验 / 解包阶段：引擎已置 DlState.verifying，字节早已 100%，
+    // 但 SHA + .xz 解包最长实测要 2 分钟。原来这 2 分钟显示成
+    // 「100% + 暂停/取消」，K80 上被当成「卡在 100%」（12-12 P10）。
+    if (status == PkgStatus.verifying) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          PkgProgress(
+            progress: 1,
+            pctText: context.t('res.verifying'),
+            sizeText: _sizeText(id),
+          ),
+          const SizedBox(height: 10),
+          // 校验中不许暂停（暂停会打断解包），只留取消给「等不及」的用户。
+          Row(children: [
+            _Btn(
+              label: context.t('res.cancel'),
+              primary: false,
+              p: p,
+              onTap: () => _state.cancelDownload(id),
+            ),
+          ]),
+        ],
+      );
+    }
     if (status == PkgStatus.downloading || status == PkgStatus.paused) {
       final pct = _state.progress(id).round();
       return Column(

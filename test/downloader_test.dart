@@ -736,6 +736,62 @@ void main() {
       await dl2.dispose();
     });
 
+    test('重启恢复：乱序完成时后面的已完成文件也要计入（P9）', () async {
+      // L3 系统下载器三路并行，清单后面的文件可能先落盘。旧实现在第一个
+      // 不完整文件处 break，把后面的已完成文件全漏掉：K80 上 351 MB
+      // 被显示成 85 MB。这里用 4 个文件复刻同样的乱序现场。
+      final a = _randomBytes(30 * 1024);
+      final b = _randomBytes(60 * 1024);
+      final c = _randomBytes(149 * 1024);
+      final d = _randomBytes(40 * 1024);
+      final files = [
+        DlFile(path: 'a.bin', size: a.length, sha256: 'a' * 64),
+        DlFile(path: 'b.bin', size: b.length, sha256: 'b' * 64),
+        DlFile(path: 'c.bin', size: c.length, sha256: 'c' * 64),
+        DlFile(path: 'd.bin', size: d.length, sha256: 'd' * 64),
+      ];
+      final dl1 = ModelDownloader(rootDir: tmp);
+      dl1.upsert(
+        DlTask(
+          id: 'asr',
+          url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
+          sha256: null,
+          totalBytes: a.length + b.length + c.length + d.length,
+        )..files = files,
+      );
+
+      for (final f in [files[0], files[2], files[3]]) {
+        final out = dl1.fileOf('asr', f.path);
+        await out.parent.create(recursive: true);
+        await out.writeAsBytes({'a.bin': a, 'c.bin': c, 'd.bin': d}[f.path]!);
+      }
+      await dl1.partOf('asr', 'b.bin').writeAsBytes(b.sublist(0, 15 * 1024));
+      await File('${tmp.path}/_tasks.json').writeAsString(
+        jsonEncode([
+          {
+            'id': 'asr',
+            'url': 'http://127.0.0.1:1/pkg/manifest.json',
+            'sha256': null,
+            'totalBytes': a.length + b.length + c.length + d.length,
+            'receivedBytes': 4 * 1024,
+            'state': 'downloading',
+            'files': [for (final f in files) f.toJson()],
+          },
+        ]),
+      );
+      await dl1.dispose();
+
+      final dl2 = ModelDownloader(rootDir: tmp);
+      await dl2.restore();
+      final t = dl2.task('asr')!;
+      expect(
+        t.receivedBytes,
+        a.length + 15 * 1024 + c.length + d.length,
+        reason: '乱序完成时不能只数第一个不完整文件之前的字节',
+      );
+      await dl2.dispose();
+    });
+
     test('重启恢复：分片被清掉时回 idle，不假装还有断点', () async {
       final dl1 = ModelDownloader(rootDir: tmp);
       dl1.upsert(

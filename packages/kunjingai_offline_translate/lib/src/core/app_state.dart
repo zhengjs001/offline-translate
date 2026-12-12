@@ -25,7 +25,7 @@ import 'promo_shots.dart';
 import 'screen_awake.dart';
 
 /// 资源包状态（原型 pkgs[k].status: idle / dl / paused / done）。
-enum PkgStatus { idle, downloading, paused, done }
+enum PkgStatus { idle, downloading, paused, verifying, done }
 
 /// 翻译引擎（2026-12-10 起只剩一个）。
 ///
@@ -977,7 +977,7 @@ class AppState extends ChangeNotifier {
       DlState.idle => PkgStatus.idle,
       DlState.downloading => PkgStatus.downloading,
       DlState.paused => PkgStatus.paused,
-      DlState.verifying => PkgStatus.downloading,
+      DlState.verifying => PkgStatus.verifying,
       DlState.done => PkgStatus.done,
       // 引擎已不再产出 failed；留着这个分支只为兼容外部直接写入的旧任务。
       DlState.failed => PkgStatus.paused,
@@ -1467,6 +1467,7 @@ class AppState extends ChangeNotifier {
         case PkgStatus.paused:
           resume(id);
         case PkgStatus.downloading:
+        case PkgStatus.verifying: // 收尾校验中不重复发起下载
         case PkgStatus.done:
         case null:
           break;
