@@ -365,4 +365,17 @@ void main() {
     expect(find.text('暂停'), findsNothing);
     expect(find.text('取消'), findsWidgets);
   });
+
+  testWidgets('资源页：downloading 且 100% 也按收尾显示「校验中…」', (tester) async {
+    // 真机现场：整包收尾期间引擎 state 仍是 downloading、receivedBytes 已到 total，
+    // DlState.verifying 只是逐文件 SHA 的毫秒级瞬态，光靠状态映射抓不到这个窗口。
+    final state = AppState();
+    addTearDown(state.dispose);
+    state.setPkgStatusForTest('asr', PkgStatus.downloading, progress: 100);
+    await _pumpPage(tester, state);
+
+    expect(find.text('校验中…'), findsOneWidget);
+    expect(find.text('暂停'), findsNothing);
+    expect(find.text('取消'), findsWidgets);
+  });
 }

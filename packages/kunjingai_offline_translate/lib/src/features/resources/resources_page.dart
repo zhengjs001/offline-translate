@@ -458,10 +458,20 @@ class _ResourcesPageState extends State<ResourcesPage> {
     }
     if (status == PkgStatus.downloading || status == PkgStatus.paused) {
       final pct = _state.progress(id).round();
+      // 引擎的 DlState.verifying 是**逐文件**瞬态（SHA + rename，毫秒级），
+      // 整包收尾（最后一个文件的 SHA + 解包 + 清旧图）期间 state 仍是 downloading、
+      // receivedBytes 已经等于 total —— 界面就是「100% + 暂停/取消」。
+      // K80 实测这个窗口 30 s ~ 2 min，被用户当成「卡在 100%」（12-12 P10）。
+      // 所以这里按「downloading 且 pct>=100」推断收尾，不能只靠引擎状态。
+      final tail = status == PkgStatus.downloading && pct >= 100;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          PkgProgress(progress: pct / 100, pctText: '$pct%', sizeText: _sizeText(id)),
+          PkgProgress(
+            progress: pct / 100,
+            pctText: tail ? context.t('res.verifying') : '$pct%',
+            sizeText: _sizeText(id),
+          ),
           // 上次被强杀 / 崩溃 / 网络打断：进度不会自己往前，得说清「点了才会继续」。
           // 用户自己按的暂停不出这句 —— 他知道自己在干什么。
           //
@@ -487,23 +497,25 @@ class _ResourcesPageState extends State<ResourcesPage> {
             ),
           const SizedBox(height: 10),
           Row(children: [
-            _Btn(
-              label: status == PkgStatus.downloading ? context.t('res.pause') : context.t('res.resume'),
-              // 原型 L1927/L1979：暂停态继续按钮为 primary 实心。
-              primary: status == PkgStatus.paused,
-              p: p,
-              onTap: () {
-                if (status == PkgStatus.downloading) {
-                  _state.pause(id);
-                } else {
-                  _state.resume(id);
-                  // 点「继续」等于重新开始一轮：把掉网提示的观察窗也重开一次，
-                  // 否则用户回来继续下、网络又断，屏幕上一条提示都不会有。
-                  _startNetWatch();
-                }
-              },
-            ),
-            const SizedBox(width: 8),
+            // 收尾阶段不提供暂停：此时暂停既不会加快校验，还可能打断解包。
+            if (!tail)
+              _Btn(
+                label: status == PkgStatus.downloading ? context.t('res.pause') : context.t('res.resume'),
+                // 原型 L1927/L1979：暂停态继续按钮为 primary 实心。
+                primary: status == PkgStatus.paused,
+                p: p,
+                onTap: () {
+                  if (status == PkgStatus.downloading) {
+                    _state.pause(id);
+                  } else {
+                    _state.resume(id);
+                    // 点「继续」等于重新开始一轮：把掉网提示的观察窗也重开一次，
+                    // 否则用户回来继续下、网络又断，屏幕上一条提示都不会有。
+                    _startNetWatch();
+                  }
+                },
+              ),
+            if (!tail) const SizedBox(width: 8),
             _Btn(label: context.t('res.cancel'), primary: false, p: p, onTap: () => _state.cancelDownload(id)),
           ]),
         ],

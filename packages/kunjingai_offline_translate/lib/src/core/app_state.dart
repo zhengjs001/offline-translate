@@ -1384,9 +1384,9 @@ class AppState extends ChangeNotifier {
   /// 测试专用：直接把某个包推到指定状态，用于精确构造门控场景
   /// （门控依赖「哪个包缺、MT 处于 idle/dl/paused 哪态」，公开 API 只能粗粒度模拟）。
   @visibleForTesting
-  void setPkgStatusForTest(String id, PkgStatus status) {
+  void setPkgStatusForTest(String id, PkgStatus status, {int? progress}) {
     _pkgs[id] = status;
-    _progress[id] = status == PkgStatus.done ? 100 : 0;
+    _progress[id] = progress?.toDouble() ?? (status == PkgStatus.done ? 100.0 : 0.0);
     notifyListeners();
   }
 
