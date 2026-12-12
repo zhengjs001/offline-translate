@@ -38,13 +38,15 @@ void main() {
       final res = req.response;
       if (req.uri.path == '/manifest.json') {
         res.headers.contentType = ContentType.json;
-        res.write(jsonEncode({
-          'packageId': 'asr.qwen3-asr-0.6b',
-          'version': '1.0.0',
-          'files': [
-            {'path': 'big.bin', 'size': payload.length, 'sha256': sha},
-          ],
-        }));
+        res.write(
+          jsonEncode({
+            'packageId': 'asr.qwen3-asr-0.6b',
+            'version': '1.0.0',
+            'files': [
+              {'path': 'big.bin', 'size': payload.length, 'sha256': sha},
+            ],
+          }),
+        );
         await res.close();
         return;
       }
@@ -79,12 +81,14 @@ void main() {
       stallTimeout: const Duration(milliseconds: 300),
       maxRetries: 2,
     );
-    dl.upsert(DlTask(
-      id: 'asr.qwen3-asr-0.6b',
-      url: manifestUri(),
-      sha256: null,
-      totalBytes: 0,
-    ));
+    dl.upsert(
+      DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: manifestUri(),
+        sha256: null,
+        totalBytes: 0,
+      ),
+    );
   });
 
   tearDown(() async {
@@ -117,7 +121,10 @@ void main() {
     final t = dl.task('asr.qwen3-asr-0.6b')!;
     expect(t.state, DlState.done, reason: '断流后应自动重试并完成，错误码=${t.error}');
     expect(fileRequests, greaterThanOrEqualTo(2), reason: '必须重新发起请求');
-    expect(await dl.fileOf('asr.qwen3-asr-0.6b', 'big.bin').length(), payload.length);
+    expect(
+      await dl.fileOf('asr.qwen3-asr-0.6b', 'big.bin').length(),
+      payload.length,
+    );
   });
 
   test('重试耗尽才判失败，错误码标明是断流', () async {
@@ -132,13 +139,15 @@ void main() {
       final res = req.response;
       if (req.uri.path == '/manifest.json') {
         res.headers.contentType = ContentType.json;
-        res.write(jsonEncode({
-          'packageId': 'asr.qwen3-asr-0.6b',
-          'version': '1.0.0',
-          'files': [
-            {'path': 'big.bin', 'size': payload.length, 'sha256': sha},
-          ],
-        }));
+        res.write(
+          jsonEncode({
+            'packageId': 'asr.qwen3-asr-0.6b',
+            'version': '1.0.0',
+            'files': [
+              {'path': 'big.bin', 'size': payload.length, 'sha256': sha},
+            ],
+          }),
+        );
         await res.close();
         return;
       }
@@ -148,23 +157,29 @@ void main() {
       await hang.future;
     });
 
-    stuck.upsert(DlTask(
-      id: 'asr.qwen3-asr-0.6b',
-      url: Uri.parse('http://${server2.address.host}:${server2.port}/manifest.json'),
-      sha256: null,
-      totalBytes: 0,
-    ));
+    stuck.upsert(
+      DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse(
+          'http://${server2.address.host}:${server2.port}/manifest.json',
+        ),
+        sha256: null,
+        totalBytes: 0,
+      ),
+    );
     stuck.start('asr.qwen3-asr-0.6b');
 
     final deadline = DateTime.now().add(const Duration(seconds: 15));
     while (DateTime.now().isBefore(deadline)) {
       final t = stuck.task('asr.qwen3-asr-0.6b')!;
-      if (t.state == DlState.failed || t.state == DlState.done) break;
+      if (t.failedOnce || t.state == DlState.done) break;
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
 
     final t = stuck.task('asr.qwen3-asr-0.6b')!;
-    expect(t.state, DlState.failed);
+    // 重试用尽 = 归位「可续传的 paused」，错误码仍标明是断流。
+    expect(t.state, DlState.paused);
+    expect(t.failedOnce, isTrue);
     expect(t.error, 'stall');
 
     await stuck.dispose();

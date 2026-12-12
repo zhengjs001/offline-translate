@@ -15,9 +15,12 @@ class _TestServer {
   final String sha;
 
   _TestServer._(this.server, this.payload, this.honorRange)
-      : sha = sha256.convert(payload).toString();
+    : sha = sha256.convert(payload).toString();
 
-  static Future<_TestServer> start(List<int> payload, {bool honorRange = true}) async {
+  static Future<_TestServer> start(
+    List<int> payload, {
+    bool honorRange = true,
+  }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final t = _TestServer._(server, payload, honorRange);
     server.listen(t._handle);
@@ -36,7 +39,10 @@ class _TestServer {
       final start = m == null ? 0 : int.parse(m.group(1)!);
       if (start >= payload.length) {
         res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */${payload.length}');
+        res.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes */${payload.length}',
+        );
         res.close();
         return;
       }
@@ -85,11 +91,19 @@ void main() {
     final payload = _randomBytes(300 * 1024);
     final srv = await _TestServer.start(payload);
     final dl = ModelDownloader(rootDir: tmp);
-    dl.upsert(DlTask(id: 'asr', url: srv.uri, sha256: srv.sha, totalBytes: payload.length));
+    dl.upsert(
+      DlTask(
+        id: 'asr',
+        url: srv.uri,
+        sha256: srv.sha,
+        totalBytes: payload.length,
+      ),
+    );
 
     await dl.start('asr');
     // 等待终态
-    final done = await dl.changes.firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
+    final done = await dl.changes
+        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
         .timeout(const Duration(seconds: 15));
 
     expect(done.state, DlState.done);
@@ -117,14 +131,25 @@ void main() {
     final seeded = payload.sublist(0, 80 * 1024);
     await dl.partFor('asr').writeAsBytes(seeded);
 
-    dl.upsert(DlTask(id: 'asr', url: srv.uri, sha256: srv.sha, totalBytes: payload.length));
+    dl.upsert(
+      DlTask(
+        id: 'asr',
+        url: srv.uri,
+        sha256: srv.sha,
+        totalBytes: payload.length,
+      ),
+    );
     await dl.start('asr');
-    final done = await dl.changes.firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
+    final done = await dl.changes
+        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
         .timeout(const Duration(seconds: 15));
 
     expect(done.state, DlState.done, reason: '续传后应完成');
-    expect(srv.rangeHeaders.any((h) => h == 'bytes=${80 * 1024}-'), isTrue,
-        reason: '应从已下载偏移发起 Range 请求');
+    expect(
+      srv.rangeHeaders.any((h) => h == 'bytes=${80 * 1024}-'),
+      isTrue,
+      reason: '应从已下载偏移发起 Range 请求',
+    );
     final bytes = await dl.fileFor('asr').readAsBytes();
     expect(bytes.length, payload.length);
     expect(sha256.convert(bytes).toString(), srv.sha, reason: '续传内容必须与原包一致');
@@ -140,9 +165,17 @@ void main() {
     await tmp.create(recursive: true);
     await dl.partFor('tts').writeAsBytes(payload.sublist(0, 40 * 1024));
 
-    dl.upsert(DlTask(id: 'tts', url: srv.uri, sha256: srv.sha, totalBytes: payload.length));
+    dl.upsert(
+      DlTask(
+        id: 'tts',
+        url: srv.uri,
+        sha256: srv.sha,
+        totalBytes: payload.length,
+      ),
+    );
     await dl.start('tts');
-    final done = await dl.changes.firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
+    final done = await dl.changes
+        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
         .timeout(const Duration(seconds: 15));
 
     expect(done.state, DlState.done);
@@ -153,17 +186,29 @@ void main() {
     await srv.stop();
   });
 
-  test('SHA256 不符：失败、不留最终文件、清掉 .part', () async {
+  test('SHA256 不符：归位可续传的 paused，不留最终文件、清掉 .part', () async {
     final payload = _randomBytes(64 * 1024);
     final srv = await _TestServer.start(payload);
     final dl = ModelDownloader(rootDir: tmp);
-    dl.upsert(DlTask(id: 'mt', url: srv.uri, sha256: 'deadbeef' * 8, totalBytes: payload.length));
+    dl.upsert(
+      DlTask(
+        id: 'mt',
+        url: srv.uri,
+        sha256: 'deadbeef' * 8,
+        totalBytes: payload.length,
+      ),
+    );
 
     await dl.start('mt');
-    final end = await dl.changes.firstWhere((t) => t.state == DlState.failed || t.state == DlState.done)
+    // 23 号问题 A：失败不再落到 `failed`（那会被 UI 映射成 idle、
+    // 卡片退回「下载」按钮、进度条消失）。改成 paused + failedOnce，
+    // 字节与「继续」都留着。
+    final end = await dl.changes
+        .firstWhere((t) => t.failedOnce || t.state == DlState.done)
         .timeout(const Duration(seconds: 15));
 
-    expect(end.state, DlState.failed);
+    expect(end.state, DlState.paused);
+    expect(end.failedOnce, isTrue);
     expect(end.error, 'sha');
     expect(await dl.fileFor('mt').exists(), isFalse, reason: '校验失败不得落最终文件');
     expect(await dl.partFor('mt').exists(), isFalse, reason: '校验失败应清理临时分片');
@@ -177,11 +222,26 @@ void main() {
     final srv = await _TestServer.start(payload);
 
     final dl1 = ModelDownloader(rootDir: tmp);
-    dl1.upsert(DlTask(id: 'asr', url: srv.uri, sha256: srv.sha, totalBytes: payload.length));
-    dl1.upsert(DlTask(id: 'tts', url: srv.uri, sha256: srv.sha, totalBytes: payload.length));
+    dl1.upsert(
+      DlTask(
+        id: 'asr',
+        url: srv.uri,
+        sha256: srv.sha,
+        totalBytes: payload.length,
+      ),
+    );
+    dl1.upsert(
+      DlTask(
+        id: 'tts',
+        url: srv.uri,
+        sha256: srv.sha,
+        totalBytes: payload.length,
+      ),
+    );
     // 模拟写入后进程被杀：asr 标记 downloading、tts 标记 paused
     await dl1.start('asr');
-    await dl1.changes.firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
+    await dl1.changes
+        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
         .timeout(const Duration(seconds: 15));
     // 手动制造一个「下载中」状态文件
     await dl1.dispose();
@@ -198,19 +258,21 @@ void main() {
 
   test('升级保护：持久化里的旧源 URL 不得覆盖 index upsert 的新源', () async {
     // 旧版本残留：开发期 PKG_BASE_URL 指向的本地测试服务。
-    await File('${tmp.path}/_tasks.json').writeAsString(jsonEncode([
-      {
-        'id': 'asr',
-        'url': 'http://192.168.0.71:8080/packages/asr/1.0.0/manifest.json',
-        'sha256': null,
-        'totalBytes': 123,
-        'receivedBytes': 60,
-        'state': 'paused',
-        'files': [
-          {'path': 'part-0.bin', 'size': 123, 'sha256': 'a' * 64},
-        ],
-      }
-    ]));
+    await File('${tmp.path}/_tasks.json').writeAsString(
+      jsonEncode([
+        {
+          'id': 'asr',
+          'url': 'http://192.168.0.71:8080/packages/asr/1.0.0/manifest.json',
+          'sha256': null,
+          'totalBytes': 123,
+          'receivedBytes': 60,
+          'state': 'paused',
+          'files': [
+            {'path': 'part-0.bin', 'size': 123, 'sha256': 'a' * 64},
+          ],
+        },
+      ]),
+    );
 
     // 新版本启动顺序：先 upsert 当前 index 的魔搭源，再 restore。
     final dl = ModelDownloader(rootDir: tmp);
@@ -221,8 +283,7 @@ void main() {
     await dl.restore();
 
     final t = dl.task('asr')!;
-    expect(t.url, newUri,
-        reason: '升级后必须走新源，不能被旧 url 覆盖到 192.168.x.x');
+    expect(t.url, newUri, reason: '升级后必须走新源，不能被旧 url 覆盖到 192.168.x.x');
     expect(t.state, DlState.idle, reason: '源变了就丢弃旧运行态，下次从新源拉 manifest');
     expect(t.receivedBytes, 0);
 
@@ -240,17 +301,36 @@ void main() {
 
       final dl = ModelDownloader(rootDir: tmp);
       // index 里的 totalBytes 是预估（故意给错），真值应来自 manifest。
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 999999));
+      dl.upsert(
+        DlTask(
+          id: 'asr',
+          url: srv.manifestUri,
+          sha256: null,
+          totalBytes: 999999,
+        ),
+      );
       await dl.start('asr');
       final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
 
-      expect(t.totalBytes, a.length + b.length, reason: 'totalBytes 应被 manifest 修正');
+      expect(
+        t.totalBytes,
+        a.length + b.length,
+        reason: 'totalBytes 应被 manifest 修正',
+      );
       expect(t.receivedBytes, t.totalBytes);
       expect(t.progress, 1.0);
       expect(await dl.fileOf('asr', 'a.bin').exists(), isTrue);
-      expect(await dl.fileOf('asr', 'sub/b.bin').exists(), isTrue, reason: 'manifest 里的子目录要保留');
+      expect(
+        await dl.fileOf('asr', 'sub/b.bin').exists(),
+        isTrue,
+        reason: 'manifest 里的子目录要保留',
+      );
       expect(await dl.fileOf('asr', 'a.bin').length(), a.length);
-      expect(await dl.partOf('asr', 'a.bin').exists(), isFalse, reason: '完成后 .part 应消失');
+      expect(
+        await dl.partOf('asr', 'a.bin').exists(),
+        isFalse,
+        reason: '完成后 .part 应消失',
+      );
 
       await dl.dispose();
       await srv.stop();
@@ -262,17 +342,26 @@ void main() {
       final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       // 预置 a.bin 的前 40000 字节（模拟上次中断）
       await dl.dirFor('asr').create(recursive: true);
       final part = dl.partOf('asr', 'a.bin');
       await part.writeAsBytes(a.sublist(0, 40000));
 
       await dl.start('asr');
-      await _waitFor(dl, 'asr', (x) => x.state == DlState.done || x.state == DlState.failed);
+      await _waitFor(
+        dl,
+        'asr',
+        (x) => x.state == DlState.done || x.state == DlState.failed,
+      );
 
-      expect(srv.rangesFor('pkg/a.bin'), contains('bytes=40000-'),
-          reason: '应从断点续传，而不是从头下');
+      expect(
+        srv.rangesFor('pkg/a.bin'),
+        contains('bytes=40000-'),
+        reason: '应从断点续传，而不是从头下',
+      );
       expect(await dl.fileOf('asr', 'a.bin').length(), a.length);
 
       await dl.dispose();
@@ -291,7 +380,9 @@ void main() {
       });
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       final dir = dl.dirFor('mt');
       await dir.create(recursive: true);
       // 上一次 int8g 留下的图与权重，外加两个必须保住的文件
@@ -303,36 +394,66 @@ void main() {
       await dl.start('mt');
       await _waitFor(dl, 'mt', (x) => x.state == DlState.done);
 
-      expect(await File('${dir.path}/model_int8.onnx').exists(), isFalse,
-          reason: '旧变体的图要删');
-      expect(await File('${dir.path}/model_int8.onnx.data').exists(), isFalse,
-          reason: '旧变体的权重要删');
+      expect(
+        await File('${dir.path}/model_int8.onnx').exists(),
+        isFalse,
+        reason: '旧变体的图要删',
+      );
+      expect(
+        await File('${dir.path}/model_int8.onnx.data').exists(),
+        isFalse,
+        reason: '旧变体的权重要删',
+      );
       expect(await File('${dir.path}/model_int4.onnx').exists(), isTrue);
       expect(await File('${dir.path}/model_int4.onnx.data').exists(), isTrue);
-      expect(await File('${dir.path}/_unpacked.json').exists(), isTrue,
-          reason: '解压清单不属于变体，必须保留');
-      expect(await File('${dir.path}/notes.txt').exists(), isTrue,
-          reason: '清单外的其它文件一律不碰，避免将来新增辅助文件被误删');
+      expect(
+        await File('${dir.path}/_unpacked.json').exists(),
+        isTrue,
+        reason: '解压清单不属于变体，必须保留',
+      );
+      expect(
+        await File('${dir.path}/notes.txt').exists(),
+        isTrue,
+        reason: '清单外的其它文件一律不碰，避免将来新增辅助文件被误删',
+      );
 
       await dl.dispose();
       await srv.stop();
     });
 
-    test('单个文件 SHA 不符：整包 failed，只回滚该文件，已完成文件保留', () async {
+    test('单个文件 SHA 不符：整包归位 paused（可续），只回滚该文件，已完成文件保留', () async {
       final a = _randomBytes(40 * 1024);
       final b = _randomBytes(40 * 1024);
       // b 的内容被服务端篡改，manifest 里的 sha256 仍是正确的 → 校验必失败
-      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b}, corrupt: 'sub/b.bin');
+      final srv = await _MultiServer.start({
+        'a.bin': a,
+        'sub/b.bin': b,
+      }, corrupt: 'sub/b.bin');
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('asr');
-      final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.failed);
+      final t = await _waitFor(dl, 'asr', (x) => x.failedOnce);
 
+      expect(
+        t.state,
+        DlState.paused,
+        reason: '失败要归位可续传的 paused，而不是 failed→idle',
+      );
       expect(t.error, 'sha');
-      expect(await dl.fileOf('asr', 'a.bin').exists(), isTrue, reason: '已校验通过的文件不应被回滚');
+      expect(
+        await dl.fileOf('asr', 'a.bin').exists(),
+        isTrue,
+        reason: '已校验通过的文件不应被回滚',
+      );
       expect(await dl.fileOf('asr', 'sub/b.bin').exists(), isFalse);
-      expect(await dl.partOf('asr', 'sub/b.bin').exists(), isFalse, reason: '坏分片要清掉');
+      expect(
+        await dl.partOf('asr', 'sub/b.bin').exists(),
+        isFalse,
+        reason: '坏分片要清掉',
+      );
       expect(t.receivedBytes, a.length, reason: '进度应回退到已完成部分');
 
       await dl.dispose();
@@ -340,11 +461,16 @@ void main() {
     });
 
     test('manifest 404：失败码可定位，不静默当空包', () async {
-      final srv = await _MultiServer.start({'a.bin': _randomBytes(1024)}, manifestOk: false);
+      final srv = await _MultiServer.start({
+        'a.bin': _randomBytes(1024),
+      }, manifestOk: false);
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('asr');
-      final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.failed);
+      final t = await _waitFor(dl, 'asr', (x) => x.failedOnce);
+      expect(t.state, DlState.paused);
       expect(t.error, 'manifest_http_404');
 
       await dl.dispose();
@@ -357,12 +483,18 @@ void main() {
       final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.fileOf('asr', 'sub/b.bin').parent.create(recursive: true);
       await dl.fileOf('asr', 'a.bin').writeAsBytes(a); // 上一个文件已下完
 
       await dl.start('asr');
-      await _waitFor(dl, 'asr', (x) => x.state == DlState.done || x.state == DlState.failed);
+      await _waitFor(
+        dl,
+        'asr',
+        (x) => x.state == DlState.done || x.state == DlState.failed,
+      );
 
       expect(srv.rangesFor('pkg/a.bin'), isEmpty, reason: '已完整的文件不应再发请求');
       expect(srv.rangesFor('pkg/sub/b.bin'), isNotEmpty);
@@ -380,10 +512,15 @@ void main() {
     test('同尺寸换内容：浅校验也要比 SHA256（小文件）', () async {
       final voice = _randomBytes(200 * 1024);
       final model = _randomBytes(300 * 1024);
-      final srv = await _MultiServer.start({'voice.npy': voice, 'model.onnx': model});
+      final srv = await _MultiServer.start({
+        'voice.npy': voice,
+        'model.onnx': model,
+      });
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'tts', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'tts', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('tts');
       await _waitFor(dl, 'tts', (x) => x.state == DlState.done);
 
@@ -392,8 +529,11 @@ void main() {
       // 同样长度、不同内容（随机字节同长度会撞种子，必须倒序）
       srv.swap('voice.npy', voice.reversed.toList());
 
-      expect(await dl.verify('tts', deep: false), PackageIntegrity.damaged,
-          reason: '尺寸没变、内容变了，浅校验必须发现');
+      expect(
+        await dl.verify('tts', deep: false),
+        PackageIntegrity.damaged,
+        reason: '尺寸没变、内容变了，浅校验必须发现',
+      );
 
       await dl.dispose();
       await srv.stop();
@@ -402,10 +542,15 @@ void main() {
     test('同尺寸换内容：点下载只补变化的那一个文件', () async {
       final voice = _randomBytes(200 * 1024);
       final model = _randomBytes(300 * 1024);
-      final srv = await _MultiServer.start({'voice.npy': voice, 'model.onnx': model});
+      final srv = await _MultiServer.start({
+        'voice.npy': voice,
+        'model.onnx': model,
+      });
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'tts', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'tts', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('tts');
       await _waitFor(dl, 'tts', (x) => x.state == DlState.done);
 
@@ -420,8 +565,11 @@ void main() {
       await dl.start('tts');
       await _waitFor(dl, 'tts', (x) => x.state == DlState.done);
 
-      expect(srv.rangesFor('pkg/model.onnx'), isEmpty,
-          reason: '没变的模型不应重下 —— 用户只该付 512 KB');
+      expect(
+        srv.rangesFor('pkg/model.onnx'),
+        isEmpty,
+        reason: '没变的模型不应重下 —— 用户只该付 512 KB',
+      );
       expect(srv.rangesFor('pkg/voice.npy'), isNotEmpty, reason: '变化的音色必须重下');
       expect(await dl.fileOf('tts', 'voice.npy').readAsBytes(), voice2);
 
@@ -440,7 +588,9 @@ void main() {
       final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('asr');
       await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
 
@@ -448,8 +598,11 @@ void main() {
 
       // 模拟「旧包里没有新清单里的那个文件」。
       await dl.fileOf('asr', 'sub/b.bin').delete();
-      expect(await dl.verify('asr', deep: false), PackageIntegrity.missing,
-          reason: '缺文件是最常见的坏态，浅校验必须查得出来');
+      expect(
+        await dl.verify('asr', deep: false),
+        PackageIntegrity.missing,
+        reason: '缺文件是最常见的坏态，浅校验必须查得出来',
+      );
 
       await dl.dispose();
       await srv.stop();
@@ -462,7 +615,9 @@ void main() {
       final srv = await _MultiServer.start({'a.bin': a});
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('asr');
       await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
 
@@ -472,10 +627,16 @@ void main() {
       final f = dl.fileOf('asr', 'a.bin');
       await f.writeAsBytes(a.reversed.toList());
 
-      expect(await dl.verify('asr', deep: false), PackageIntegrity.ok,
-          reason: '2 MB 已超过 inlineHashLimit，浅校验不放哈希，避免启动卡十几秒');
-      expect(await dl.verify('asr'), PackageIntegrity.damaged,
-          reason: '用户主动点「检查更新」走深校验，必须查得出来');
+      expect(
+        await dl.verify('asr', deep: false),
+        PackageIntegrity.ok,
+        reason: '2 MB 已超过 inlineHashLimit，浅校验不放哈希，避免启动卡十几秒',
+      );
+      expect(
+        await dl.verify('asr'),
+        PackageIntegrity.damaged,
+        reason: '用户主动点「检查更新」走深校验，必须查得出来',
+      );
 
       await dl.dispose();
       await srv.stop();
@@ -487,7 +648,9 @@ void main() {
       final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
 
       final dl = ModelDownloader(rootDir: tmp);
-      dl.upsert(DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0));
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
       await dl.start('asr');
       await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
 
@@ -496,10 +659,16 @@ void main() {
 
       final t = dl.task('asr')!;
       expect(t.state, DlState.idle);
-      expect(await dl.fileOf('asr', 'a.bin').exists(), isTrue,
-          reason: 'invalidate 不删文件，完好的文件要留给续传跳过');
-      expect(await dl.verify('asr', deep: false), PackageIntegrity.unknown,
-          reason: '只有 done 态才谈得上校验');
+      expect(
+        await dl.fileOf('asr', 'a.bin').exists(),
+        isTrue,
+        reason: 'invalidate 不删文件，完好的文件要留给续传跳过',
+      );
+      expect(
+        await dl.verify('asr', deep: false),
+        PackageIntegrity.unknown,
+        reason: '只有 done 态才谈得上校验',
+      );
 
       // 首轮整包下载时 a.bin 是一条无 Range 的完整请求；这里只关心「补下载」阶段
       // 有没有再碰它，所以记下基线比增量。
@@ -508,8 +677,7 @@ void main() {
       // 关键：done 态下 start() 会直接 return，不 invalidate 就「按钮点了没反应」。
       await dl.start('asr');
       await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
-      expect(srv.rangesFor('pkg/a.bin').length, beforeA,
-          reason: '完好的文件不该重下');
+      expect(srv.rangesFor('pkg/a.bin').length, beforeA, reason: '完好的文件不该重下');
       expect(srv.rangesFor('pkg/sub/b.bin'), isNotEmpty, reason: '只补缺的那个');
 
       await dl.dispose();
@@ -520,68 +688,79 @@ void main() {
       final a = _randomBytes(40 * 1024);
       final b = _randomBytes(60 * 1024);
       final dl1 = ModelDownloader(rootDir: tmp);
-      final task = DlTask(
-        id: 'asr',
-        url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
-        sha256: null,
-        totalBytes: 0,
-      )..files = [
-          DlFile(path: 'a.bin', size: a.length, sha256: 'a' * 64),
-          DlFile(path: 'b.bin', size: b.length, sha256: 'b' * 64),
-        ];
+      final task =
+          DlTask(
+              id: 'asr',
+              url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
+              sha256: null,
+              totalBytes: 0,
+            )
+            ..files = [
+              DlFile(path: 'a.bin', size: a.length, sha256: 'a' * 64),
+              DlFile(path: 'b.bin', size: b.length, sha256: 'b' * 64),
+            ];
       dl1.upsert(task);
 
       // 磁盘现场：a.bin 已完成，b.bin 只写了 15KB；状态文件却只记了 4KB。
       await dl1.fileOf('asr', 'a.bin').parent.create(recursive: true);
       await dl1.fileOf('asr', 'a.bin').writeAsBytes(a);
       await dl1.partOf('asr', 'b.bin').writeAsBytes(b.sublist(0, 15 * 1024));
-      await File('${tmp.path}/_tasks.json').writeAsString(jsonEncode([
-        {
-          'id': 'asr',
-          'url': 'http://127.0.0.1:1/pkg/manifest.json',
-          'sha256': null,
-          'totalBytes': a.length + b.length,
-          'receivedBytes': 4 * 1024,
-          'state': 'downloading',
-          'files': [
-            {'path': 'a.bin', 'size': a.length, 'sha256': 'a' * 64},
-            {'path': 'b.bin', 'size': b.length, 'sha256': 'b' * 64},
-          ],
-        }
-      ]));
+      await File('${tmp.path}/_tasks.json').writeAsString(
+        jsonEncode([
+          {
+            'id': 'asr',
+            'url': 'http://127.0.0.1:1/pkg/manifest.json',
+            'sha256': null,
+            'totalBytes': a.length + b.length,
+            'receivedBytes': 4 * 1024,
+            'state': 'downloading',
+            'files': [
+              {'path': 'a.bin', 'size': a.length, 'sha256': 'a' * 64},
+              {'path': 'b.bin', 'size': b.length, 'sha256': 'b' * 64},
+            ],
+          },
+        ]),
+      );
       await dl1.dispose();
 
       final dl2 = ModelDownloader(rootDir: tmp);
       await dl2.restore();
       final t = dl2.task('asr')!;
       expect(t.state, DlState.paused, reason: '被杀的活跃任务应可续传，不是从头再来');
-      expect(t.receivedBytes, a.length + 15 * 1024,
-          reason: '进度应等于磁盘上已落盘字节（完成文件 + 当前分片）');
+      expect(
+        t.receivedBytes,
+        a.length + 15 * 1024,
+        reason: '进度应等于磁盘上已落盘字节（完成文件 + 当前分片）',
+      );
 
       await dl2.dispose();
     });
 
     test('重启恢复：分片被清掉时回 idle，不假装还有断点', () async {
       final dl1 = ModelDownloader(rootDir: tmp);
-      dl1.upsert(DlTask(
-        id: 'asr',
-        url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
-        sha256: null,
-        totalBytes: 100,
-      )..files = [DlFile(path: 'a.bin', size: 100, sha256: 'a' * 64)]);
-      await File('${tmp.path}/_tasks.json').writeAsString(jsonEncode([
-        {
-          'id': 'asr',
-          'url': 'http://127.0.0.1:1/pkg/manifest.json',
-          'sha256': null,
-          'totalBytes': 100,
-          'receivedBytes': 60,
-          'state': 'paused',
-          'files': [
-            {'path': 'a.bin', 'size': 100, 'sha256': 'a' * 64},
-          ],
-        }
-      ]));
+      dl1.upsert(
+        DlTask(
+          id: 'asr',
+          url: Uri.parse('http://127.0.0.1:1/pkg/manifest.json'),
+          sha256: null,
+          totalBytes: 100,
+        )..files = [DlFile(path: 'a.bin', size: 100, sha256: 'a' * 64)],
+      );
+      await File('${tmp.path}/_tasks.json').writeAsString(
+        jsonEncode([
+          {
+            'id': 'asr',
+            'url': 'http://127.0.0.1:1/pkg/manifest.json',
+            'sha256': null,
+            'totalBytes': 100,
+            'receivedBytes': 60,
+            'state': 'paused',
+            'files': [
+              {'path': 'a.bin', 'size': 100, 'sha256': 'a' * 64},
+            ],
+          },
+        ]),
+      );
       await dl1.dispose();
 
       final dl2 = ModelDownloader(rootDir: tmp);
@@ -597,8 +776,10 @@ void main() {
 /// 多文件包测试服务：`/pkg/manifest.json` + `/pkg/<path>`，支持 Range。
 class _MultiServer {
   final HttpServer server;
+
   /// 真实字节：路径 → 内容
   final Map<String, List<int>> files;
+
   /// manifest 里声明的 sha256（按真实内容算，不随 corrupt 变化）
   final Map<String, String> shas = {};
   final String? corrupt;
@@ -621,7 +802,8 @@ class _MultiServer {
     return _MultiServer._(server, files, corrupt, manifestOk);
   }
 
-  Uri get manifestUri => Uri.parse('http://127.0.0.1:${server.port}/pkg/manifest.json');
+  Uri get manifestUri =>
+      Uri.parse('http://127.0.0.1:${server.port}/pkg/manifest.json');
 
   /// 服务端换文件（内容与 sha256 一起换），用来模拟「同尺寸换音色」这类更新。
   void swap(String path, List<int> bytes) {
@@ -636,7 +818,9 @@ class _MultiServer {
   Future<void> stop() => server.close(force: true);
 
   void _handle(HttpRequest req) {
-    final path = req.uri.path.startsWith('/') ? req.uri.path.substring(1) : req.uri.path;
+    final path = req.uri.path.startsWith('/')
+        ? req.uri.path.substring(1)
+        : req.uri.path;
     final res = req.response;
 
     if (path == 'pkg/manifest.json') {
@@ -680,7 +864,10 @@ class _MultiServer {
       final start = m == null ? 0 : int.parse(m.group(1)!);
       if (start >= payload.length) {
         res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
-        res.headers.set(HttpHeaders.contentRangeHeader, 'bytes */${payload.length}');
+        res.headers.set(
+          HttpHeaders.contentRangeHeader,
+          'bytes */${payload.length}',
+        );
         res.close();
         return;
       }
@@ -716,5 +903,7 @@ Future<DlTask> _waitFor(
     if (t != null && cond(t)) return t;
     await Future<void>.delayed(const Duration(milliseconds: 15));
   }
-  throw StateError('等待 $id 超时，当前状态：${dl.task(id)?.state} / ${dl.task(id)?.error}');
+  throw StateError(
+    '等待 $id 超时，当前状态：${dl.task(id)?.state} / ${dl.task(id)?.error}',
+  );
 }

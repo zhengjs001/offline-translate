@@ -24,11 +24,11 @@ void main() {
     calls.clear();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
-      calls.add(call);
-      if (call.method == 'online') return true;
-      if (call.method == 'totalRamMb') return 8000;
-      return null;
-    });
+          calls.add(call);
+          if (call.method == 'online') return true;
+          if (call.method == 'totalRamMb') return 8000;
+          return null;
+        });
   });
 
   tearDown(() {
@@ -51,8 +51,8 @@ void main() {
     test('通道异常时返回 null（放行，不锁死下载）', () async {
       TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
           .setMockMethodCallHandler(channel, (call) async {
-        throw PlatformException(code: 'NO_IMPL');
-      });
+            throw PlatformException(code: 'NO_IMPL');
+          });
       expect(await NetworkProbe.isOnline(), isNull);
     });
   });
@@ -88,7 +88,8 @@ void main() {
         url: Uri.parse('https://modelscope.cn/x'),
         sha256: null,
         totalBytes: 0,
-        state: DlState.failed,
+        state: DlState.paused,
+        failedOnce: true,
         error: 'io',
       );
       dl.emit(task);
@@ -97,7 +98,12 @@ void main() {
       expect(state.failureSeq, 1);
       expect(state.lastDownloadFailure, 'io');
       expect(state.lastDownloadFailureId, 'asr');
-      expect(state.status('asr'), PkgStatus.idle, reason: '失败仍回 idle，但提示已记录');
+      // 23 号问题 A：失败归位成 paused（保留进度 + 继续按钮），不再是 idle。
+      expect(
+        state.status('asr'),
+        PkgStatus.paused,
+        reason: '失败要停在 paused，卡片才会留住进度条与「继续」',
+      );
 
       // 同一失败再次 emit（多文件包逐文件失败）不应重复弹。
       dl.emit(task);
@@ -124,17 +130,23 @@ void main() {
       await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
 
       state.startDownload('asr');
-      dl.emit(DlTask(
-        id: 'asr.qwen3-asr-0.6b',
-        url: Uri.parse('https://modelscope.cn/x'),
-        sha256: null,
-        totalBytes: 0,
-        state: DlState.failed, // error 为 null
-      ));
+      dl.emit(
+        DlTask(
+          id: 'asr.qwen3-asr-0.6b',
+          url: Uri.parse('https://modelscope.cn/x'),
+          sha256: null,
+          totalBytes: 0,
+          state: DlState.paused, // error 为 null
+          failedOnce: true,
+        ),
+      );
       await pumpEventQueue();
 
-      expect(state.lastDownloadFailure, 'internal',
-          reason: '引擎没给错误码时不能默认 io，否则会被说成「当前无网络」');
+      expect(
+        state.lastDownloadFailure,
+        'internal',
+        reason: '引擎没给错误码时不能默认 io，否则会被说成「当前无网络」',
+      );
       state.dispose();
     });
 
@@ -152,7 +164,8 @@ void main() {
         url: Uri.parse('https://modelscope.cn/x'),
         sha256: null,
         totalBytes: 0,
-        state: DlState.failed,
+        state: DlState.paused,
+        failedOnce: true,
         error: 'io',
       );
 
@@ -172,21 +185,25 @@ void main() {
       state.dispose();
     });
 
-    test('attachDownloader 恢复的旧 failed 态不触发提示（_failureArmed 默认 false）', () async {
-      final state = AppState();
-      dl.seed = DlTask(
-        id: 'asr.qwen3-asr-0.6b',
-        url: Uri.parse('https://modelscope.cn/x'),
-        sha256: null,
-        totalBytes: 0,
-        state: DlState.failed,
-        error: 'io',
-      );
-      await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
+    test(
+      'attachDownloader 恢复的旧 failed 态不触发提示（_failureArmed 默认 false）',
+      () async {
+        final state = AppState();
+        dl.seed = DlTask(
+          id: 'asr.qwen3-asr-0.6b',
+          url: Uri.parse('https://modelscope.cn/x'),
+          sha256: null,
+          totalBytes: 0,
+          state: DlState.paused,
+          failedOnce: true,
+          error: 'io',
+        );
+        await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
 
-      expect(state.failureSeq, 0, reason: '启动恢复的历史失败不该弹提示');
-      state.dispose();
-    });
+        expect(state.failureSeq, 0, reason: '启动恢复的历史失败不该弹提示');
+        state.dispose();
+      },
+    );
   });
 
   testWidgets('下载中途引擎 failed → 资源页弹「下载失败」提示', (tester) async {
@@ -211,38 +228,50 @@ void main() {
     await state.attachDownloader(dl, idMap: {'asr': 'asr.qwen3-asr-0.6b'});
     addTearDown(state.dispose);
 
-    await tester.pumpWidget(AppScope(
-      state: state,
-      child: MaterialApp(
-        theme: AppTheme.light,
-        locale: const Locale('zh'),
-        supportedLocales: AppStrings.supportedLocales,
-        localizationsDelegates: const [
-          AppStringsDelegate(),
-          GlobalMaterialLocalizations.delegate,
-          GlobalWidgetsLocalizations.delegate,
-          GlobalCupertinoLocalizations.delegate,
-        ],
-        home: ResourcesPage(engine: _NoopEngine()),
+    await tester.pumpWidget(
+      AppScope(
+        state: state,
+        child: MaterialApp(
+          theme: AppTheme.light,
+          locale: const Locale('zh'),
+          supportedLocales: AppStrings.supportedLocales,
+          localizationsDelegates: const [
+            AppStringsDelegate(),
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: ResourcesPage(engine: _NoopEngine()),
+        ),
       ),
-    ));
+    );
     await tester.pumpAndSettle();
 
     // 模拟真实链路：用户点下载 → 引擎中途 io 失败。
     state.startDownload('asr');
-    dl.emit(DlTask(
-      id: 'asr.qwen3-asr-0.6b',
-      url: Uri.parse('https://modelscope.cn/x'),
-      sha256: null,
-      totalBytes: 0,
-      state: DlState.failed,
-      error: 'io',
-    ));
-    await tester.pump();
-    await tester.pump();
+    dl.emit(
+      DlTask(
+        id: 'asr.qwen3-asr-0.6b',
+        url: Uri.parse('https://modelscope.cn/x'),
+        sha256: null,
+        totalBytes: 0,
+        state: DlState.paused,
+        failedOnce: true,
+        error: 'io',
+      ),
+    );
+    await tester.pump(); // 处理流事件
+    await tester.pump(); // rebuild → 触发提示
+    await tester.pump(); // 探测完成（async）
+    await tester.pump(); // Overlay 渲染出文字
 
-    expect(find.textContaining('当前无网络'), findsOneWidget,
-        reason: '断网失败要弹有可读原因的提示，不能静默回 idle');
+    // 信号满格时不许说「无网络」（探测为 true）：网络类失败一律说「网络不稳定」。
+    expect(
+      find.textContaining('网络不稳定'),
+      findsOneWidget,
+      reason: '探测到有网时只能说网络不稳定，不能说用户没网',
+    );
+    expect(find.textContaining('当前无网络'), findsNothing);
     await tester.pump(const Duration(seconds: 2)); // 等 toast 的 1.8s timer 结束
   });
 
@@ -271,21 +300,23 @@ void main() {
     // 注意：这里不能用 pumpEventQueue() —— testWidgets 跑在假时钟里，
     // 它内部靠 Future.delayed(Duration.zero) 转圈，不 pump 就永远不会推进（会挂死）。
     Future<void> mount() async {
-      await tester.pumpWidget(AppScope(
-        state: state,
-        child: MaterialApp(
-          theme: AppTheme.light,
-          locale: const Locale('zh'),
-          supportedLocales: AppStrings.supportedLocales,
-          localizationsDelegates: const [
-            AppStringsDelegate(),
-            GlobalMaterialLocalizations.delegate,
-            GlobalWidgetsLocalizations.delegate,
-            GlobalCupertinoLocalizations.delegate,
-          ],
-          home: ResourcesPage(engine: _NoopEngine()),
+      await tester.pumpWidget(
+        AppScope(
+          state: state,
+          child: MaterialApp(
+            theme: AppTheme.light,
+            locale: const Locale('zh'),
+            supportedLocales: AppStrings.supportedLocales,
+            localizationsDelegates: const [
+              AppStringsDelegate(),
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            home: ResourcesPage(engine: _NoopEngine()),
+          ),
         ),
-      ));
+      );
       await tester.pump();
       await tester.pump();
     }
@@ -295,7 +326,8 @@ void main() {
       url: Uri.parse('https://modelscope.cn/x'),
       sha256: null,
       totalBytes: 0,
-      state: DlState.failed,
+      state: DlState.paused,
+      failedOnce: true,
       error: 'io',
     );
 
@@ -303,11 +335,16 @@ void main() {
     await mount();
     state.startDownload('asr');
     dl.emit(failed);
-    await tester.pump();
-    await tester.pump();
+    await tester.pump(); // 处理流事件
+    await tester.pump(); // rebuild → 触发提示
+    await tester.pump(); // 探测完成（async）
+    await tester.pump(); // Overlay 渲染出文字
 
-    expect(find.textContaining('当前无网络'), findsOneWidget,
-        reason: '第一次失败要把原因告诉用户');
+    expect(
+      find.textContaining('网络不稳定'),
+      findsOneWidget,
+      reason: '第一次失败要把原因告诉用户',
+    );
     expect(state.failureSeq, 0, reason: '弹完即消费');
     await tester.pump(const Duration(seconds: 3)); // toast 自散，别把残留算到下一屏
 
@@ -316,8 +353,11 @@ void main() {
     await tester.pump();
     await mount();
 
-    expect(find.textContaining('当前无网络'), findsNothing,
-        reason: '同一次历史失败不得每次进页面都弹');
+    expect(
+      find.textContaining('网络不稳定'),
+      findsNothing,
+      reason: '同一次历史失败不得每次进页面都弹',
+    );
     await tester.pump(const Duration(seconds: 3));
   });
 }
@@ -328,12 +368,16 @@ class _NoopEngine implements TranslatorEngine {
   @override
   Future<bool> isModelDownloaded(String targetLang) async => false;
   @override
-  Future<ModelDownloadOutcome> downloadModel(String targetLang, {bool force = false}) async =>
-      ModelDownloadOutcome.unsupported;
+  Future<ModelDownloadOutcome> downloadModel(
+    String targetLang, {
+    bool force = false,
+  }) async => ModelDownloadOutcome.unsupported;
   @override
-  Future<TranslateResult> translate(String text,
-          {required String sourceLang, required String targetLang}) async =>
-      const TranslateResult.fail(TranslateFailure.unknown);
+  Future<TranslateResult> translate(
+    String text, {
+    required String sourceLang,
+    required String targetLang,
+  }) async => const TranslateResult.fail(TranslateFailure.unknown);
   @override
   Future<void> dispose() async {}
 }

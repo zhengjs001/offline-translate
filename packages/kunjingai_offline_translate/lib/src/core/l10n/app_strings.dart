@@ -187,6 +187,12 @@ class AppStrings {
     'res.downloadFailed': '下载失败：{x}，请检查网络后重试',
     'res.paused': '已暂停',
     'res.interrupted': '上次中断（已下 {pct}%），点继续',
+    // 重试用尽归位后的文案。刻意**不归因到「你没网」**：错误码只能说明
+    // 「这次请求失败了」，说「网络不稳定」永远不会错，而说「无网络」在信号
+    // 满格时会被用户当场反驳（23 号问题 A）。只在探测确实 false 时才说无网。
+    'res.dlNetFlaky': '网络不稳定，已下 {pct}%，请继续下载',
+    'res.dlPausedNet': '网络不稳定，下载已暂停，点「继续」可接着下',
+    'res.dlPausedOther': '下载已暂停：{x}，点「继续」可重试',
     'res.pause': '暂停',
     'res.resume': '继续',
     'res.cancel': '取消',
@@ -592,6 +598,9 @@ class AppStrings {
     'res.downloadFailed': 'Download failed: {x}. Check your network and retry',
     'res.paused': 'Paused',
     'res.interrupted': 'Interrupted at {pct}% — tap Continue',
+    'res.dlNetFlaky': 'Network unstable — {pct}% downloaded. Tap Continue.',
+    'res.dlPausedNet': 'Network unstable. Download paused — tap Continue.',
+    'res.dlPausedOther': 'Download paused: {x}. Tap Continue to retry.',
     'res.pause': 'Pause',
     'res.resume': 'Resume',
     'res.cancel': 'Cancel',

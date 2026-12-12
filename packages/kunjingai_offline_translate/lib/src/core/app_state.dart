@@ -794,27 +794,38 @@ class AppState extends ChangeNotifier {
   /// 只补进度，不判完成（那是 [reconcilePackages] 的事，要走 SHA 校验）；
   /// 收尾仍交给引擎的 `start()` —— 它重跑一遍发现文件齐了就自己置 done。
   ///
-  /// 顺序不能反：先对齐进度再续传 —— 反过来会拿旧百分比去算断点。
-  Future<void> onAppResumed() async {
+  /// 顺序不能反，三步各有各的必要性：
+  ///   ① `reconcileNative` 对齐进度（拿旧百分比去算断点会错）；
+  ///   ② `demoteStalled` 把「说在下、实际不动」的僵死任务归位（问题 B）——
+  ///      不做这一步，③ 的 `start()` 会被「runner 还在表里」直接挡掉，
+  ///      用户看到的就是「卡片写着正在下载、进度纹丝不动」；
+  ///   ③ `resumeInterruptedDownloads` 自动续（网络原因中断的才算）。
+  Future<void> onAppResumed({
+    Duration demoteWindow = const Duration(seconds: 3),
+  }) async {
     final dl = _downloader;
     if (dl == null) return;
     await dl.reconcileNative();
+    await dl.demoteStalled(window: demoteWindow);
     resumeInterruptedDownloads();
   }
 
   /// 把「被系统打断」的下载自动续上（Q-4）。
   ///
-  /// 只认两种情况：
+  /// 认三种情况：
   ///   * UI 侧还停在 `downloading`：切后台那一刻还在下，回来自然该继续；
   ///   * 引擎侧 `interrupted == true`：被强杀 / 断网 / 系统回收打断留下的断点
-  ///     （用户主动按暂停时引擎会把 `interrupted` 清掉，两者不会混）。
+  ///     （用户主动按暂停时引擎会把 `interrupted` 清掉，两者不会混）；
+  ///   * 引擎侧 `failedOnce == true`：上一轮重试用尽归位成 paused（问题 A）。
+  ///     这类包必须自动续 —— 用户的原话是「24 小时内反复断网也要下完，
+  ///     打开手机就该看到它接着跑」，不是「每次断网都点一次继续」。
   ///
-  /// **用户手动按的 `paused` 绝不自动续** —— 那是他明确表达的意图，替他点
-  /// 「继续」等于把「先别下」当成「快下」。这条边界是定案，别因为「反正也不差
-  /// 这一次」而放宽。
+  /// **用户手动按的 `paused` 绝不自动续**（Q-3'）：`pausedByUser` 是唯一依据，
+  /// 它只在 `start()`（点「继续」）里被清掉。替他点「继续」等于把「先别下」
+  /// 当成「快下」，而且移动数据下会变成「我明明暂停了，它偷跑我流量」。
   ///
   /// 前台期间的断网恢复不归这里管：引擎自带重试链（停滞看门狗 + `maxRetries`）
-  /// 会把单次抖动扛过去；真断到 `failed` 的，要用户看一眼提示再决定。
+  /// 会把单次抖动扛过去；重试用尽归位 paused 后，由本方法或网络回调接回来。
   void resumeInterruptedDownloads() {
     final dl = _downloader;
     if (dl == null) return;
@@ -824,9 +835,12 @@ class AppState extends ChangeNotifier {
       if (st == PkgStatus.done || st == null) continue;
       final task = dl.task(_taskId(key));
       if (task == null || task.state == DlState.done) continue;
+      // Q-3'：用户亲手按的暂停，任何自动通道都不许拉起。
+      if (task.pausedByUser) continue;
       final wasRunning = st == PkgStatus.downloading;
-      final wasInterrupted = st == PkgStatus.paused && task.interrupted;
-      if (!wasRunning && !wasInterrupted) continue;
+      final wasWaiting = st == PkgStatus.paused &&
+          (task.interrupted || task.failedOnce);
+      if (!wasRunning && !wasWaiting) continue;
       _pkgs[key] = PkgStatus.downloading;
       _downloadEverStarted = true;
       // 自动续上的这一轮同样要能报错：用户就在屏幕前，失败了得让他看见。
@@ -917,7 +931,11 @@ class AppState extends ChangeNotifier {
   void _applyTask(String key, DlTask t) {
     // 失败不再静默回 idle：解锁状态下记录错误码并递增序号，UI 弹一次提示。
     // 引擎对多文件包可能逐文件 emit failed，用「同 id + 同错误码」去重。
-    if (t.state == DlState.failed && _failureArmed) {
+    //
+    // 引擎侧现在把「失败」归位成 `paused + failedOnce`（问题 A 的修法），
+    // 所以判据从 `state == failed` 换成这两个字段的组合 —— 语义没变，
+    // 但界面从「退回下载按钮」变成「保留进度 + 继续」。
+    if (t.state == DlState.paused && t.failedOnce && _failureArmed) {
       // 没有错误码的内部失败不能冒充 'io'：'io' 会被资源页映射成「当前无网络」，
       // 于是在网络完全正常时告诉用户「无网络」。用 'internal' 落到
       // 「下载失败：未知错误」——宁可不具体，也不给错归因。
@@ -935,7 +953,8 @@ class AppState extends ChangeNotifier {
       DlState.paused => PkgStatus.paused,
       DlState.verifying => PkgStatus.downloading,
       DlState.done => PkgStatus.done,
-      DlState.failed => PkgStatus.idle,
+      // 引擎已不再产出 failed；留着这个分支只为兼容外部直接写入的旧任务。
+      DlState.failed => PkgStatus.paused,
     };
     _progress[key] = t.progress * 100;
   }
@@ -1443,6 +1462,21 @@ class AppState extends ChangeNotifier {
   bool interrupted(String uiId) {
     final t = _downloader?.task(_taskId(uiId));
     return t != null && t.interrupted;
+  }
+
+  /// 这个包上一轮是**因错误归位**的（断网 / 校验失败 / 源不可用）。
+  ///
+  /// 卡片据此说「网络不稳定，已下 X%，请继续下载」而不是「已暂停」——
+  /// 用户需要知道刚才发生了什么，否则「怎么突然停了」会变成新的困惑。
+  bool failedOnce(String uiId) {
+    final t = _downloader?.task(_taskId(uiId));
+    return t != null && t.failedOnce;
+  }
+
+  /// 这个包是**用户亲手按的暂停**（只有点「继续」才会继续）。
+  bool pausedByUser(String uiId) {
+    final t = _downloader?.task(_taskId(uiId));
+    return t != null && t.pausedByUser;
   }
 
   void resume(String id) {

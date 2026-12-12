@@ -74,6 +74,21 @@ class DlTask {
   /// 本身 —— 两种态的续传路径完全一样。用户自己按暂停后不该看到「上次中断」。
   bool interrupted;
 
+  /// 上一轮是**因错误归位**的（断网 / 校验失败 / 源不可用），不是用户按的暂停。
+  ///
+  /// 与 [interrupted] 的区别只在文案：中断是「上次被杀」，失败是「刚试过，没成」。
+  /// 用户看到的话术不同 —— 「外面网络抖了一下」比「上次中断」更能解释刚才发生了什么。
+  ///
+  /// **它不影响自动续传**：自动续的判据是 [pausedByUser]，两者都会自动续。
+  bool failedOnce;
+
+  /// 用户**亲手按的暂停**。
+  ///
+  /// 这是「绝不自动续」的唯一依据（Q-3'）：网络恢复、回前台、推送唤醒都不能把
+  /// 它拉起来，只有用户点「继续」才会清掉。缺了这个标记，`paused` 一个态既表示
+  /// 「他要停」又表示「网断了」，自动续必然踩到前者。
+  bool pausedByUser;
+
   DlTask({
     required this.id,
     required this.url,
@@ -83,8 +98,11 @@ class DlTask {
     this.receivedBytes = 0,
     this.error,
     this.interrupted = false,
+    this.failedOnce = false,
+    this.pausedByUser = false,
     List<DlFile> files = const [],
   }) : files = List<DlFile>.of(files);
+
 
   /// 是否多文件包（已解析出文件清单）。
   bool get isMultiFile => files.isNotEmpty;
@@ -103,6 +121,10 @@ class DlTask {
         'receivedBytes': receivedBytes,
         'error': error,
         if (interrupted) 'interrupted': true,
+        // 这两个标记必须落盘：冷启动后「用户暂停」与「网络失败」还要分得开，
+        // 否则杀进程再进来，用户按过的暂停会被当成网络中断自动续上（Q-3'）。
+        if (failedOnce) 'failedOnce': true,
+        if (pausedByUser) 'pausedByUser': true,
         if (files.isNotEmpty) 'files': files.map((f) => f.toJson()).toList(),
       };
 
@@ -117,8 +139,11 @@ class DlTask {
         receivedBytes: receivedBytes,
         error: error,
         interrupted: interrupted,
+        failedOnce: failedOnce,
+        pausedByUser: pausedByUser,
         files: files,
       );
+
 
   static DlTask fromJson(Map<String, dynamic> j) => DlTask(
         id: j['id'] as String,
@@ -132,6 +157,8 @@ class DlTask {
         receivedBytes: (j['receivedBytes'] as num?)?.toInt() ?? 0,
         error: j['error'] as String?,
         interrupted: j['interrupted'] == true,
+        failedOnce: j['failedOnce'] == true,
+        pausedByUser: j['pausedByUser'] == true,
         files: ((j['files'] as List?) ?? const [])
             .map((e) => DlFile.fromJson((e as Map).cast<String, dynamic>()))
             .toList(),
@@ -178,7 +205,7 @@ class ModelDownloader {
     this.noticeThrottle = const Duration(milliseconds: 700),
     this.stallTimeout = const Duration(seconds: 30),
     this.bgStallTimeout = const Duration(minutes: 5),
-    this.maxRetries = 2,
+    this.maxRetries = 5,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
         _fetcher = manifestFetcher ?? ManifestFetcher(client: client),
@@ -251,11 +278,29 @@ class ModelDownloader {
   /// `didCompleteWithError` → `ev.state != done` 分支处理（[maxRetries] 次整文件重下）。
   final Duration bgStallTimeout;
 
-  /// 断流后自动续传重试的次数。
+  /// 断流后自动续传重试的次数（**不含首次**）。
   ///
   /// 1.1 GB 的包在弱网 / VPN 下很难一次下完；每次重试都从 `.part` 已有
   /// 字节继续，不会让已下的几百 MB 白费。
+  ///
+  /// 默认 **5 次**（共 6 次尝试，退避 1/2/4/8/16 s ≈ 31 秒）。原来的 2 次配
+  /// 1/2 秒等于总窗口只有 3 秒：电梯里、地铁过隧道、锁屏瞬间切网这类几十秒的
+  /// 抖动全被判成失败，用户回来看到的就是「点下载没反应 / 进度倒退」。
+  ///
+  /// 为什么不无限：无限重试会让「失败」这个状态永远不到达，而「继续」按钮只挂在
+  /// `paused` 上 —— 卡片会永远转圈、永远没有继续按钮，与用户要的正好相反。
+  /// 每轮有限 + 自动续（网络恢复 / 回前台重新起一轮），效果上等于「不会放弃」。
   final int maxRetries;
+
+  /// 第 [attempt] 次重试前等多久：1、2、4、8、16 秒（封顶 16 s）。
+  ///
+  /// 指数而非线性：抖动通常是「几秒内回来」，一秒一档既够快又不会把每次
+  /// 失败都变成一次打满的重试风暴。封顶是为了让「真断网」尽快落到
+  /// `paused`，把控制权交回用户（点继续 / 等网络恢复）。
+  static Duration retryBackoff(int attempt) {
+    final secs = 1 << (attempt.clamp(0, 4)); // 1,2,4,8,16
+    return Duration(seconds: secs);
+  }
 
   /// 通知文案构建钩子。
   ///
@@ -356,6 +401,8 @@ class ModelDownloader {
     t.receivedBytes = 0;
     t.error = null;
     t.interrupted = false;
+    t.failedOnce = false;
+    t.pausedByUser = false;
     _emit(t);
     unawaited(_persist());
   }
@@ -452,6 +499,14 @@ class ModelDownloader {
           t.state = DlState.paused;
           t.interrupted = true;
         }
+        // 老版本把「失败」直接写成 `failed`（磁盘上可能还留着）：读到就归位成
+        // 可续传的 paused，否则从旧版升级上来的人看到的是「下载」按钮，
+        // 而不是「继续」——那正是 23 号问题 A 的界面表现。
+        if (t.state == DlState.failed) {
+          t.state = DlState.paused;
+          t.failedOnce = true;
+          t.interrupted = true;
+        }
         // 最终文件在则视为完成（防御：状态文件与磁盘不一致）。
         if (t.isMultiFile) {
           final unpacked = await PackageUnpacker.readMarker(dirFor(t.id));
@@ -492,6 +547,9 @@ class ModelDownloader {
           if (onDisk <= 0 && t.state == DlState.paused) {
             t.state = DlState.idle;
             t.interrupted = false;
+            t.failedOnce = false;
+            // 注意不清 `pausedByUser`：用户按过暂停这件事与字节是否还在无关，
+            // 而 idle 态本来就不会自动续，清不清都不影响行为，留着更诚实。
           }
         }
         _tasks[t.id] = t;
@@ -681,6 +739,89 @@ class ModelDownloader {
     unawaited(_noticeSink.sync(text: text, done: done, total: total));
   }
 
+  /// 一轮重试用尽 / 遇到致命错误时的统一收尾：**归位成可续传的 paused**。
+  ///
+  /// 这是本轮最重要的一处语义变更。旧实现把「失败」落到 [DlState.failed]，
+  /// 上层再把它映射成 `PkgStatus.idle` —— 于是锁屏回来卡片**退回「下载」按钮、
+  /// 进度条消失**，用户唯一看到的是「它好像从没开始过」。而字节其实好好躺在
+  /// `.part` 里（截图上 ASR 从 51 MB 续到 58 MB 就是证据）。
+  ///
+  /// 改成 paused 之后：
+  ///   * 进度条与「已下载 X MB」原地保留（`receivedBytes` 不清零）；
+  ///   * 出现「继续」按钮，点一下就从断点续；
+  ///   * [failedOnce] 让文案能说「网络不稳定」而不是「已暂停」；
+  ///   * 仍然**不自动续**（除了网络恢复 / 回前台这两条明确的自动通道）。
+  ///
+  /// 为什么不是每种错误都保留字节：`sha` / `incomplete` 的坏分片已在调用方删掉，
+  /// 这里只负责状态与文案，字节真值以磁盘为准。
+  Future<void> _settleFailed(DlTask t, String code) async {
+    t.state = DlState.paused;
+    t.error = code;
+    t.failedOnce = true;
+    // 失败也属于「不是用户按的」：`interrupted` 让 UI 保留「需要点一下」的语义，
+    // 与真正的用户暂停（`pausedByUser`）区分开。
+    t.interrupted = true;
+    t.pausedByUser = false;
+    _emit(t);
+    await _persist();
+  }
+
+  /// 回前台时对账：把「界面说着正在下载、实际一个字节都不动」的僵死任务归位。
+  ///
+  /// 现场（23 号问题 B）：锁屏 5 分钟回来，TTS/MT 停在 51 MB，卡片仍显示
+  /// 「暂停 / 取消」，像还在下。原因是停滞判定 `resp.timeout(30s)` 是 Dart 定时器，
+  /// isolate 被冻结期间根本不推进；回前台 `start()` 又撞上「状态已是 downloading
+  /// 且 runner 在表 → 直接 return」，僵死的连接没人接管。
+  ///
+  /// 做法：取一次字节快照 → 等 [window] → 零增长的强制摘掉 runner 并归位 paused。
+  /// **必须真把 runner 摘掉**，否则用户点「继续」会被 `start()` 的闸门再挡一次。
+  ///
+  /// 三个不作为，都是为了不误伤：
+  ///   * `receivedBytes == 0` 不判 —— 那是正在拉 manifest / 建连，3 秒没字节很正常；
+  ///   * iOS（注入了 `NativeBgTransfer`）不判 —— 那边字节在系统进程里搬，
+  ///     Dart 侧看不到增长是常态，误判会把正在后台跑的任务按停；
+  ///   * 期间字节有增长就放过 —— 慢但在动，不算僵死。
+  Future<int> demoteStalled({Duration window = const Duration(seconds: 3)}) async {
+    if (_bg != null) return 0;
+    final snapshot = <String, ({_Runner runner, int bytes})>{};
+    for (final t in _tasks.values) {
+      if (t.state != DlState.downloading) continue;
+      final r = _runners[t.id];
+      if (r == null) continue;
+      if (t.receivedBytes <= 0) continue;
+      snapshot[t.id] = (runner: r, bytes: t.receivedBytes);
+    }
+    if (snapshot.isEmpty) return 0;
+
+    await Future<void>.delayed(window);
+
+    var demoted = 0;
+    for (final e in snapshot.entries) {
+      final t = _tasks[e.key];
+      if (t == null || t.state != DlState.downloading) continue;
+      // 期间已被新一轮接管：那一轮有自己的 runner，别动。
+      if (!identical(_runners[e.key], e.value.runner)) continue;
+      if (t.receivedBytes > e.value.bytes) continue;
+
+      e.value.runner.cancelled = true;
+      // 光设标记不够：那条 `await for` 还挂在响应流上，得把它掐断，
+      // 否则旧连接会继续往同一个 `.part` 写（用户点「继续」就撞文件锁）。
+      e.value.runner.abort?.call();
+      _runners.remove(e.key);
+      t.state = DlState.paused;
+      t.interrupted = true;
+      t.failedOnce = false;   // 不是「试过失败」，是「连接僵死了」
+      t.pausedByUser = false; // 允许网络恢复 / 回前台自动续
+      t.error = 'stall';
+      _emit(t);
+      unawaited(_persist());
+      _cancelNative(t);
+      unawaited(diagLog('[dl] 僵死归位 ${t.id}（${t.receivedBytes} B 零增长）'));
+      demoted++;
+    }
+    return demoted;
+  }
+
   /// 开始或续传下载。
   Future<void> start(String id) async {
     final t = _tasks[id];
@@ -698,6 +839,10 @@ class ModelDownloader {
     // 用户点过一次「继续」，「上次中断」就不该再挂着 —— 否则下到一半又断电
     // 之后，文案会一直说「上次中断」而实际上这次也在下。
     t.interrupted = false;
+    // 重新开一轮：失败标记与「用户暂停」都清掉，否则这一轮再失败时
+    // 会被上一次的标记污染（文案说「网络不稳定」而实际是校验失败）。
+    t.failedOnce = false;
+    t.pausedByUser = false;
     _emit(t);
     await _persist();
 
@@ -759,16 +904,10 @@ class ModelDownloader {
       _emit(t);
       return true;
     } on PackageManifestException catch (e) {
-      t.state = DlState.failed;
-      t.error = 'manifest_${e.code}';
-      _emit(t);
-      await _persist();
+      await _settleFailed(t, 'manifest_${e.code}');
       return false;
     } catch (_) {
-      t.state = DlState.failed;
-      t.error = 'manifest_io';
-      _emit(t);
-      await _persist();
+      await _settleFailed(t, 'manifest_io');
       return false;
     }
   }
@@ -812,8 +951,13 @@ class ModelDownloader {
       await _pruneStaleGraphs(t);
       t.state = DlState.done;
     } else {
-      t.state = DlState.failed;
+      // 文件没齐但不是用户暂停：同样归位成可续传的 paused（见 [_settleFailed]）。
+      // 只有 `totalBytes == 0` 这种真判不了的才留给上层当「未知」，不再落到 failed。
+      t.state = DlState.paused;
       t.error = 'incomplete';
+      t.failedOnce = true;
+      t.interrupted = true;
+      t.pausedByUser = false;
     }
     _emit(t);
     await _persist();
@@ -975,10 +1119,7 @@ class ModelDownloader {
       bg.drainWaiters((snap['nativeTasks'] as List?) ?? const []);
     } catch (_) {
       await sub.cancel();
-      t.state = DlState.failed;
-      t.error = 'bg_channel';
-      _emit(t);
-      await _persist();
+      await _settleFailed(t, 'bg_channel');
       return null;
     }
 
@@ -1086,17 +1227,16 @@ class ModelDownloader {
           // 用户按了暂停 / 取消：不要把这次「可重试的失败」变成重试循环。
           if (runner.cancelled || runner.paused) return false;
           if (attempt >= maxRetries) {
-            t.state = DlState.failed;
-            t.error = r.code;
-            _emit(t);
-            await _persist();
+            // 一轮用尽 ≠ 任务失败：归位 paused，保留字节与「继续」（见 [_settleFailed]）。
+            await _settleFailed(t, r.code);
             return false;
           }
           debugPrint(
             '[download] ${f.path} 中断（${r.code}），'
             '第 ${attempt + 1}/$maxRetries 次续传重试',
           );
-          await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
+          await Future<void>.delayed(retryBackoff(attempt));
+
       }
     }
   }
@@ -1161,10 +1301,7 @@ class ModelDownloader {
             {'id': nid, 'url': url, 'dest': finalFile.path},
           ]);
         } catch (_) {
-          t.state = DlState.failed;
-          t.error = 'bg_channel';
-          _emit(t);
-          await _persist();
+          await _settleFailed(t, 'bg_channel');
           return false;
         }
         pendingDelivery = false;
@@ -1218,10 +1355,7 @@ class ModelDownloader {
         final code = ev.error.isEmpty ? 'bg_${ev.state}' : ev.error;
         _dropInflight(t, ctx, nid);
         if (attempt >= maxRetries) {
-          t.state = DlState.failed;
-          t.error = code;
-          _emit(t);
-          await _persist();
+          await _settleFailed(t, code);
           return false;
         }
         debugPrint(
@@ -1231,8 +1365,9 @@ class ModelDownloader {
         // 同「停滞重投」：新任务从 0 报 done，进度必须退回本文件起点。
         waiter = null;
         pendingDelivery = true;   // 重投：自己预约 + 自己投递
-        await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
+        await Future<void>.delayed(retryBackoff(attempt));
         continue;
+
       }
 
       // 原生说「下完了」，但校验权在我们手里。
@@ -1256,18 +1391,16 @@ class ModelDownloader {
       await _tryDelete(finalFile);
       _dropInflight(t, ctx, nid);
       if (attempt >= maxRetries) {
-        // 同 HTTP 路径：坏文件已删，进度必须退回本文件起点（否则 UI 上
-        // 「失败」旁边挂着满格进度，用户会以为只差一点点）。
-        t.error = bad;
-        t.state = DlState.failed;
-        _emit(t);
-        await _persist();
+        // 坏文件已删、进度已由 `_dropInflight` 退回本文件起点；状态归位 paused，
+        // 用户点「继续」会重下这一个文件（不是整包）。
+        await _settleFailed(t, bad);
         return false;
       }
       debugPrint('[download] ${f.path} 校验不过（$bad），重下整文件');
       waiter = null;
       pendingDelivery = true;   // 重投：自己预约 + 自己投递
-      await Future<void>.delayed(Duration(milliseconds: 1000 * (attempt + 1)));
+      await Future<void>.delayed(retryBackoff(attempt));
+
     }
   }
 
@@ -1319,6 +1452,17 @@ class ModelDownloader {
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
       }
       resp = await req.close();
+      // 让 `demoteStalled` 能掐断这条在途响应：`detachSocket` + `destroy`
+      // 会让 `await for` 立刻抛错，而不是干等 `stallTimeout`（最长 30 秒）。
+      // 不掐的话，用户点「继续」时新旧两条流会抢同一个 `.part`（Windows 文件锁）。
+      runner.abort = () {
+        unawaited(() async {
+          try {
+            final socket = await resp.detachSocket();
+            socket.destroy();
+          } catch (_) {}
+        }());
+      };
     } on TimeoutException {
       return (outcome: _FileOutcome.retryable, code: 'stall');
     } catch (_) {
@@ -1399,15 +1543,12 @@ class ModelDownloader {
       final got = digestSink.value?.toString();
       final expect = f.sha256.toLowerCase();
       if (expect.isNotEmpty && got != expect) {
-        // **赋值全部先落定，再做异步清理，最后才置 failed。** 反过来的话
-        // "state=failed 而 receivedBytes 还停在满格" 会有一个 await 宽度的
+        // **赋值全部先落定，再做异步清理，最后才置状态。** 反过来的话
+        // "状态已归位而 receivedBytes 还停在满格" 会有一个 await 宽度的
         // 窗口，轮询/监听正好撞进去就会被 UI 读到（就是「失败但进度条 100%」）。
-        t.error = 'sha';
         t.receivedBytes = baseBytes;
         await _tryDelete(part);
-        t.state = DlState.failed;
-        _emit(t);
-        await _persist();
+        await _settleFailed(t, 'sha');
         return (outcome: _FileOutcome.fatal, code: 'sha');
       }
 
@@ -1423,6 +1564,8 @@ class ModelDownloader {
     } catch (_) {
       return (outcome: _FileOutcome.retryable, code: 'io');
     } finally {
+      // 这条响应已经结束：别再让 demoteStalled 掐一个已经不属于它的连接。
+      runner.abort = null;
       if (!sinkClosed) {
         try {
           await partSink.flush();
@@ -1469,11 +1612,9 @@ class ModelDownloader {
       }
       if (resp.statusCode != HttpStatus.ok &&
           resp.statusCode != HttpStatus.partialContent) {
-        t.state = DlState.failed;
-        t.error = 'http_${resp.statusCode}';
+        final code = resp.statusCode;
         await resp.drain<void>();
-        _emit(t);
-        await _persist();
+        await _settleFailed(t, 'http_$code');
         return;
       }
 
@@ -1534,12 +1675,9 @@ class ModelDownloader {
         final got = digestSink.value?.toString();
         final expect = t.sha256?.toLowerCase();
         if (expect != null && expect.isNotEmpty && got != expect) {
-          t.state = DlState.failed;
-          t.error = 'sha';
           t.receivedBytes = 0;
           await _tryDelete(part);
-          _emit(t);
-          await _persist();
+          await _settleFailed(t, 'sha');
           return;
         }
 
@@ -1561,10 +1699,7 @@ class ModelDownloader {
         }
       }
     } catch (e) {
-      t.state = DlState.failed;
-      t.error = 'io';
-      _emit(t);
-      await _persist();
+      await _settleFailed(t, 'io');
     }
   }
 
@@ -1580,12 +1715,9 @@ class ModelDownloader {
     final got = digestSink.value?.toString();
     final expect = t.sha256?.toLowerCase();
     if (expect != null && expect.isNotEmpty && got != expect) {
-      t.state = DlState.failed;
-      t.error = 'sha';
       t.receivedBytes = 0;
       if (await part.exists()) await part.delete();
-      _emit(t);
-      await _persist();
+      await _settleFailed(t, 'sha');
       return;
     }
     if (await finalFile.exists()) await finalFile.delete();
@@ -1602,6 +1734,10 @@ class ModelDownloader {
     t.state = DlState.paused;
     // 用户主动暂停，不再算「上次中断」——文案要按他自己按的键说话。
     t.interrupted = false;
+    // **这一行是 Q-3' 的全部依据**：置上之后，网络恢复 / 回前台 / 推送唤醒
+    // 都不会自动把它拉起来，只有 `start()`（点「继续」）会清掉。
+    t.pausedByUser = true;
+    t.failedOnce = false;
     _emit(t);
     // 原生那条连接只能主动停；不停的话系统会一直下完再交付，界面却写着「已暂停」。
     _cancelNative(t);
@@ -1616,6 +1752,8 @@ class ModelDownloader {
     t.receivedBytes = 0;
     t.error = null;
     t.interrupted = false;
+    t.failedOnce = false;
+    t.pausedByUser = false;
     _emit(t);
     _cancelNative(t);
     unawaited(_cleanupFiles(id));
@@ -1633,6 +1771,8 @@ class ModelDownloader {
     t.receivedBytes = 0;
     t.error = null;
     t.interrupted = false;
+    t.failedOnce = false;
+    t.pausedByUser = false;
     _emit(t);
     await _persist();
   }
@@ -1704,6 +1844,14 @@ enum _FileOutcome { ok, cancelled, paused, retryable, fatal }
 class _Runner {
   bool cancelled = false;
   bool paused = false;
+
+  /// 掐断这条在途请求（由 [ModelDownloader.demoteStalled] 用）。
+  ///
+  /// 为什么必须有它：`demoteStalled` 判断连接已死，但那条 `await for` 还挂在
+  /// `resp.timeout(stallTimeout)` 上 —— 光设 `cancelled` 要等最长 30 秒才生效。
+  /// 这期间用户点「继续」会开第二条流写同一个 `.part`，Windows 上直接文件锁
+  /// 冲突，表现是「点了继续，进度卡在校验中」。`abort()` 让旧连接立刻抛错退出。
+  void Function()? abort;
 }
 
 /// 批量预投递（A+）的运行时上下文：一次投递、多个文件同时推进。

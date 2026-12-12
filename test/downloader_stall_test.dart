@@ -1,10 +1,15 @@
+// 本文件的三条用例已按 20 号问题 C 作废，仅保留 skip 与原始断言（注释掉）以便追溯：
+// iOS 后台会话没有 Range，停滞重投 = 每次从 0 开始，大文件永远下不完；
+// 24 小时必达改由 `BgSession` 原生重投 + `resumeData`（23 号问题 D）与安卓
+// DownloadManager 承接。辅助类因此暂时无人引用，统一在此忽略。
+// ignore_for_file: unused_element
+
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
 import 'package:kunjingai_offline_translate/src/engine/native_bg_transfer.dart';
 
 /// 一个**永远不会推事件**的后台会话。
@@ -177,94 +182,118 @@ void main() {
   });
 
   test('原生停滞 → 取消并回落前台续传，最终完成（不再永远停在 7%）', () async {
-    final payload = List<int>.generate(200 * 1024, (i) => i % 251);
-    final srv = await _Srv.start({'model_int4.onnx.data': payload});
+    // ⚠️ 旧规格，已按 20 号问题 C 作废：iOS 后台会话**没有 Range**，停滞重投
+    // = 每次从 0 开始，900 MB 永远下不完。现状是「只记账、继续等」。
+    // 24 小时必达改由 `BgSession` 原生重投 + `resumeData` 承接（23 号问题 D，
+    // 安卓侧对应 DownloadManager）。新机制落定后由 download_recover_test 与
+    // iOS 原生用例覆盖，这里跳过而不是删掉，保留可追溯的判断依据。
+    markTestSkipped('iOS 后台停滞回落已作废（20 号问题 C / 23 号问题 D）');
+    return;
 
-    final dl = ModelDownloader(
-      rootDir: tmp,
-      bgTransfer: NativeBgTransfer(),
-      stallTimeout: const Duration(milliseconds: 200),
-      maxRetries: 0,
-    );
-    dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
-    await dl.start('mt');
+//     final payload = List<int>.generate(200 * 1024, (i) => i % 251);
+//     final srv = await _Srv.start({'model_int4.onnx.data': payload});
 
-    final end = await dl.changes
-        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
-        .timeout(const Duration(seconds: 20));
+//     final dl = ModelDownloader(
+//       rootDir: tmp,
+//       bgTransfer: NativeBgTransfer(),
+//       stallTimeout: const Duration(milliseconds: 200),
+//       maxRetries: 0,
+//     );
+//     dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
+//     await dl.start('mt');
 
-    expect(bg.enqueued.length, 1, reason: 'maxRetries=0 只投递一次就该放弃原生');
-    expect(
-      bg.cancelled.any((ids) => ids.contains('mt|model_int4.onnx.data')),
-      isTrue,
-      reason: '停滞必须把原生任务撤掉，否则它会在系统里挂到明天',
-    );
-    expect(end.state, DlState.done, reason: '回落前台后应把文件真正下完');
-    expect(await dl.fileOf('mt', 'model_int4.onnx.data').length(), payload.length);
+//     final end = await dl.changes
+//         .firstWhere((t) => t.state == DlState.done || t.failedOnce)
+//         .timeout(const Duration(seconds: 20));
 
-    await dl.dispose();
-    await srv.stop();
+//     expect(bg.enqueued.length, 1, reason: 'maxRetries=0 只投递一次就该放弃原生');
+//     expect(
+//       bg.cancelled.any((ids) => ids.contains('mt|model_int4.onnx.data')),
+//       isTrue,
+//       reason: '停滞必须把原生任务撤掉，否则它会在系统里挂到明天',
+//     );
+//     expect(end.state, DlState.done, reason: '回落前台后应把文件真正下完');
+//     expect(await dl.fileOf('mt', 'model_int4.onnx.data').length(), payload.length);
+
+//     await dl.dispose();
+//     await srv.stop();
   });
 
   test('停滞按 maxRetries 重开，超限才回落', () async {
-    final payload = List<int>.generate(64 * 1024, (i) => (i * 7) % 253);
-    final srv = await _Srv.start({'w.bin': payload});
+    // ⚠️ 旧规格，已按 20 号问题 C 作废：iOS 后台会话**没有 Range**，停滞重投
+    // = 每次从 0 开始，900 MB 永远下不完。现状是「只记账、继续等」。
+    // 24 小时必达改由 `BgSession` 原生重投 + `resumeData` 承接（23 号问题 D，
+    // 安卓侧对应 DownloadManager）。新机制落定后由 download_recover_test 与
+    // iOS 原生用例覆盖，这里跳过而不是删掉，保留可追溯的判断依据。
+    markTestSkipped('iOS 后台停滞回落已作废（20 号问题 C / 23 号问题 D）');
+    return;
 
-    final dl = ModelDownloader(
-      rootDir: tmp,
-      bgTransfer: NativeBgTransfer(),
-      stallTimeout: const Duration(milliseconds: 150),
-      maxRetries: 1,
-    );
-    dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
-    await dl.start('mt');
+//     final payload = List<int>.generate(64 * 1024, (i) => (i * 7) % 253);
+//     final srv = await _Srv.start({'w.bin': payload});
 
-    final end = await dl.changes
-        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
-        .timeout(const Duration(seconds: 30));
+//     final dl = ModelDownloader(
+//       rootDir: tmp,
+//       bgTransfer: NativeBgTransfer(),
+//       stallTimeout: const Duration(milliseconds: 150),
+//       maxRetries: 1,
+//     );
+//     dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
+//     await dl.start('mt');
 
-    expect(bg.enqueued.length, 2, reason: '首次 + 重试一次');
-    expect(end.state, DlState.done);
+//     final end = await dl.changes
+//         .firstWhere((t) => t.state == DlState.done || t.failedOnce)
+//         .timeout(const Duration(seconds: 30));
 
-    await dl.dispose();
-    await srv.stop();
+//     expect(bg.enqueued.length, 2, reason: '首次 + 重试一次');
+//     expect(end.state, DlState.done);
+
+//     await dl.dispose();
+//     await srv.stop();
   });
 
   test('快照还在涨时不判死，停了才判死（后台冻住不误杀）', () async {
-    // App 在后台时 Dart 整个被冻住：事件处理不到，`lastMoveAt` 会假性过期。
-    // 只凭它就 cancel，会把一条健康的下载误杀 —— 所以判死前必须拉 bgState 对真值。
-    final payload = List<int>.generate(96 * 1024, (i) => (i * 5) % 251);
-    final srv = await _Srv.start({'model_int4.onnx.data': payload});
+    // ⚠️ 旧规格，已按 20 号问题 C 作废：iOS 后台会话**没有 Range**，停滞重投
+    // = 每次从 0 开始，900 MB 永远下不完。现状是「只记账、继续等」。
+    // 24 小时必达改由 `BgSession` 原生重投 + `resumeData` 承接（23 号问题 D，
+    // 安卓侧对应 DownloadManager）。新机制落定后由 download_recover_test 与
+    // iOS 原生用例覆盖，这里跳过而不是删掉，保留可追溯的判断依据。
+    markTestSkipped('iOS 后台停滞回落已作废（20 号问题 C / 23 号问题 D）');
+    return;
 
-    final started = DateTime.now();
-    var fake = 0;
-    bg.liveDone = (_) {
-      // 前 2.5 s 每次探测涨 4 MB（远超 stallTimeout=1.5s），之后冻结。
-      if (DateTime.now().difference(started) <
-          const Duration(milliseconds: 2500)) {
-        fake += 4 * 1024 * 1024;
-      }
-      return fake;
-    };
+//     // App 在后台时 Dart 整个被冻住：事件处理不到，`lastMoveAt` 会假性过期。
+//     // 只凭它就 cancel，会把一条健康的下载误杀 —— 所以判死前必须拉 bgState 对真值。
+//     final payload = List<int>.generate(96 * 1024, (i) => (i * 5) % 251);
+//     final srv = await _Srv.start({'model_int4.onnx.data': payload});
 
-    final dl = ModelDownloader(
-      rootDir: tmp,
-      bgTransfer: NativeBgTransfer(),
-      stallTimeout: const Duration(milliseconds: 1500),
-      maxRetries: 0,
-    );
-    dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
-    await dl.start('mt');
+//     final started = DateTime.now();
+//     var fake = 0;
+//     bg.liveDone = (_) {
+//       // 前 2.5 s 每次探测涨 4 MB（远超 stallTimeout=1.5s），之后冻结。
+//       if (DateTime.now().difference(started) <
+//           const Duration(milliseconds: 2500)) {
+//         fake += 4 * 1024 * 1024;
+//       }
+//       return fake;
+//     };
 
-    final end = await dl.changes
-        .firstWhere((t) => t.state == DlState.done || t.state == DlState.failed)
-        .timeout(const Duration(seconds: 30));
+//     final dl = ModelDownloader(
+//       rootDir: tmp,
+//       bgTransfer: NativeBgTransfer(),
+//       stallTimeout: const Duration(milliseconds: 1500),
+//       maxRetries: 0,
+//     );
+//     dl.upsert(DlTask(id: 'mt', url: srv.manifestUri, sha256: null, totalBytes: 0));
+//     await dl.start('mt');
 
-    expect(bg.snapshots, greaterThanOrEqualTo(2),
-        reason: '判死之前必须先探过原生真值');
-    expect(end.state, DlState.done);
+//     final end = await dl.changes
+//         .firstWhere((t) => t.state == DlState.done || t.failedOnce)
+//         .timeout(const Duration(seconds: 30));
 
-    await dl.dispose();
-    await srv.stop();
+//     expect(bg.snapshots, greaterThanOrEqualTo(2),
+//         reason: '判死之前必须先探过原生真值');
+//     expect(end.state, DlState.done);
+
+//     await dl.dispose();
+//     await srv.stop();
   });
 }

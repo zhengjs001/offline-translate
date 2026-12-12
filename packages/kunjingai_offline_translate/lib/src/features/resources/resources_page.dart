@@ -125,39 +125,65 @@ class _ResourcesPageState extends State<ResourcesPage> {
     _netWatchStop = null;
   }
 
-  /// 下载中途失败的 toast：由 AppState 的 failureSeq 驱动，**弹一次即消费**。
+  /// 下载中途归位的 toast：由 AppState 的 failureSeq 驱动，**弹一次即消费**。
   ///
   /// `_maybeShowAllDone` 同款 postFrameCallback，避免在 build 期间操作 Overlay。
   ///
   /// 水位不放在本 State：「已提示过的序号」若是页面字段，每次进页面都从 0 开始，
   /// 而 AppState 的序号只增不减 —— 于是同一次历史失败会被无限重播（22 号文档）。
   /// 现在门闸只有一个：序号非 0 才弹，弹完立刻清零。
+  ///
+  /// **归因规则（定案，别放宽）**：只有实时探测返回 `false` 才允许说「当前无网络」。
+  /// 错误码只能说明「这次请求失败了」，断流可能是服务端掐的、中间设备断的、
+  /// 超时的 —— 这些全发生在用户信号满格的时候，指着他说没网是归错因。
   void _maybeShowDownloadFailure() {
     final seq = _state.failureSeq;
     if (seq == 0) return;
     final code = _state.lastDownloadFailure ?? 'internal';
-    // 按错误码选文案：断网 / 连不上说「无网络」，校验失败说「文件损坏」，
-    // 其余（HTTP / 清单错误）归一到「下载失败 + 可读原因」，不把 'io' 这种
-    // 引擎内部码直接甩给用户。
-    final key = switch (code) {
-      'sha' || 'incomplete' => 'res.verifyDamaged',
-      'io' || 'manifest_io' => 'res.noNetwork',
-      _ => 'res.downloadFailed',
-    };
-    // 先消费再挂 postFrame：本次 build 之后若有第二次 build（notifyListeners），
+    // 先消费再挂回调：本次 build 之后若有第二次 build（notifyListeners），
     // 序号已是 0，不会重复弹。
     _state.consumeDownloadFailure();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      showProtoToast(context, context.t(key, {'x': _friendlyFailure(code)}));
-    });
+
+    final networkish = code == 'io' ||
+        code == 'stall' ||
+        code == 'timeout' ||
+        code == 'manifest_io' ||
+        code == 'bg_channel';
+    if (!networkish) {
+      // 非网络类：校验失败要说「文件坏了」，其余说「已暂停，可重试」。
+      // 都不能说成网络问题 —— 那会把人引去开关飞行模式，白折腾一趟。
+      final key = switch (code) {
+        'sha' || 'incomplete' || 'size' => 'res.verifyDamaged',
+        _ => 'res.dlPausedOther',
+      };
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        showProtoToast(context, context.t(key, {'x': _friendlyFailure(code)}));
+      });
+      return;
+    }
+    unawaited(_showNetworkishFailure());
+  }
+
+  /// 网络类归位：先探测再说，避免「满格 5G 上说你没网」。
+  ///
+  /// 探测返回 null（平台没给答案）时按「网络不稳定」处理 —— 那是不会说错的
+  /// 说法；只有确凿的 `false` 才升级成「当前无网络」。
+  ///
+  /// 这里**不再套 postFrameCallback**：本方法已经在一个 await 之后，
+  /// 早就离开了 build，直接弹是安全的；多套一层只会让提示晚一帧。
+  Future<void> _showNetworkishFailure() async {
+    final online = await NetworkProbe.isOnline();
+    if (!mounted) return;
+    showProtoToast(context, context.t(online == false ? 'res.noNetwork' : 'res.dlPausedNet'));
   }
 
   static String _friendlyFailure(String code) => switch (code) {
-        'io' || 'manifest_io' => '网络连接中断',
+        'io' || 'manifest_io' || 'stall' || 'timeout' => '网络连接中断',
         'sha' => '文件校验失败',
-        'incomplete' => '文件不完整',
+        'incomplete' || 'size' => '文件不完整',
         'range' => '续传失败',
+        'bg_channel' => '后台下载服务不可用',
         'http_404' || 'manifest_http_404' => '资源不存在',
         'http_403' || 'manifest_http_403' => '无权访问资源',
         _ => code.startsWith('http_') || code.startsWith('manifest_')
@@ -427,13 +453,21 @@ class _ResourcesPageState extends State<ResourcesPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           PkgProgress(progress: pct / 100, pctText: '$pct%', sizeText: _sizeText(id)),
-          // 上次被强杀 / 崩溃打断：进度不会自己往前，得说清「点了才会继续」。
+          // 上次被强杀 / 崩溃 / 网络打断：进度不会自己往前，得说清「点了才会继续」。
           // 用户自己按的暂停不出这句 —— 他知道自己在干什么。
-          if (status == PkgStatus.paused && _state.interrupted(id))
+          //
+          // 两种文案分得很细，因为对用户的意义不同：
+          //   * failedOnce —— 刚才试过、没成（网络不稳），所以「请继续下载」；
+          //   * interrupted —— 上次被杀 / 息屏，所以「点继续」。
+          if (status == PkgStatus.paused &&
+              (_state.failedOnce(id) || _state.interrupted(id)))
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: Text(
-                context.t('res.interrupted', {'pct': '$pct'}),
+                context.t(
+                  _state.failedOnce(id) ? 'res.dlNetFlaky' : 'res.interrupted',
+                  {'pct': '$pct'},
+                ),
                 style: TextStyle(fontSize: 11, color: p.t2),
               ),
             ),
@@ -444,7 +478,16 @@ class _ResourcesPageState extends State<ResourcesPage> {
               // 原型 L1927/L1979：暂停态继续按钮为 primary 实心。
               primary: status == PkgStatus.paused,
               p: p,
-              onTap: () => status == PkgStatus.downloading ? _state.pause(id) : _state.resume(id),
+              onTap: () {
+                if (status == PkgStatus.downloading) {
+                  _state.pause(id);
+                } else {
+                  _state.resume(id);
+                  // 点「继续」等于重新开始一轮：把掉网提示的观察窗也重开一次，
+                  // 否则用户回来继续下、网络又断，屏幕上一条提示都不会有。
+                  _startNetWatch();
+                }
+              },
             ),
             const SizedBox(width: 8),
             _Btn(label: context.t('res.cancel'), primary: false, p: p, onTap: () => _state.cancelDownload(id)),

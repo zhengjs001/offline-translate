@@ -66,13 +66,22 @@ class SecHeader extends StatelessWidget {
             // 但型号也可能长到放不下（合包后是「Kokoro+Supertonic」）：给它
             // Flexible，空间不够时自己收窄并打省略号，而不是把整行撑破 ——
             // 标题和标签是不压缩的，横线已被 Expanded 压到 0 之后就只能靠这里。
+            //
+            // **外面必须再包一层右对齐**：Flexible 只负责「给多大空间」，而
+            // Text 的尺寸仍等于文字宽度、被 Row 放在这段空间的起始位置。
+            // 型号短的时候（「Qwen3-0.6B」比 ASR 那行短一截）右边就悬出半段
+            // 空白，看着像在横线和行尾之间居中，而不是贴着行尾 —— 三张卡片
+            // 因此左一条右一条，怎么摆都不齐。
             Flexible(
-              child: Text(
-                model!,
-                textAlign: TextAlign.right,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 8.5, color: p.t3),
+              child: Align(
+                alignment: AlignmentDirectional.centerEnd,
+                child: Text(
+                  model!,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 8.5, color: p.t3),
+                ),
               ),
             ),
           ],

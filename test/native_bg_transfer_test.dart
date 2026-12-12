@@ -141,7 +141,7 @@ void main() {
     content[dl.fileOf('pkg', 'sub/b.bin').path] = b;
 
     await dl.start('pkg');
-    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.done || x.state == DlState.failed);
+    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.done || x.failedOnce);
 
     expect(t.state, DlState.done, reason: '两个文件都校验通过');
     expect(await dl.fileOf('pkg', 'sub/b.bin').length(), b.length);
@@ -178,9 +178,10 @@ void main() {
     content[dl.fileOf('pkg', 'a.bin').path] = bad;
 
     await dl.start('pkg');
-    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.done || x.state == DlState.failed);
+    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.done || x.failedOnce);
 
-    expect(t.state, DlState.failed);
+    expect(t.state, DlState.paused);
+    expect(t.failedOnce, isTrue);
     expect(t.error, 'sha', reason: '校验权在 Dart，原生的 done 不作数');
     expect(await dl.fileOf('pkg', 'a.bin').exists(), isFalse,
         reason: '坏文件必须删掉，否则下次「存在即跳过」永远修不好');
@@ -393,7 +394,7 @@ void main() {
     });
 
     final t = await _waitFor(dl, 'pkg',
-        (x) => x.state == DlState.done || x.state == DlState.failed);
+        (x) => x.state == DlState.done || x.failedOnce);
     expect(t.state, DlState.done);
     expect(t.receivedBytes, a.length + b.length, reason: '完成后要顶到总量');
     await dl.dispose();
@@ -483,9 +484,10 @@ void main() {
       'state': 'failed',
       'error': 'net',
     });
-    final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.failed);
+    final t = await _waitFor(dl, 'pkg', (x) => x.failedOnce);
 
-    expect(t.state, DlState.failed);
+    expect(t.state, DlState.paused);
+    expect(t.failedOnce, isTrue);
     expect(t.error, 'net', reason: '真失败要把系统错误码透传出去，不能吞成 bg_stall');
 
     await dl.dispose();
