@@ -506,6 +506,37 @@ void main() {
 
     await dl.dispose();
   });
+
+  test('回前台对账：锁屏期间已满格但没结算时立刻 done（不等 180s 看门狗）', () async {
+    // K80 diag.log 现场：23:19:11 已 100%，Dart isolate 被锁屏冻住，
+    // 23:32:46 看门狗才第一次 tick —— 用户盯了 13 分钟「校验中…」。
+    final a = List<int>.generate(1024, (i) => i % 251);
+    final b = List<int>.generate(2048, (i) => (i * 7) % 253);
+    final dl = mkDl();
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length + b.length,
+      files: [mkFile('a.bin', a), mkFile('sub/b.bin', b)],
+      state: DlState.downloading,
+      receivedBytes: a.length + b.length,
+    ));
+    // 原生其实已经把整包搬进目标目录，只是完成事件没送达 Dart。
+    await dl.fileOf('pkg', 'a.bin').parent.create(recursive: true);
+    await dl.fileOf('pkg', 'a.bin').writeAsBytes(a);
+    await dl.fileOf('pkg', 'sub/b.bin').parent.create(recursive: true);
+    await dl.fileOf('pkg', 'sub/b.bin').writeAsBytes(b);
+
+    // 快照 0 条（mock 默认），旧实现在这里直接 return，状态会一直卡住。
+    await dl.reconcileNative();
+    await _until(() => dl.task('pkg')?.state == DlState.done);
+
+    final t = dl.task('pkg')!;
+    expect(t.state, DlState.done);
+    expect(t.receivedBytes, a.length + b.length);
+    await dl.dispose();
+  });
 }
 
 Future<DlTask> _waitFor(

@@ -325,6 +325,19 @@ class ModelDownloader {
   final Map<String, DlTask> _tasks = {};
   final Map<String, _Runner> _runners = {};
 
+  /// 100% 即时结算的在途标记（按包 id）。
+  ///
+  /// 进度事件、回前台对账、收尾看门狗三条路都会调 `_settleIfFull()`；
+  /// 没有这个闸，同一次结算会并发跑三遍 `_bytesOnDisk()` 与 `_completeMulti()`。
+  final Set<String> _fullSettling = <String>{};
+
+  /// 收尾看门狗的代次（按包 id）。每次 `start()` 递增，旧 watcher 自己退场。
+  ///
+  /// K80 真机 diag.log 出现过同一时刻两条 `收尾超时` 日志：上一轮 watcher
+  /// 没退干净，和新一轮一起结算。靠 `runner.cancelled` 不够——暂停 / 恢复
+  /// 的时序里旧 runner 可能还没被标 cancelled。
+  final Map<String, int> _watchGen = {};
+
   /// 正在进行的「原生保字节式暂停」（按包 id）。
   ///
   /// 原生拷前缀是异步的，`start()` 必须等它收尾再投递，否则会把没写完的
@@ -668,6 +681,13 @@ class ModelDownloader {
           : cand;
       touched.add(t);
     }
+    // 回前台补结：如果 100% 是在 isolate 被冻结期间发生的，上面的快照
+    // 可能一条都对不上（nativeTasks=0），但任务其实早该完成。这里对所有
+    // 任务做一次「满格 + 磁盘真值」检查，不等那 5 秒 tick —— 锁屏 13 分钟
+    // 回来盯着的「校验中…」就是这么来的（K80 23:19→23:32 diag.log）。
+    for (final t in _tasks.values) {
+      unawaited(_settleIfFull(t));
+    }
     if (touched.isEmpty) return;
     for (final t in touched) {
       _emit(t);
@@ -701,6 +721,24 @@ class ModelDownloader {
       if (await pp.exists()) acc += await pp.length();
     }
     return acc;
+  }
+
+  /// 包内每个文件都已完整落盘且内容匹配清单。
+  ///
+  /// `_bytesOnDisk()` 只数字节，回答不了「这 450 MB 是不是对的内容」。
+  /// 100% 即时结算必须过这一关，否则原生搬来的同尺寸坏文件会被抢先判 done，
+  /// 绕过 `_awaitBatchFile()` 里的 SHA 校验。
+  Future<bool> _allFilesIntact(DlTask t) async {
+    if (!t.isMultiFile) {
+      final f = fileFor(t.id);
+      return await f.exists() && t.totalBytes > 0 && await f.length() == t.totalBytes;
+    }
+    for (final f in t.files) {
+      final ff = fileOf(t.id, f.path);
+      if (!await ff.exists() || await ff.length() != f.size) return false;
+      if (!await _contentMatches(ff, f)) return false;
+    }
+    return true;
   }
 
   /// 串行化写盘：多个 _persist 并发对同一文件 writeAsString 会互相截断，
@@ -917,13 +955,51 @@ class ModelDownloader {
 
     final runner = _Runner();
     _runners[id] = runner;
+    final gen = (_watchGen[id] ?? 0) + 1;
+    _watchGen[id] = gen;
     // 不 await：让调用方立即返回，进度经 changes 流推送。
     unawaited(_run(t, runner));
-    unawaited(_watchFinalize(t, runner));
+    unawaited(_watchFinalize(t, runner, gen));
+  }
+
+  /// 进度已到 100% 时，按磁盘真值立刻结算。
+  ///
+  /// 三条路会调到这里：批量进度第一次满格、回前台对账、收尾看门狗超时。
+  /// 为什么不能只等看门狗：K80 真机（23:19 diag.log）里 100% 发生在
+  /// 23:19:11，当时 App 还活着；但 5 秒轮询的 isolate 随后被锁屏冻住，
+  /// 直到 23:32 才第一次 tick —— 用户看到的是「校验中」卡了 13 分钟。
+  /// 现在只要字节真在盘上，满格那一瞬就结算，不等任何定时器。
+  ///
+  /// [correctIfShort] 只在看门狗超时时打开：进度事件里原生可能「先报 done、
+  /// 后搬文件」，此刻磁盘字节还没齐，直接归位会把健康下载判成失败。
+  Future<void> _settleIfFull(DlTask t, {bool correctIfShort = false}) async {
+    if (t.state != DlState.downloading) return;
+    if (t.totalBytes <= 0 || t.receivedBytes < t.totalBytes) return;
+    if (!_fullSettling.add(t.id)) return;
+    try {
+      final onDisk = await _bytesOnDisk(t);
+      // 只比字节数会误判：原生可能把「同尺寸但内容不对」的文件搬进来，
+      // 而 SHA 校验本来要等 `_awaitBatchFile()` 做。即时结算必须连内容一起验，
+      // 否则坏包会被抢先判 done（原生 SHA 不符的用例当场抓到过）。
+      final intact = onDisk >= t.totalBytes && await _allFilesIntact(t);
+      if (intact) {
+        unawaited(diagLog(
+          '[dl] 100% 即时结算 ${t.id}：磁盘 $onDisk/${t.totalBytes}',
+        ));
+        await _completeMulti(t, t.totalBytes);
+      } else if (correctIfShort) {
+        // 磁盘真值没到：把进度修正回真实字节再归位，否则假的
+        // receivedBytes=total 会让下一轮又停在上「100% 校验中」。
+        t.receivedBytes = onDisk;
+        await _settleFailed(t, 'stall');
+      }
+    } finally {
+      _fullSettling.remove(t.id);
+    }
   }
 
   /// 收尾看门狗：字节已满却迟迟不结算时，按磁盘真值结账或归位成可续传。
-  Future<void> _watchFinalize(DlTask t, _Runner runner) async {
+  Future<void> _watchFinalize(DlTask t, _Runner runner, int gen) async {
     DateTime? fullSince;
     // 默认 5 s 一查；单测可以把 finalizeTimeout 调到毫秒级，轮询也要跟着变快。
     final tick = finalizeTimeout >= const Duration(seconds: 5)
@@ -934,9 +1010,9 @@ class ModelDownloader {
           );
     for (var i = 0; i < 60; i++) {
       await Future<void>.delayed(tick);
-      // 不查 _runners 身份：真实现场恰恰是「runner 已退表、任务却仍停在 100%」。
-      // 新一轮 start 会把 runner.cancelled 置上，那条由 cancelled 拦住。
-      if (runner.cancelled) return;
+      // 只认自己这一代 watcher：K80 diag.log 曾出现同一秒两条收尾超时，
+      // 上一轮 start 的 watcher 没退干净。新 start 会递增代次，旧的自己退场。
+      if (_watchGen[t.id] != gen || runner.cancelled) return;
       if (t.state != DlState.downloading ||
           t.totalBytes <= 0 ||
           t.receivedBytes < t.totalBytes) {
@@ -952,15 +1028,7 @@ class ModelDownloader {
         '未结算，磁盘 $onDisk/${t.totalBytes}',
       ));
       runner.cancelled = true;
-      if (onDisk >= t.totalBytes) {
-        await _completeMulti(t, t.totalBytes);
-      } else {
-        // 界面曾显示 100%，但磁盘真值没到：把进度修正回真实字节再归位，
-        // 否则清掉 runner 后仍保留假的 receivedBytes=total，下一轮又会被
-        // 误判成「100% 校验中」，形成无限循环。
-        t.receivedBytes = onDisk;
-        await _settleFailed(t, 'stall');
-      }
+      await _settleIfFull(t, correctIfShort: true);
       return;
     }
   }
@@ -1371,6 +1439,15 @@ class ModelDownloader {
     t.receivedBytes = t.totalBytes > 0
         ? (raw > t.totalBytes ? t.totalBytes : raw)
         : raw;
+    // 进度第一次满格就按磁盘真值结算一次。K80 的现场是 23:19:11 已经
+    // 100%、App 还活着，只是最后一条完成事件没来；等 180 秒看门狗时
+    // isolate 已被锁屏冻住，用户要盯 13 分钟。ctx 里的闸保证只试一次。
+    if (!ctx.fullSettleTried &&
+        t.totalBytes > 0 &&
+        t.receivedBytes >= t.totalBytes) {
+      ctx.fullSettleTried = true;
+      unawaited(_settleIfFull(t));
+    }
   }
 
   /// 删掉上一次档位变体留在包目录里的 ONNX 图与权重。
@@ -2228,6 +2305,10 @@ class _BatchCtx {
 
   /// 已确认完成的文件字节数（含本次已校验通过的）。
   int doneBytes = 0;
+
+  /// 本批是否已经试过「100% 即时结算」。进度事件会反复触发满格，
+  /// 没有这个闸就每 500 ms 跑一遍 _bytesOnDisk()。
+  bool fullSettleTried = false;
 }
 
 /// 收集 chunked SHA256 的 Digest。
