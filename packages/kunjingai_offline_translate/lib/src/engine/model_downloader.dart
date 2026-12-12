@@ -205,6 +205,7 @@ class ModelDownloader {
     this.noticeThrottle = const Duration(milliseconds: 700),
     this.stallTimeout = const Duration(seconds: 30),
     this.bgStallTimeout = const Duration(minutes: 5),
+    this.finalizeTimeout = const Duration(seconds: 180),
     this.maxRetries = 5,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
@@ -277,6 +278,13 @@ class ModelDownloader {
   /// 所以后台路线超过阈值只落一行日志，任务交给系统继续跑；真失败仍由
   /// `didCompleteWithError` → `ev.state != done` 分支处理（[maxRetries] 次整文件重下）。
   final Duration bgStallTimeout;
+
+  /// 收尾看门狗：字节数已到 total、状态却一直停在 downloading 的最长容忍时间。
+  ///
+  /// 正常收尾（SHA + 解包 + 清旧图）实测 30 s ~ 2 min；超过这个窗口仍不结算，
+  /// 界面会一直显示「校验中…」，用户看到的就是「卡在 100%」（12-12 用户反馈）。
+  /// 到点后按磁盘真值强制结算，或归位 paused 让用户能取消 / 续传。
+  final Duration finalizeTimeout;
 
   /// 断流后自动续传重试的次数（**不含首次**）。
   ///
@@ -911,6 +919,50 @@ class ModelDownloader {
     _runners[id] = runner;
     // 不 await：让调用方立即返回，进度经 changes 流推送。
     unawaited(_run(t, runner));
+    unawaited(_watchFinalize(t, runner));
+  }
+
+  /// 收尾看门狗：字节已满却迟迟不结算时，按磁盘真值结账或归位成可续传。
+  Future<void> _watchFinalize(DlTask t, _Runner runner) async {
+    DateTime? fullSince;
+    // 默认 5 s 一查；单测可以把 finalizeTimeout 调到毫秒级，轮询也要跟着变快。
+    final tick = finalizeTimeout >= const Duration(seconds: 5)
+        ? const Duration(seconds: 5)
+        : Duration(
+            milliseconds:
+                (finalizeTimeout.inMilliseconds / 3).round().clamp(10, 1000),
+          );
+    for (var i = 0; i < 60; i++) {
+      await Future<void>.delayed(tick);
+      // 不查 _runners 身份：真实现场恰恰是「runner 已退表、任务却仍停在 100%」。
+      // 新一轮 start 会把 runner.cancelled 置上，那条由 cancelled 拦住。
+      if (runner.cancelled) return;
+      if (t.state != DlState.downloading ||
+          t.totalBytes <= 0 ||
+          t.receivedBytes < t.totalBytes) {
+        fullSince = null;
+        continue;
+      }
+      fullSince ??= DateTime.now();
+      if (DateTime.now().difference(fullSince) < finalizeTimeout) continue;
+
+      final onDisk = await _bytesOnDisk(t);
+      unawaited(diagLog(
+        '[dl] 收尾超时 ${t.id}：界面已 100% ${fullSince} 起 ${finalizeTimeout.inSeconds}s '
+        '未结算，磁盘 $onDisk/${t.totalBytes}',
+      ));
+      runner.cancelled = true;
+      if (onDisk >= t.totalBytes) {
+        await _completeMulti(t, t.totalBytes);
+      } else {
+        // 界面曾显示 100%，但磁盘真值没到：把进度修正回真实字节再归位，
+        // 否则清掉 runner 后仍保留假的 receivedBytes=total，下一轮又会被
+        // 误判成「100% 校验中」，形成无限循环。
+        t.receivedBytes = onDisk;
+        await _settleFailed(t, 'stall');
+      }
+      return;
+    }
   }
 
   /// 下载唯一入口：先按需拉 manifest，再按单文件 / 多文件分发。
@@ -996,6 +1048,8 @@ class ModelDownloader {
 
   /// 全部文件就位后的收尾（两条路径共用）。
   Future<void> _completeMulti(DlTask t, int completed) async {
+    // 看门狗与正常收尾可能同时到：结算只做一次（否则 prune / emit 会重入）。
+    if (t.state == DlState.done) return;
     // 全部文件到位才算包完成。
     final complete = t.totalBytes > 0 && completed >= t.totalBytes;
     if (complete) {

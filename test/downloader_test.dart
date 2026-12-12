@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -825,6 +826,47 @@ void main() {
       expect(dl2.task('asr')!.receivedBytes, 0);
 
       await dl2.dispose();
+    });
+
+    test('收尾看门狗：界面已 100% 却迟迟不结算时归位可续传（不永久校验中）', () async {
+      // 服务器接请求但永不回包，模拟用户截图里「430/430 校验中…」长期不转完成。
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {}); // 故意不写 response，也不 close
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        finalizeTimeout: const Duration(milliseconds: 300),
+      );
+      dl.upsert(
+        DlTask(
+          id: 'stuck',
+          url: Uri.parse('http://127.0.0.1:${server.port}/stuck.bin'),
+          sha256: '0' * 64,
+          totalBytes: 100,
+          state: DlState.downloading,
+          receivedBytes: 100,
+        ),
+      );
+      await dl.start('stuck');
+      // 真实现场里界面一直显示 100%（receivedBytes 维持 total）；这里模拟这一瞬，
+      // 否则串行路线会把 receivedBytes 重置成 0，看门狗自然不该触发。
+      late Timer keepFull;
+      keepFull = Timer.periodic(const Duration(milliseconds: 50), (_) {
+        final cur = dl.task('stuck');
+        if (cur == null || cur.state != DlState.downloading) {
+          keepFull.cancel();
+          return;
+        }
+        cur.receivedBytes = 100;
+      });
+      await Future<void>.delayed(const Duration(seconds: 2));
+      keepFull.cancel();
+
+      final t = dl.task('stuck')!;
+      expect(t.state, DlState.paused, reason: '收尾超时必须归位，不能永远停在 downloading/100%');
+      expect(t.receivedBytes, 0, reason: '磁盘没有字节，归位后不应假装还有断点');
+      await dl.dispose();
     });
   });
 }
