@@ -270,6 +270,27 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
                 DownloadManagerBridge.cancel(appContext, ids)
                 result.success(null)
             }
+            // 暂停：保前缀、停系统任务。拷贝在 io 线程，结果切回主线程再回 Dart
+            // （MethodChannel.Result 只能在主线程用）。
+            "bgPause" -> {
+                val ids = ((call.argument<List<*>>("ids")) ?: emptyList<Any>())
+                    .map { "$it" }
+                val main = android.os.Handler(android.os.Looper.getMainLooper())
+                DownloadManagerBridge.pauseAsync(appContext, ids) { kept ->
+                    main.post { result.success(kept) }
+                }
+            }
+            // 续传基线：哪些文件还留着前缀、各多少字节。
+            "bgOffsets" -> result.success(DownloadManagerBridge.offsets(appContext))
+            // 前缀移交给 Dart 续传（`Range` 在 DM 上不生效，见 takePrefix 注释）。
+            "bgTakePrefix" -> {
+                val items = mutableMapOf<String, String>()
+                val raw = call.argument<Map<*, *>>("items") ?: emptyMap<Any, Any>()
+                for ((k, v) in raw) {
+                    if (k is String && v != null) items[k] = "$v"
+                }
+                result.success(DownloadManagerBridge.takePrefix(appContext, items))
+            }
             "bgState" -> {
                 result.success(
                     DownloadManagerBridge.snapshot(appContext) { emitBgEvent(it) },

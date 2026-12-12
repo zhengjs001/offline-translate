@@ -316,6 +316,12 @@ class ModelDownloader {
 
   final Map<String, DlTask> _tasks = {};
   final Map<String, _Runner> _runners = {};
+
+  /// 正在进行的「原生保字节式暂停」（按包 id）。
+  ///
+  /// 原生拷前缀是异步的，`start()` 必须等它收尾再投递，否则会把没写完的
+  /// `.keep` 当残片删掉 —— 表现就是「快按暂停又按继续，进度还是归零」。
+  final Map<String, Future<Map<String, int>>> _pausing = {};
   final StreamController<DlTask> _changes = StreamController<DlTask>.broadcast();
 
   /// 状态变更流；UI 订阅后据 progress/state 刷新。
@@ -542,9 +548,15 @@ class ModelDownloader {
         final fromSystem = _bg != null && t.isMultiFile && t.interrupted;
         if (t.state != DlState.done && !fromSystem) {
           final onDisk = await _bytesOnDisk(t);
-          t.receivedBytes = onDisk;
+          // **续传前缀不在包目录里**：暂停时被拷到原生临时目录的 `.keep`，
+          // `_bytesOnDisk` 数不到它。不加回来，重启后一个「已下 32%」的暂停包
+          // 会显示成 0%（2026-12-12 K80 实测）。
+          final kept = await _keptBytesOf(t);
+          final shown = onDisk + kept;
+          t.receivedBytes =
+              (t.totalBytes > 0 && shown > t.totalBytes) ? t.totalBytes : shown;
           // 分片被系统清理 / 用户清缓存：别再假装还留着断点。
-          if (onDisk <= 0 && t.state == DlState.paused) {
+          if (shown <= 0 && t.state == DlState.paused) {
             t.state = DlState.idle;
             t.interrupted = false;
             t.failedOnce = false;
@@ -556,6 +568,21 @@ class ModelDownloader {
       }
     } catch (_) {
       // 损坏的持久化文件：丢弃，从空开始；不阻塞启动。
+    }
+  }
+
+  Future<int> _keptBytesOf(DlTask t) async {
+    final bg = _bg;
+    if (bg == null || !t.isMultiFile) return 0;
+    try {
+      final m = await bg.offsets();
+      var s = 0;
+      for (final f in t.files) {
+        s += m[NativeBgTransfer.fileId(t.id, f.path)] ?? 0;
+      }
+      return s;
+    } catch (_) {
+      return 0;
     }
   }
 
@@ -825,7 +852,9 @@ class ModelDownloader {
       t.error = 'stall';
       _emit(t);
       unawaited(_persist());
-      _cancelNative(t);
+      // 用「保字节式暂停」而不是取消：僵死归位之后用户还会点继续，
+      // `cancel` 会把几百 MB 一起删掉，等于惩罚了网络差的人。
+      _pauseNative(t);
       unawaited(diagLog('[dl] 僵死归位 ${t.id}（${t.receivedBytes} B 零增长）'));
       demoted++;
     }
@@ -844,6 +873,14 @@ class ModelDownloader {
     // 「点了下载没反应」—— 对账把包退回 idle 后紧接着点下载正好撞上这个窗口。
     // 标旧 runner 取消后接管；旧 runner 后续的 remove 用 identity 校验，不会误删。
     _runners[id]?.cancelled = true;
+    // 「刚点暂停就点继续」：原生那边还在拷前缀（最大 568 MB），必须等它收尾。
+    // 不等的话 enqueue 会看到 `.keep` 还没写好、当成残片删掉 —— 暂停又白按了。
+    final pausing = _pausing.remove(id);
+    if (pausing != null) {
+      try {
+        await pausing;
+      } catch (_) {}
+    }
     t.state = DlState.downloading;
     t.error = null;
     // 用户点过一次「继续」，「上次中断」就不该再挂着 —— 否则下到一半又断电
@@ -1077,8 +1114,19 @@ class ModelDownloader {
       if (await finalFile.exists()) await _tryDelete(finalFile);
       pending.add(f);
     }
-    // 批量投递前唯一可信的进度就是「已完整落盘的那些文件」。
-    t.receivedBytes = doneBytes;
+    // 暂停留下的前缀（在原生 `.keep` 里）：它算进度，但**不算** [doneBytes] ——
+    // 后者是「已完整落盘」的基线，事件里的 done 还要叠加上去，重复计会虚高。
+    final kept = pending.isEmpty
+        ? const <String, int>{}
+        : await bg.offsets();
+    var keptBytes = 0;
+    for (final f in pending) {
+      final n = kept[NativeBgTransfer.fileId(t.id, f.path)] ?? 0;
+      if (n > 0) keptBytes += n;
+    }
+
+    // 批量投递前唯一可信的进度就是「已完整落盘的那些文件」+ 保留下来的前缀。
+    t.receivedBytes = doneBytes + keptBytes;
     _emit(t);
 
     if (runner.cancelled) return null;
@@ -1090,12 +1138,64 @@ class ModelDownloader {
     }
     if (pending.isEmpty) return doneBytes;
 
+    // ---- 阶段 1.5 · 有前缀的文件交给 Dart 续传 ----
+    //
+    // 为什么不能继续用原生：**`DownloadManager` 不接受自定义 `Range` 头**
+    // （2026-12-12 K80 实测：`续传投递 off=…` 打了，`*.seg` 一次都没生成，
+    // 最终整文件重下、拼接分支一次没进）。Dart 的 `HttpClient` 那条路是**真续**的
+    // （单文件包一直在用，有 `.part` + `bytes=N-`），把前缀交给它即可，
+    // 语义与「继续」一致：只下剩下的部分。
+    if (kept.isNotEmpty) {
+      final resume = [
+        for (final f in pending)
+          if ((kept[NativeBgTransfer.fileId(t.id, f.path)] ?? 0) > 0) f,
+      ];
+      if (resume.isNotEmpty) {
+        final moved = await bg.takePrefix({
+          for (final f in resume)
+            NativeBgTransfer.fileId(t.id, f.path): partOf(t.id, f.path).path,
+        });
+        if (moved > 0) {
+          pending.removeWhere((f) => resume.contains(f));
+          for (final f in resume) {
+            if (runner.cancelled) return null;
+            if (runner.paused) {
+              t.state = DlState.paused;
+              _emit(t);
+              await _persist();
+              return null;
+            }
+            final part = partOf(t.id, f.path);
+            final finalFile = fileOf(t.id, f.path);
+            await finalFile.parent.create(recursive: true);
+            final ok = await _downloadOneFile(
+              t,
+              f,
+              part,
+              finalFile,
+              runner,
+              baseBytes: doneBytes,
+            );
+            if (!ok) return null;
+            doneBytes += f.size;
+            t.receivedBytes = doneBytes;
+            _emit(t);
+            await _persist();
+          }
+          if (pending.isEmpty) return doneBytes;
+          unawaited(diagLog('[dl] 续传完成 ${resume.length} 个文件（Dart Range）'));
+        }
+      }
+    }
+
     // ---- 阶段 2 · 批量投递：一次全给 ----
     final ctx = _BatchCtx(bg)..doneBytes = doneBytes;
     final requests = <Map<String, String>>[];
     for (final f in pending) {
       final nid = NativeBgTransfer.fileId(t.id, f.path);
       ctx.ids.add(nid);
+      final off = kept[nid] ?? 0;
+      if (off > 0) ctx.offs[nid] = off;
       // **必须先预约再投递**：下完的同一毫秒事件就可能回来，后订阅会漏，
       // 表现就是「文件下好了、界面永远停在 0%」。
       // `expect()` 是覆盖式写 `_waiters[id]`，所以这里预约的 Completer
@@ -1106,6 +1206,8 @@ class ModelDownloader {
         'id': nid,
         'url': t.url.resolve(f.path).toString(),
         'dest': fileOf(t.id, f.path).path,
+        // 清单体积：原生续传拼接后按它校验（系统的 total 在 Range 下可能只是段长）。
+        'size': '${f.size}',
       });
     }
 
@@ -1114,8 +1216,10 @@ class ModelDownloader {
     // 在并发下会互相覆盖。
     final sub = bg.events.where((e) => ctx.ids.contains(e.id)).listen((e) {
       final prev = ctx.inflight[e.id] ?? 0;
-      if (e.done > prev) {
-        ctx.inflight[e.id] = e.done;
+      // 续传时原生只报这一段的 done，前缀要加回来（见 `_BatchCtx.offs`）。
+      final done = e.done + (ctx.offs[e.id] ?? 0);
+      if (done > prev) {
+        ctx.inflight[e.id] = done;
         // 字节真的又动了：解除本文件的「停滞已记账」，下次再停会重新落一条。
         ctx.stallWarned.remove(e.id);
       }
@@ -1146,7 +1250,11 @@ class ModelDownloader {
         await sub.cancel();
         // 取消 / 暂停 / 失败：把整批在系统里的任务一起停掉。
         // 只停当前那一个的话，用户明明按了暂停，后台还在继续下、继续占流量。
-        await bg.cancel(ids: ctx.ids);
+        //
+        // **但暂停时绝不能 cancel**：`cancel` 是 `manager.remove` + 删文件，
+        // 刚拷出来的前缀会当场被清掉 —— 暂停又变回归零。真正停任务在
+        // `_pauseNative` 里已经做完了。
+        if (!runner.paused) await bg.cancel(ids: ctx.ids);
         return null;
       }
       // 这个文件已校验通过：从「在跑」挪进「已完成」，再重算总进度。
@@ -1313,7 +1421,12 @@ class ModelDownloader {
         waiter = bg.expect(nid);
         try {
           await bg.enqueue([
-            {'id': nid, 'url': url, 'dest': finalFile.path},
+            {
+              'id': nid,
+              'url': url,
+              'dest': finalFile.path,
+              'size': '${f.size}',
+            },
           ]);
         } catch (_) {
           await _settleFailed(t, 'bg_channel');
@@ -1431,8 +1544,15 @@ class ModelDownloader {
   /// 只回一个「本文件失败」是不够的：整批都在系统里跑，进度要退回已完成的那
   /// 一档（原生分片随临时文件一起丢），状态要落到 paused / idle。
   Future<bool> _abortBatchFile(DlTask t, _Runner runner, _BatchCtx ctx) async {
+    // **暂停不能把进度打回「已完整落盘」的基线**：`ctx.inflight` 里是各文件
+    // 真实下到的字节（已含续传前缀），这些字节紧接着会被 `_pauseNative` 拷成
+    // `.keep` 保留下来。原来这里直接写 `doneBytes`，界面就从 11% 跳回 0 ——
+    // 用户说的「点暂停进度条就归零」正是这一行。
+    final live = ctx.inflight.values.fold<int>(0, (a, b) => a + b);
     ctx.inflight.clear();
-    t.receivedBytes = ctx.doneBytes;
+    final raw = ctx.doneBytes + live;
+    t.receivedBytes =
+        (t.totalBytes > 0 && raw > t.totalBytes) ? t.totalBytes : raw;
     t.state = runner.paused ? DlState.paused : DlState.idle;
     t.error = null;
     if (runner.cancelled) t.interrupted = false;
@@ -1756,7 +1876,10 @@ class ModelDownloader {
     _emit(t);
     unawaited(diagLog('[dl] 用户暂停 ${t.id} 已下 ${t.receivedBytes}/${t.totalBytes}'));
     // 原生那条连接只能主动停；不停的话系统会一直下完再交付，界面却写着「已暂停」。
-    _cancelNative(t);
+    // 但**不能像取消那样直接删**：`manager.remove` 会把已下字节一起删掉
+    // （2026-12-12 K80 实测：暂停后 tmp 目录清空、73 MB 白下、进度归零）。
+    // `_pauseNative` 先把前缀拷出来，续传才有得续。
+    _pauseNative(t);
     unawaited(_persist());
   }
 
@@ -1771,7 +1894,9 @@ class ModelDownloader {
     t.failedOnce = false;
     t.pausedByUser = false;
     _emit(t);
-    _cancelNative(t);
+    // 暂停的拷贝可能还没收尾：等它结束再取消，否则 cancel 先跑、pause 后到，
+    // 会在临时目录里留下一个「取消之后才出现」的前缀，下次投递莫名其妙从中间续。
+    _stopNativeAfterPause(t, () => _cancelNative(t));
     unawaited(_cleanupFiles(id));
     unawaited(_persist());
   }
@@ -1781,6 +1906,12 @@ class ModelDownloader {
     final t = _tasks[id];
     if (t == null) return;
     _runners[id]?.cancelled = true;
+    final pausing = _pausing.remove(id);
+    if (pausing != null) {
+      try {
+        await pausing;
+      } catch (_) {}
+    }
     _cancelNative(t);
     await _cleanupFiles(id);
     t.state = DlState.idle;
@@ -1791,6 +1922,33 @@ class ModelDownloader {
     t.pausedByUser = false;
     _emit(t);
     await _persist();
+  }
+
+  /// 原生侧的「保字节式暂停」：拷前缀 → 停系统任务。
+  ///
+  /// 与 [_cancelNative] 的区别只有一个，但很关键：**取消连字节一起删，暂停要留**。
+  /// 拷贝在原生 io 线程做（单个文件最大 568 MB，主线程会 ANR），所以这里不等结果，
+  /// 只把 Future 记进 [_pausing]，交给 `start()` 收尾。
+  void _pauseNative(DlTask t) {
+    final bg = _bg;
+    if (bg == null || !t.isMultiFile) return;
+    final ids = [
+      for (final f in t.files) NativeBgTransfer.fileId(t.id, f.path),
+    ];
+    _pausing[t.id] = bg.pause(ids: ids);
+  }
+
+  /// 暂停的拷贝还没收尾时，把「停原生」推迟到它结束之后。
+  ///
+  /// 顺序反了（先 cancel 后 pause 落地）会在临时目录里留下一个「取消之后才出现」
+  /// 的前缀，下次投递会莫名其妙从中间续。
+  void _stopNativeAfterPause(DlTask t, void Function() stop) {
+    final pausing = _pausing.remove(t.id);
+    if (pausing == null) {
+      stop();
+      return;
+    }
+    unawaited(pausing.whenComplete(stop));
   }
 
   /// 停掉这个任务在原生侧的在途文件（非 iOS / 非多文件包为空操作）。
@@ -1891,6 +2049,12 @@ class _BatchCtx {
 
   /// 每个在跑文件的最新 done 字节（按 nid）。事件乱序到达也无所谓，取最大值。
   final Map<String, int> inflight = {};
+
+  /// 续传基线：这个 nid 在暂停时留下的前缀字节数（在 `.keep` 里）。
+  ///
+  /// 原生报的 `done` **只算这一轮 Range 下的那段**，不含前缀；不加这一项，
+  /// 「暂停 → 继续」的瞬间进度会从 73 MB 掉回 2 MB —— 用户看到的就是归零。
+  final Map<String, int> offs = {};
 
   /// 每个文件最后一次「真的有字节增长」的时刻（停滞看门狗用）。
   ///

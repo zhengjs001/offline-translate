@@ -138,6 +138,63 @@ class NativeBgTransfer {
     }
   }
 
+  /// 暂停：让原生**先保住已下字节**再停系统任务，回 `{nid: 保留字节数}`。
+  ///
+  /// 与 [cancel] 的差别是语义级的：`cancel` 会 `manager.remove` 并把文件删掉，
+  /// 暂停不能删 —— 系统没有「暂停但保留文件」的 API，能留字节的只有我们自己
+  /// 拷出来的那份前缀，续传时按 `Range: bytes=<前缀>-` 只取后半段。
+  ///
+  /// iOS / 桌面没有这个通道，走 catch 回空表（那边本来就由 `BgSession` 管恢复）。
+  Future<Map<String, int>> pause({List<String>? ids}) async {
+    try {
+      final r = await _channel.invokeMethod<Map>(
+        'bgPause',
+        {'ids': ids ?? const <String>[]},
+      );
+      final out = <String, int>{};
+      (r ?? const <dynamic, dynamic>{}).forEach((k, v) {
+        final n = (v as num?)?.toInt() ?? 0;
+        if (n > 0) out['$k'] = n;
+      });
+      return out;
+    } catch (_) {
+      return const <String, int>{};
+    }
+  }
+
+  /// 把原生保留的前缀搬到 Dart 指定的分片路径（`nid → 目标路径`）。
+  ///
+  /// 用途：`DownloadManager` **不吃自定义 `Range` 头**，续传得走 Dart 的
+  /// `HttpClient`（它按 `Range` 真续）。前缀在原生临时目录里、路径又是 nid 的
+  /// MD5，这套规则不该由 Dart 复制，所以让原生搬过来并清掉续传记账。
+  Future<int> takePrefix(Map<String, String> items) async {
+    if (items.isEmpty) return 0;
+    try {
+      final r = await _channel.invokeMethod<int>(
+        'bgTakePrefix',
+        {'items': items},
+      );
+      return r ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// 当前还留着前缀的 nid → 字节数（冷启动后也能取到，落盘在原生 prefs 里）。
+  Future<Map<String, int>> offsets() async {
+    try {
+      final r = await _channel.invokeMethod<Map>('bgOffsets');
+      final out = <String, int>{};
+      (r ?? const <dynamic, dynamic>{}).forEach((k, v) {
+        final n = (v as num?)?.toInt() ?? 0;
+        if (n > 0) out['$k'] = n;
+      });
+      return out;
+    } catch (_) {
+      return const <String, int>{};
+    }
+  }
+
   /// 拉一次原生真值。回前台 / 冷启动对账用 —— 后台期间 Dart 被冻住，
   /// 它自己记的字节数一定落后，只有原生知道真实进度。
   Future<Map<String, dynamic>> snapshot() async {

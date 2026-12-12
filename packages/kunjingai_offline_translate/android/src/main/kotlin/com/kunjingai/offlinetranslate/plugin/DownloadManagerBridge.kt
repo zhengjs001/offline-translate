@@ -44,6 +44,18 @@ object DownloadManagerBridge {
     private const val TMP_DIR = "kunjing-dl"
     private const val PART_SUFFIX = ".dmpart"
 
+    /**
+     * 暂停时保留下来的前缀字节数。
+     *
+     * **这是「暂停不清零」的唯一依据**：`manager.remove()` 会把系统那份文件一起删掉，
+     * 系统侧没有任何「暂停但保留文件」的 API。所以暂停前必须把已下到的字节拷成
+     * `*.keep`，续传时按 `Range: bytes=<前缀长度>-` 只取后半段。
+     */
+    private const val KEY_OFF = "nid_off"
+
+    /** 续传段 `*.seg` 补齐后要校验的字节数（拼错了宁可从 0 重下，也不能交付坏文件）。 */
+    private const val KEY_EXPECT = "nid_expect"
+
     /** copy 大文件（最大 568 MB）不能占主线程，也不能和日志抢同一个线程。 */
     private val io = Executors.newSingleThreadExecutor { r ->
         Thread(r, "kunjing-dm").apply { isDaemon = true }
@@ -101,6 +113,41 @@ object DownloadManagerBridge {
     }
 
     private fun tmpFile(ctx: Context, nid: String) = File(tmpDir(ctx), tmpName(nid))
+
+    /** 续传时系统写的那一段（**不含** `*.keep` 里的前缀）。 */
+    private fun segFile(ctx: Context, nid: String) =
+        File(tmpDir(ctx), tmpName(nid) + ".seg")
+
+    /** 暂停时从系统那份里拷出来的前缀。 */
+    private fun keepFile(ctx: Context, nid: String) =
+        File(tmpDir(ctx), tmpName(nid) + ".keep")
+
+    /**
+     * 只拷前 [bytes] 个字节。
+     *
+     * 系统那份在拷贝期间还会继续增长，所以**不能按 `src.length()` 全拷**：
+     * 长度必须在开始那一刻定死，否则拷进来的可能是「一半旧数据 + 一半新数据」，
+     * 越界部分还会把续传的偏移算错。
+     *
+     * @return 实际写入的字节数（小于 [bytes] 说明源被提前删了，调用方要当失败处理）。
+     */
+    private fun copyPrefix(src: File, dst: File, bytes: Long): Long {
+        if (bytes <= 0 || !src.exists()) return 0
+        var left = minOf(bytes, src.length())
+        val want = left
+        dst.outputStream().use { output ->
+            src.inputStream().use { input ->
+                val buf = ByteArray(64 * 1024)
+                while (left > 0) {
+                    val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+                    if (n <= 0) break
+                    output.write(buf, 0, n)
+                    left -= n
+                }
+            }
+        }
+        return want - left
+    }
 
     /**
      * 系统下载器的通知可见性。
@@ -194,13 +241,47 @@ object DownloadManagerBridge {
             }
 
             val tmp = tmpFile(ctx, nid)
-            if (tmp.exists()) tmp.delete() // 旧残片：DownloadManager 不会续一个来路不明的文件
+            val seg = segFile(ctx, nid)
+            val keep = keepFile(ctx, nid)
+            // 暂停留下的前缀：有它才能从断点续，没有就是全新一轮。
+            val off = if (keep.exists() && keep.length() > 0) {
+                prefs(ctx).getLong("$KEY_OFF:$nid", keep.length())
+            } else {
+                0L
+            }
+            // 清单体积：续传拼接后要按它校验。系统的 `TOTAL_SIZE_BYTES` 在 Range
+            // 请求下可能只报「这一段」的大小，靠它校验会把好文件判成坏文件。
+            val expectPref = f["size"]?.toLongOrNull() ?: 0L
+            if (expectPref > 0) {
+                prefs(ctx).edit().putLong("$KEY_EXPECT:$nid", expectPref).apply()
+            }
+            if (seg.exists()) seg.delete() // 上一轮没拼完的半截，宁可丢
+            if (off <= 0) {
+                // 旧残片：DownloadManager 不会续一个来路不明的文件
+                if (tmp.exists()) tmp.delete()
+                if (keep.exists()) keep.delete()
+            }
 
             val req = DownloadManager.Request(Uri.parse(url))
-                .setDestinationInExternalFilesDir(
+            if (off > 0) {
+                DiagLog.write(
+                    ctx,
+                    "[dm] 续传投递 $nid off=$off keep=${keep.length()}",
+                    false,
+                )
+                // 续传：只要前缀之后那一段，落到 .seg，完成时由 [finish] 拼接。
+                // `addRequestHeader` 在个别 ROM 上会抛，包一层；服务端若不支持 Range
+                // 会回 200 全量，那时 .seg 就是整包，长度校验会把这种情况挡下来。
+                runCatching { req.addRequestHeader("Range", "bytes=$off-") }
+                req.setDestinationInExternalFilesDir(
+                    ctx, Environment.DIRECTORY_DOWNLOADS, "$TMP_DIR/${seg.name}",
+                )
+            } else {
+                req.setDestinationInExternalFilesDir(
                     ctx, Environment.DIRECTORY_DOWNLOADS, "$TMP_DIR/${tmp.name}",
                 )
-                .setNotificationVisibility(notifyVisibility())
+            }
+            req.setNotificationVisibility(notifyVisibility())
                 // 系统必然要发这条通知（见 notifyVisibility 的注释），那就让内容有用一点：
                 // 我们在搬运完成后会 manager.remove，通知随之消失，不会常驻。
                 .setTitle(nid.substringAfter('|', nid))
@@ -235,11 +316,121 @@ object DownloadManagerBridge {
             val id = map.remove(nid) ?: continue
             runCatching { manager.remove(id) }
             runCatching { tmpFile(ctx, nid).delete() }
+            runCatching { segFile(ctx, nid).delete() }
+            // 取消是「不要了」，前缀也得删；否则下次投递会莫名其妙从中间续。
+            runCatching { keepFile(ctx, nid).delete() }
             p.remove("$KEY_DEST:$nid")
+            p.remove("$KEY_OFF:$nid")
+            p.remove("$KEY_EXPECT:$nid")
         }
         p.apply()
         saveMap(ctx, map)
         DiagLog.write(ctx, "[dm] 取消 ${targets.size} 个", false)
+    }
+
+    /**
+     * 暂停：把系统那份里**已经下到的字节拷成前缀**，再停系统任务。
+     *
+     * 为什么必须拷出来：`manager.remove()` 会把系统那份一起删掉 —— 2026-12-12
+     * K80 实测，暂停后 `kunjing-dl` 目录直接空掉，73 MB 白下、界面从 11% 掉回 0%。
+     * 而系统没有「暂停但保留文件」的 API，能留住字节的只有我们自己手里这份。
+     *
+     * 拷贝在 [io] 上做（单个文件最大 568 MB，主线程会 ANR），调用方等 Future 回来
+     * 再认为「暂停完成」；`enqueue` 在拿到前缀前不会重投同一个 nid。
+     *
+     * @return `{nid: 保留字节数}`，Dart 用它把界面停在真实进度上。
+     */
+    fun pause(ctx: Context, nids: List<String>): Map<String, Any> {
+        val manager = dm(ctx) ?: return emptyMap()
+        val map = loadMap(ctx)
+        val p = prefs(ctx).edit()
+        val kept = mutableMapOf<String, Any>()
+        var total = 0L
+        for (nid in nids) {
+            val id = map.remove(nid) ?: continue
+            // 以系统报的已下字节为准，不看文件长度：部分 ROM 会预分配整文件大小。
+            val done = rowOf(manager, id)?.done ?: 0L
+            val src = tmpFile(ctx, nid)
+            val keep = keepFile(ctx, nid)
+            val n = if (done > 0) {
+                runCatching { copyPrefix(src, keep, done) }.getOrDefault(0L)
+            } else {
+                0L
+            }
+            // 拷完再 remove。顺序反了就是「两边都没了」。
+            runCatching { manager.remove(id) }
+            runCatching { if (src.exists()) src.delete() }
+            runCatching { if (segFile(ctx, nid).exists()) segFile(ctx, nid).delete() }
+            if (n > 0) {
+                p.putLong("$KEY_OFF:$nid", n)
+                kept[nid] = n
+                total += n
+            } else {
+                runCatching { if (keep.exists()) keep.delete() }
+                p.remove("$KEY_OFF:$nid")
+            }
+        }
+        p.apply()
+        saveMap(ctx, map)
+        DiagLog.write(ctx, "[dm] 暂停 ${nids.size} 个、保留 $total 字节", false)
+        return kept
+    }
+
+    /**
+     * [pause] 的异步入口：拷贝可能上千毫秒，不能占主线程（会 ANR）。
+     * 回调仍在 [io] 线程，调用方负责切回主线程。
+     */
+    fun pauseAsync(ctx: Context, nids: List<String>, onResult: (Map<String, Any>) -> Unit) {
+        io.execute {
+            val kept = runCatching { pause(ctx, nids) }.getOrElse { emptyMap() }
+            onResult(kept)
+        }
+    }
+
+    /**
+     * 把保留的前缀 `*.keep` 交给 Dart（搬到它指定的路径），并清掉续传记账。
+     *
+     * 为什么要移交、而不是让 DM 自己带着 `Range` 续：**`DownloadManager` 不接受
+     * 自定义 `Range` 头**（2026-12-12 K16 实测：`续传投递 off=…` 打了，但 `*.seg`
+     * 从未生成，最终仍是整文件重下、拼接分支一次没进）。Dart 的 `HttpClient`
+     * 那条路是**真的**按 `Range` 续的（单文件包一直在用），所以把前缀交给它。
+     *
+     * 路径由 nid 的 MD5 决定，这套命名规则不该让 Dart 复制一份，所以在这里搬。
+     */
+    fun takePrefix(ctx: Context, items: Map<String, String>): Int {
+        var n = 0
+        for ((nid, dest) in items) {
+            val keep = keepFile(ctx, nid)
+            if (!keep.exists() || keep.length() <= 0) continue
+            val out = File(dest)
+            out.parentFile?.mkdirs()
+            runCatching {
+                if (out.exists()) out.delete()
+                if (!keep.renameTo(out)) {
+                    keep.inputStream().use { i ->
+                        out.outputStream().use { o -> i.copyTo(o) }
+                    }
+                    keep.delete()
+                }
+                prefs(ctx).edit().remove("$KEY_OFF:$nid").remove("$KEY_EXPECT:$nid").apply()
+                n++
+            }
+        }
+        if (n > 0) DiagLog.write(ctx, "[dm] 前缀移交 $n 个给 Dart 续传", false)
+        return n
+    }
+
+    /** 当前所有「已暂停但保留着前缀」的 nid → 字节数。Dart 续传时用它接上进度。 */
+    fun offsets(ctx: Context): Map<String, Any> {
+        val all = prefs(ctx).all
+        val out = mutableMapOf<String, Any>()
+        for ((k, v) in all) {
+            if (!k.startsWith("$KEY_OFF:")) continue
+            val nid = k.removePrefix("$KEY_OFF:")
+            val n = (v as? Long) ?: continue
+            if (n > 0 && keepFile(ctx, nid).exists()) out[nid] = n
+        }
+        return out
     }
 
     /**
@@ -361,6 +552,7 @@ object DownloadManagerBridge {
         val manager = dm(ctx) ?: return
         val map = loadMap(ctx)
         val nid = map.entries.firstOrNull { it.value == downloadId }?.key ?: return
+        DiagLog.write(ctx, "[dm] 广播完成 id=$downloadId nid=$nid", false)
         finish(ctx, manager, downloadId, nid, onEvent)
     }
 
@@ -382,7 +574,24 @@ object DownloadManagerBridge {
         onEvent: (Map<String, Any>) -> Unit,
     ) {
         if (!moving.add(downloadId)) return
+        // **暂停 / 取消之后到达的完成广播必须直接丢弃。**
+        // 2026-12-12 实测：暂停那一刻恰好有个文件下完，广播晚到 45 ms，
+        // 这条 finish 找不到 tmp（已被 pause 删），走进「按 id 再找一次」的分支，
+        // 抛出「临时文件不存在」，然后 catch 把刚拷好的 `.keep` 当残片删掉 ——
+        // 154 MB 前缀当场消失，暂停白按。
+        // 判据：还在 `nid → downloadId` 映射里的才是「下完待搬」，否则归 pause/cancel 管。
+        if (!loadMap(ctx).containsKey(nid)) {
+            moving.remove(downloadId)
+            return
+        }
         val destPath = destOf(ctx, nid)
+        DiagLog.write(
+            ctx,
+            "[dm] finish 入口 $nid id=$downloadId status=${rowOf(manager, downloadId)?.status} " +
+                "tmp=${tmpFile(ctx, nid).exists()} seg=${segFile(ctx, nid).exists()} " +
+                "keep=${keepFile(ctx, nid).exists()}",
+            false,
+        )
         if (destPath == null) {
             moving.remove(downloadId)
             onEvent(
@@ -397,12 +606,55 @@ object DownloadManagerBridge {
         val dest = File(destPath)
         val part = File(destPath + PART_SUFFIX)
 
+        val seg = segFile(ctx, nid)
+        val keep = keepFile(ctx, nid)
+
         io.execute {
-            // 期望大小必须在 `remove` 之前取：remove 之后系统那条记录就查不到了，
-            // 长度校验会静默失效（然后就可能出现「大小刚好不对却当成品交付」）。
-            val expect = rowOf(manager, downloadId)?.total ?: -1L
+            // **守卫必须在执行时刻再判一次**：上面那次是在主线程判的，
+            // 而 `pause` 的「删映射」是在 io 线程里做的 —— 广播先到、pause 后跑，
+            // 主线程那次判据就是过期的（2026-12-12 实测：暂停后 40 ms 仍判了一次失败，
+            // 把 205 MB 前缀删了）。
+            if (!loadMap(ctx).containsKey(nid)) {
+                moving.remove(downloadId)
+                return@execute
+            }
+            // 以清单体积为准（见 `enqueue` 里 KEY_EXPECT 的注释）；没有清单才退回系统值。
+            val expectPref = prefs(ctx).getLong("$KEY_EXPECT:$nid", 0L)
+            val expect = if (expectPref > 0) {
+                expectPref
+            } else {
+                rowOf(manager, downloadId)?.total ?: -1L
+            }
             try {
-                if (!tmp.exists()) {
+                if (seg.exists()) {
+                    // 续传段：先与前缀拼成整文件，再走下面的搬运。
+                    // 服务端若无视 Range 回了 200 全量，这里拼出来会超出 expect，
+                    // 由下面的长度校验挡掉（宁可从 0 重下，也不交付坏文件）。
+                    val payload = if (keep.exists() && keep.length() > 0) {
+                        // **必须 append 追加**：`keep.outputStream()` 是写模式，
+                        // 会先把前缀截成 0 再写，拼出来只剩后半段 —— 大小刚好对不上
+                        // 清单，然后被长度校验判成坏文件，白下一次。
+                        java.io.FileOutputStream(keep, true).use { out ->
+                            seg.inputStream().use { input -> input.copyTo(out) }
+                        }
+                        runCatching { seg.delete() }
+                        keep
+                    } else {
+                        seg
+                    }
+                    runCatching { manager.remove(downloadId) }
+                    dest.parentFile?.mkdirs()
+                    if (part.exists()) part.delete()
+                    payload.inputStream().use { input ->
+                        part.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    runCatching { payload.delete() }
+                    DiagLog.write(
+                        ctx,
+                        "[dm] 拼接续传段 $nid → ${part.length()}/$expect",
+                        false,
+                    )
+                } else if (!tmp.exists()) {
                     // 系统可能已把文件移到它自己的目录（部分 ROM 行为），按 id 再找一次。
                     val uri = manager.getUriForDownloadedFile(downloadId)
                         ?: throw IllegalStateException("临时文件不存在")
@@ -439,7 +691,11 @@ object DownloadManagerBridge {
                 val map = loadMap(ctx)
                 map.remove(nid)
                 saveMap(ctx, map)
-                prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
+                prefs(ctx).edit()
+                    .remove("$KEY_DEST:$nid")
+                    .remove("$KEY_OFF:$nid")
+                    .remove("$KEY_EXPECT:$nid")
+                    .apply()
                 DiagLog.write(ctx, "[dm] 完成搬运 $nid → $destPath", false)
                 onEvent(
                     mapOf(
@@ -449,6 +705,12 @@ object DownloadManagerBridge {
                 )
             } catch (e: Exception) {
                 runCatching { if (part.exists()) part.delete() }
+                // 续传失败一律丢掉前缀：留着它下一轮还会拼出同样的长度，
+                // 变成「永远差几字节」的死循环。宁可重下，也不能卡住。
+                runCatching { if (seg.exists()) seg.delete() }
+                runCatching { if (keep.exists()) keep.delete() }
+                runCatching { if (tmp.exists()) tmp.delete() }
+                prefs(ctx).edit().remove("$KEY_OFF:$nid").remove("$KEY_EXPECT:$nid").apply()
                 DiagLog.write(ctx, "[dm] 搬运失败 $nid：$e", false)
                 onEvent(
                     mapOf(

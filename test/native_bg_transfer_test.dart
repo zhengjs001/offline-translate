@@ -79,6 +79,12 @@ void main() {
           return {'queued': queued, 'skipped': files.length - queued, 'active': queued};
         case 'bgCancel':
           return null;
+        // 暂停走这条：原生回「每个文件保住了多少字节」。
+        case 'bgPause':
+          return <String, Object>{};
+        // 续传基线：还留着前缀的 nid → 字节数。
+        case 'bgOffsets':
+          return <String, Object>{};
         case 'bgState':
           return {'running': false, 'remaining': 0.0, 'nativeTasks': const []};
         default:
@@ -210,12 +216,20 @@ void main() {
     final t = await _waitFor(dl, 'pkg', (x) => x.state == DlState.paused);
     expect(t.state, DlState.paused);
     expect(t.interrupted, isFalse, reason: '用户自己按的暂停，不是「上次中断」');
-    expect(t.receivedBytes, 0, reason: '原生分片随临时文件丢弃，进度回到底数');
 
-    await _until(() => calls.any((c) => c.method == 'bgCancel'));
-    final cancel = calls.lastWhere((c) => c.method == 'bgCancel');
-    final ids = ((cancel.arguments as Map)['ids'] as List).cast<String>();
+    // **暂停必须是 bgPause，不能是 bgCancel**（2026-12-12 真机回归）：
+    // `bgCancel` 会 `manager.remove` 并把临时文件删掉，K80 实测暂停后 73 MB
+    // 白下、界面从 11% 掉回 0%。`bgPause` 先把前缀拷成 `.keep` 再停任务，
+    // 续传才有得续。
+    await _until(() => calls.any((c) => c.method == 'bgPause'));
+    final pauseCall = calls.lastWhere((c) => c.method == 'bgPause');
+    final ids = ((pauseCall.arguments as Map)['ids'] as List).cast<String>();
     expect(ids, contains('pkg|a.bin'));
+    expect(
+      calls.where((c) => c.method == 'bgCancel'),
+      isEmpty,
+      reason: '暂停绝不能走 cancel —— 那是「删掉已下字节」的语义',
+    );
 
     await dl.dispose();
   });
