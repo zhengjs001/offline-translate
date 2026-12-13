@@ -1635,6 +1635,19 @@ class ModelDownloader {
     _Runner runner, {
     required int baseBytes,
   }) async {
+    // P20-b：SHA 不符**不能一次就把整包停掉**。
+    //
+    // 现场（K80 / 6106，23 号文档第 32 章）：暂停时原生按系统报的
+    // `COLUMN_BYTES_DOWNLOADED_SO_FAR` 拷前缀，这个数在这台机器上会虚高
+    // （界面 90 MB、原生说保留 372 MB），于是 `.keep` 里混进了没写过的空洞。
+    // 下一轮 Dart 从「前缀长度」接着续：长度必然刚好凑满清单尺寸 → 长度校验
+    // 永远通过 → 只有 SHA 会失败。而旧代码把 `sha` 判成 fatal，一次就
+    // `_settleFailed`，用户看到「下载已暂停：文件校验失败」，必须人工点继续。
+    //
+    // 现在给它**一次**自愈：作废前缀（`.part` + 原生 `.keep`/续传记账）→ 整文件
+    // 从 0 重下 → 再验。只自愈一次，第二次仍不过才归位 —— 真坏的资源不该被
+    // 无限重下（372 MB 一个文件，空转会烧掉整晚流量）。
+    var healed = false;
     for (var attempt = 0;; attempt++) {
       final r = await _downloadOneFileOnce(
         t,
@@ -1651,6 +1664,15 @@ class ModelDownloader {
         case _FileOutcome.paused:
           return false;
         case _FileOutcome.fatal:
+          if (!healed && (r.code == 'sha' || r.code == 'sha_part')) {
+            healed = true;
+            unawaited(diagLog(
+              '[dl] 校验失败自愈 ${f.path}（code=${r.code}）：'
+              '作废前缀（含原生记账）后从 0 重下',
+            ));
+            await _dropPrefix(t, f, part);
+            continue;
+          }
           // 这里以前只是 return false，状态留在 downloading、进度还在满格，
           // 用户看到的就是永久「校验中…」。任何 fatal 都必须归位成可续传。
           await _settleFailed(t, r.code);
@@ -1670,6 +1692,58 @@ class ModelDownloader {
           await Future<void>.delayed(retryBackoff(attempt));
 
       }
+    }
+  }
+
+  /// 把一个文件的前缀**彻底作废**：`.part` + 原生那份 `.keep` 与续传记账。
+  ///
+  /// 只删 `.part` 是不够的：原生 `KEY_OFF` 还在，下一轮 `bg.offsets()` 仍会把它
+  /// 算成「已下 N 字节」（进度虚高），`takePrefix` 又会把同一份坏前缀搬回来 ——
+  /// 于是「删了重下」变成「删了又把坏的搬回来」，SHA 永远过不去。
+  ///
+  /// `bg.cancel` 在原生侧正是「不要了」：删 tmp / seg / keep、清 `KEY_OFF` 与
+  /// `KEY_EXPECT`。Dart 自己的 `.part` 由这里删。
+  /// [part] 为 null 时只清原生那份（批量路线没有 Dart 分片）。
+  Future<void> _dropPrefix(DlTask t, DlFile f, File? part) async {
+    if (part != null) await _tryDelete(part);
+    final bg = _bg;
+    if (bg == null) return;
+    try {
+      await bg.cancel(ids: [NativeBgTransfer.fileId(t.id, f.path)]);
+    } catch (_) {
+      // 原生不在（桌面 / 测试）或通道已断：`.part` 已删，最多是原生那边
+      // 留一份没人认领的 `.keep`，不影响这次重下。
+    }
+  }
+
+  /// 这份 `.part` 的尾部是不是一片 0x00（**空洞**特征）。
+  ///
+  /// K80 上系统报的 `done` 会超前于真实写入，而部分 ROM 的临时文件是**预分配**
+  /// 的：多出来的那截读出来就是 0。这种前缀一旦被当成"已下字节"接续，长度会
+  /// 刚好凑满清单尺寸、内容却永远对不上 —— 只能等 SHA 失败。
+  ///
+  /// 只看最后 64 KB，且要求这段**全为 0** 才判空洞：真实模型里连续 64 KB 全零
+  /// 几乎不会出现，误判的代价也只是这一个文件多下一次（安全方向）；漏判则由
+  /// SHA 失败后的自愈兜底（见 [_downloadOneFile]）。
+  Future<bool> _prefixTailIsHole(File part) async {
+    const probe = 64 * 1024;
+    try {
+      final len = await part.length();
+      if (len < probe) return false;
+      final raf = await part.open();
+      try {
+        await raf.setPosition(len - probe);
+        final tail = await raf.read(probe);
+        if (tail.length < probe) return false;
+        for (final b in tail) {
+          if (b != 0) return false;
+        }
+        return true;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
     }
   }
 
@@ -1836,6 +1910,11 @@ class ModelDownloader {
 
       await _tryDelete(finalFile);
       _dropInflight(t, ctx, nid);
+      // P20-b：坏内容可能来自原生那份 `.keep` —— `finish()` 在 `off > 0` 时会做
+      // 「keep + seg」拼接，前缀是坏的，拼出来的整包就一定是坏的。重投（或把
+      // 「继续」交给用户）之前必须把它作废，否则 6 次重试全打在同一份坏前缀上。
+      // 批量路线没有 Dart 分片，只清原生那份。
+      await _dropPrefix(t, f, null);
       if (attempt >= maxRetries) {
         // 坏文件已删、进度已由 `_dropInflight` 退回本文件起点；状态归位 paused，
         // 用户点「继续」会重下这一个文件（不是整包）。
@@ -1917,6 +1996,18 @@ class ModelDownloader {
       await _tryDelete(part);
       existing = 0;
     }
+    // P20-c：前缀尾部是一片空洞（全零）就先丢掉。
+    //
+    // K80 现场：原生按系统 `done` 拷前缀，`done` 超前时多出来的那截是预分配的
+    // 空洞。空洞一旦进入 `.part`，后面无论接续得多正确，拼出来的整包 SHA 都过
+    // 不了 —— 与其等下完 372 MB 再失败，不如现在扔掉这几百 KB。
+    if (existing > 0 && await _prefixTailIsHole(part)) {
+      unawaited(diagLog(
+        '[dl] 前缀尾部全零（空洞）${f.path}：丢弃 $existing 字节，从 0 重下',
+      ));
+      await _tryDelete(part);
+      existing = 0;
+    }
     // K80 现场：暂停时原生把**整个文件**拷进 `.keep`，继续后前缀移交到
     // `.part`，此时 existing == f.size。旧代码照样发 `Range: bytes=size-`，
     // 服务器回 416（Range Not Satisfiable）→ fatal → 外层直接 return false，
@@ -1981,6 +2072,35 @@ class ModelDownloader {
     if (existing > 0 && resp.statusCode != HttpStatus.partialContent) {
       appendFrom = 0;
       restart = true;
+    }
+
+    // P20-a：**别只信「前缀长度」这一个数。**
+    //
+    // 回了 206 也不代表响应体就是我们想要的那一段：中间层改写 Range、CDN 回落
+    // 到整段、或者服务端按对齐边界切，都会让「前缀 + 响应体」长度刚好等于清单
+    // 尺寸，长度校验永远通过，只有 SHA 会失败 —— 而 SHA 失败要重下整个文件。
+    // 这里把 Content-Range 的起点/总长、以及 Content-Length 三个数核一遍：
+    // 对不上就**丢掉旧分片、下一轮从 0 重新请求**（不能拿这一段当整包写）。
+    if (existing > 0 && !restart && resp.statusCode == HttpStatus.partialContent) {
+      final cr = resp.headers.value(HttpHeaders.contentRangeHeader) ?? '';
+      final m = RegExp(r'bytes\s+(\d+)-(\d+)/(\d+|\*)').firstMatch(cr);
+      final start = m == null ? -1 : int.parse(m.group(1)!);
+      final total =
+          (m == null || m.group(3) == '*') ? -1 : int.parse(m.group(3)!);
+      final bodyLen = resp.contentLength;
+      final inRange = (start < 0 || start == existing) &&
+          (total <= 0 || f.size <= 0 || total == f.size) &&
+          (bodyLen <= 0 || f.size <= 0 || existing + bodyLen == f.size);
+      if (!inRange) {
+        await resp.drain<void>();
+        runner.abort = null; // 这条响应已经结束，别再让 demoteStalled 去掐它
+        await _tryDelete(part);
+        unawaited(diagLog(
+          '[dl] 续传范围不符 ${f.path}：请求从 $existing 起，'
+          '服务端 Content-Range="$cr" body=$bodyLen 清单=${f.size}，丢弃分片从 0 重下',
+        ));
+        return (outcome: _FileOutcome.retryable, code: 'range');
+      }
     }
 
     final digestSink = _DigestSink();

@@ -7,23 +7,29 @@ import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
 
-/// 本地 HTTP 服务：支持 Range 206，可配置是否忽略 Range（模拟不支持的服务端）。
+/// 本地 HTTP 服务：支持 Range 206，可配置是否忽略 Range（模拟不支持的服务端），
+/// 也可配置「206 但谎报起点」（模拟中间层改写 Range / CDN 按对齐边界切段）。
 class _TestServer {
   final HttpServer server;
   final List<int> payload;
   final bool honorRange;
+
+  /// true 时：收到 Range 照样回 206，但 `Content-Range` 里谎报 `bytes 0-…`，
+  /// 实际给的还是从 `start` 开始的段 —— 正是 P20-a 要挡的那种「长度对、内容错」。
+  final bool lieRangeStart;
   final List<String?> rangeHeaders = [];
   final String sha;
 
-  _TestServer._(this.server, this.payload, this.honorRange)
+  _TestServer._(this.server, this.payload, this.honorRange, this.lieRangeStart)
     : sha = sha256.convert(payload).toString();
 
   static Future<_TestServer> start(
     List<int> payload, {
     bool honorRange = true,
+    bool lieRangeStart = false,
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final t = _TestServer._(server, payload, honorRange);
+    final t = _TestServer._(server, payload, honorRange, lieRangeStart);
     server.listen(t._handle);
     return t;
   }
@@ -51,7 +57,9 @@ class _TestServer {
       res.statusCode = HttpStatus.partialContent;
       res.headers.set(
         HttpHeaders.contentRangeHeader,
-        'bytes $start-${payload.length - 1}/${payload.length}',
+        lieRangeStart
+            ? 'bytes 0-${slice.length - 1}/${payload.length}'
+            : 'bytes $start-${payload.length - 1}/${payload.length}',
       );
       res.headers.contentLength = slice.length;
       res.add(slice);
@@ -658,6 +666,128 @@ void main() {
       await srv.stop();
     });
 
+    // ---- P20：续传前缀不可信（K80 / 6106 现场，23 号文档第 32 章）---------
+    //
+    // 现场：暂停时原生按系统 `done` 拷前缀，`done` 虚高 → `.keep` 里混进空洞/
+    // 错字节 → 下一轮从「前缀长度」接着续 → 长度刚好凑满清单尺寸 → 长度校验永远
+    // 通过、只有 SHA 失败 → 旧代码把 `sha` 判成 fatal，一次就把整包停成
+    // 「下载已暂停：文件校验失败」，必须人工点继续。
+    test('P20-b 坏前缀：SHA 不符自动作废前缀从 0 重下，不许整包停住等人点继续', () async {
+      final a = _randomBytes(200 * 1024);
+      final b = _randomBytes(8 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a, 'sub/b.bin': b});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      await tmp.create(recursive: true);
+      // 前缀是「同长度的错字节」：非零（不会触发空洞自检），也不是真前缀。
+      final seed1 = dl.partOf('asr', 'a.bin');
+      await seed1.parent.create(recursive: true);
+      await seed1.writeAsBytes(List<int>.filled(80 * 1024, 0x5a));
+
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
+      await dl.start('asr');
+      final t = await _waitFor(
+        dl,
+        'asr',
+        (x) => x.state == DlState.done || x.failedOnce,
+        timeout: const Duration(seconds: 20),
+      );
+
+      expect(
+        t.state,
+        DlState.done,
+        reason: '坏前缀必须自愈（作废前缀后整文件重下），不能停在「文件校验失败」',
+      );
+      expect(
+        sha256.convert(await dl.fileOf('asr', 'a.bin').readAsBytes()).toString(),
+        srv.shas['a.bin'],
+      );
+      expect(
+        srv.rangesFor('pkg/a.bin').first,
+        'bytes=${80 * 1024}-',
+        reason: '第一次应接着前缀续',
+      );
+      expect(
+        srv.rangesFor('pkg/a.bin').last,
+        isNull,
+        reason: '自愈后必须整文件从 0 重下（不再带 Range）',
+      );
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('P20-c 前缀尾部全零（空洞）：直接丢弃前缀，从 0 下', () async {
+      final a = _randomBytes(200 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a});
+
+      final dl = ModelDownloader(rootDir: tmp);
+      await tmp.create(recursive: true);
+      // 前 80 KB 是真前缀，后面跟 64 KB 空洞 —— K80 上 `done` 虚高就是这个形状。
+      final seed2 = dl.partOf('asr', 'a.bin');
+      await seed2.parent.create(recursive: true);
+      await seed2.writeAsBytes([
+        ...a.sublist(0, 80 * 1024),
+        ...List<int>.filled(64 * 1024, 0),
+      ]);
+
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
+      await dl.start('asr');
+      final t = await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+
+      expect(t.state, DlState.done);
+      expect(
+        srv.rangesFor('pkg/a.bin'),
+        everyElement(isNull),
+        reason: '发现空洞就该从 0 整文件下，别拿带洞的前缀去续',
+      );
+      expect(
+        sha256.convert(await dl.fileOf('asr', 'a.bin').readAsBytes()).toString(),
+        srv.shas['a.bin'],
+      );
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
+    test('P20-a 服务端 206 却谎报起点：丢弃分片从 0 重下，别把错段当续传', () async {
+      final a = _randomBytes(200 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a}, lieRangeStart: true);
+
+      final dl = ModelDownloader(rootDir: tmp);
+      await tmp.create(recursive: true);
+      final seed3 = dl.partOf('asr', 'a.bin');
+      await seed3.parent.create(recursive: true);
+      await seed3.writeAsBytes(a.sublist(0, 40 * 1024));
+
+      dl.upsert(
+        DlTask(id: 'asr', url: srv.manifestUri, sha256: null, totalBytes: 0),
+      );
+      await dl.start('asr');
+      final t = await _waitFor(
+        dl,
+        'asr',
+        (x) => x.state == DlState.done || x.failedOnce,
+      );
+
+      expect(
+        t.state,
+        DlState.done,
+        reason: 'Content-Range 起点对不上时必须重来，而不是把错段拼上去',
+      );
+      expect(
+        sha256.convert(await dl.fileOf('asr', 'a.bin').readAsBytes()).toString(),
+        srv.shas['a.bin'],
+      );
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
     // ---- 启动对账（verify deep:false + invalidate）----------------------
     //
     // 背景：`done` 是持久化标记，文件却可能已经不在了，或者服务端换包后新清单
@@ -962,9 +1092,18 @@ class _MultiServer {
   final Map<String, String> shas = {};
   final String? corrupt;
   final bool manifestOk;
+
+  /// true 时：收到 Range 照样回 206，但 `Content-Range` 谎报 `bytes 0-…`（P20-a）。
+  final bool lieRangeStart;
   final Map<String, List<String?>> _ranges = {};
 
-  _MultiServer._(this.server, this.files, this.corrupt, this.manifestOk) {
+  _MultiServer._(
+    this.server,
+    this.files,
+    this.corrupt,
+    this.manifestOk,
+    this.lieRangeStart,
+  ) {
     files.forEach((path, bytes) {
       shas[path] = sha256.convert(bytes).toString();
     });
@@ -975,9 +1114,10 @@ class _MultiServer {
     Map<String, List<int>> files, {
     String? corrupt,
     bool manifestOk = true,
+    bool lieRangeStart = false,
   }) async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    return _MultiServer._(server, files, corrupt, manifestOk);
+    return _MultiServer._(server, files, corrupt, manifestOk, lieRangeStart);
   }
 
   Uri get manifestUri =>
@@ -1053,7 +1193,9 @@ class _MultiServer {
       res.statusCode = HttpStatus.partialContent;
       res.headers.set(
         HttpHeaders.contentRangeHeader,
-        'bytes $start-${payload.length - 1}/${payload.length}',
+        lieRangeStart
+            ? 'bytes 0-${slice.length - 1}/${payload.length}'
+            : 'bytes $start-${payload.length - 1}/${payload.length}',
       );
       res.headers.contentLength = slice.length;
       res.add(slice);
