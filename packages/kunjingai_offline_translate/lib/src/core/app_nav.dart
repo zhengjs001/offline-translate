@@ -409,7 +409,9 @@ class AppNav {
     }
     _onSaved[route]?.call();
     if (!context.mounted) return false;
-    if (!silent) showProtoToast(context, context.t('toast.savedHist'));
+    // 保存成功不再弹「已保存到历史记录」：历史列表本身可见，四个翻译页
+    // （听译 / 面对面 / 文字 / 拍照）统一去掉这层提示。保存动作与确认框不变。
+    // toast.savedHist 文案保留（客户侧可能引用），只是这里不再调用。
     return true;
   }
 

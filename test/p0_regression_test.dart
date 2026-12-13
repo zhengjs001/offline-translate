@@ -426,9 +426,10 @@ void main() {
         reason: '已保存过的照片，返回时不得重复记一条');
     expect(find.text('No Smoking'), findsNothing, reason: '不能落到 AppNav 的桩保存（假内容）');
 
-    // 收尾：AppNav 的「已保存到历史记录」提示还有 1.8s 的定时器，不放它跑完
-    // 会被 testWidgets 的 !timersPending 断言判死。
-    await tester.pump(const Duration(seconds: 2));
+    // 保存成功不再弹「已保存到历史记录」：四个翻译页统一去掉这层提示。
+    // 原来这里要 pump 2 秒放掉 toast 的 1.8s 定时器，现在改为正向断言。
+    await _pumpFrames(tester);
+    expect(find.text('已保存到历史记录'), findsNothing);
   });
 
   testWidgets('TC-CM-12：换一张图后，保存必须再往相册插一条', (tester) async {
