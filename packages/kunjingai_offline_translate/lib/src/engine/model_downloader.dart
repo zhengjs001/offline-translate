@@ -207,6 +207,7 @@ class ModelDownloader {
     this.bgStallTimeout = const Duration(minutes: 5),
     this.finalizeTimeout = const Duration(seconds: 180),
     this.stagnantTimeout = const Duration(seconds: 45),
+    this.tailStagnantTimeout = const Duration(seconds: 5),
     this.watchdogLifetime = const Duration(minutes: 90),
     this.maxRetries = 5,
   })  : _client = client ??
@@ -299,6 +300,21 @@ class ModelDownloader {
   /// 又远小于 [`finalizeTimeout`]（180 秒），能在用户放弃前自愈。弱网下若真
   /// 只是慢，对账也不会误判（`reconcileNative` 只增不减、且不直接判终态）。
   final Duration stagnantTimeout;
+
+  /// 高进度档的停滞阈值（P22）：进度 ≥95% 时用它替代 [stagnantTimeout]。
+  ///
+  /// 现场：K80 上 TTS / MT 都出现「卡在 99%，十几秒到四十几秒后自己好了」。
+  /// 卡的是最后那个大文件的完成事件丢了，而唯一的主动对账要等满 45 秒 ——
+  /// 用户看到的就是这段空等（TTS 日志 18:57:05.623 触发、18:57:06.020 结算，
+  /// 45 秒里 44.6 秒纯等）。
+  ///
+  /// 为什么是 5 秒：与 [_watchFinalize] 的 tick 相同，命中落在停住后的第一个
+  /// tick 上，实测停顿 5~10 秒；再小也不会更快（tick 不会更密），只是多调通道。
+  /// 为什么不看齐 45 秒：≥95% 时「等」和「立刻问一次原生」代价相同 —— 对账只读
+  /// 快照、只增不减，结算仍要过 [_allFilesIntact] 内容校验，不存在误判终态。
+  ///
+  /// 只在 ≥95% 生效：慢网真在下的区间（比如 40%）不做无用功。
+  final Duration tailStagnantTimeout;
 
   /// 收尾看门狗的**寿命上限**（P21）。
   ///
@@ -1139,12 +1155,14 @@ class ModelDownloader {
       // 只读 + 只增不减，慢网真没下完时不会误判终态（结算仍走满格 + 内容校验）。
       if (t.receivedBytes < t.totalBytes) {
         final now = DateTime.now();
+        // P22：接近满格时用短阈值。见 [_stallLimitFor]。
+        final stallLimit = _stallLimitFor(t);
         if (runner.lastSeenBytes != t.receivedBytes) {
           runner.lastSeenBytes = t.receivedBytes;
           runner.stagnantSinceMs = now.millisecondsSinceEpoch;
         } else if (runner.stagnantSinceMs > 0 &&
             now.millisecondsSinceEpoch - runner.stagnantSinceMs >=
-                stagnantTimeout.inMilliseconds) {
+                stallLimit.inMilliseconds) {
           // 复位计时，避免每个 tick 都打一次对账（通道调用不便宜）。
           runner.stagnantSinceMs = now.millisecondsSinceEpoch;
           if (!_stagnationReconciling) {
@@ -1152,7 +1170,7 @@ class ModelDownloader {
             try {
               unawaited(diagLog(
                 '[dl] 进度停滞 ${t.id}：${t.receivedBytes}/${t.totalBytes} '
-                '超 ${stagnantTimeout.inSeconds}s 未增长，主动对账',
+                '超 ${stallLimit.inMilliseconds}ms 未增长，主动对账',
               ));
               await reconcileNative();
             } finally {
@@ -1176,6 +1194,31 @@ class ModelDownloader {
       return;
     }
   }
+
+  /// 停滞判定该用哪个阈值（P22）：**接近满格时缩短**。
+  ///
+  /// 现场：K80 上 TTS / MT 都会「卡在 99%，十几秒到四十几秒后自己好了」。
+  /// 根因是最后那个大文件的完成事件丢了、结算又要求进度 100%，而唯一的
+  /// 主动对账要等 [stagnantTimeout]（45 s）才触发 —— 用户看到的就是这段空等。
+  ///
+  /// 为什么可以放心缩短：进度已经 ≥[_tailStallPercent] 时，「等一等」和
+  /// 「马上对一次账」代价完全相同（对账只读原生快照、只增不减，结算仍要
+  /// 过 [_allFilesIntact] 内容校验），但前者白等 40 秒。
+  ///
+  /// 为什么只提到 5 s 而不做「每 tick 无条件对账」：阈值与 tick 同为 5 s 时，
+  /// 命中落在停住后的第一个 tick 上（实测停顿 5~10 s），已经够用，且不会在
+  /// 慢网时白白多调通道。
+  Duration _stallLimitFor(DlTask t) {
+    if (t.totalBytes <= 0) return stagnantTimeout;
+    // 整数比较，避免浮点误差：received / total >= 95%
+    if (t.receivedBytes * 100 < t.totalBytes * _tailStallPercent) {
+      return stagnantTimeout;
+    }
+    return tailStagnantTimeout;
+  }
+
+  /// [_stallLimitFor] 的百分比门限（整数，避免浮点比较）。
+  static const int _tailStallPercent = 95;
 
   /// 下载唯一入口：先按需拉 manifest，再按单文件 / 多文件分发。
   Future<void> _run(DlTask t, _Runner runner) async {

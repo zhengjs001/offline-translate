@@ -4,8 +4,10 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kunjingai_offline_translate/src/engine/model_downloader.dart';
+import 'package:kunjingai_offline_translate/src/engine/native_bg_transfer.dart';
 
 /// 本地 HTTP 服务：支持 Range 206，可配置是否忽略 Range（模拟不支持的服务端），
 /// 也可配置「206 但谎报起点」（模拟中间层改写 Range / CDN 按对齐边界切段）。
@@ -1154,6 +1156,76 @@ void main() {
       expect(t.error, 'stall', reason: '建连/等响应头超时走 stall，界面才能说「网络不稳定」');
       await dl.dispose();
     });
+
+    test('P22 高进度档：≥95% 时 100ms 不动就对账，不必等 45s', () async {
+      final bg = _CountingBg()..install();
+      addTearDown(bg.dispose);
+      // 服务端永不回包：进度不会自己涨，停滞判定才有意义。
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {});
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        bgTransfer: NativeBgTransfer(),
+        // tick = finalizeTimeout/3 = 10 ms
+        finalizeTimeout: const Duration(milliseconds: 30),
+        stagnantTimeout: const Duration(seconds: 5),
+        tailStagnantTimeout: const Duration(milliseconds: 100),
+      );
+      dl.upsert(
+        DlTask(
+          id: 'tail',
+          url: Uri.parse('http://127.0.0.1:${server.port}/tail.bin'),
+          sha256: '0' * 64,
+          totalBytes: 1000,
+          state: DlState.downloading,
+          receivedBytes: 960, // 96% ≥ 95%
+        ),
+      );
+      await dl.start('tail');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(
+        bg.snapshots,
+        greaterThanOrEqualTo(1),
+        reason: '≥95% 停 100ms 就该主动对账，而不是干等 5s（旧代码 45s）',
+      );
+      await dl.dispose();
+    });
+
+    test('P22 低进度档：<95% 仍走 45s 阈值，不提前打扰原生', () async {
+      final bg = _CountingBg()..install();
+      addTearDown(bg.dispose);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {});
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        bgTransfer: NativeBgTransfer(),
+        finalizeTimeout: const Duration(milliseconds: 30),
+        stagnantTimeout: const Duration(seconds: 5),
+        tailStagnantTimeout: const Duration(milliseconds: 100),
+      );
+      dl.upsert(
+        DlTask(
+          id: 'slow',
+          url: Uri.parse('http://127.0.0.1:${server.port}/slow.bin'),
+          sha256: '0' * 64,
+          totalBytes: 1000,
+          state: DlState.downloading,
+          receivedBytes: 400, // 40% < 95%
+        ),
+      );
+      await dl.start('slow');
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      expect(
+        bg.snapshots,
+        0,
+        reason: '慢网真在下时不该每 100ms 调一次通道',
+      );
+      await dl.dispose();
+    });
   });
 }
 
@@ -1283,6 +1355,32 @@ class _MultiServer {
     res.headers.contentLength = payload.length;
     res.add(payload);
     res.close();
+  }
+}
+
+/// 只数 `bgState`（对账）次数的最小原生传输层假实现（P22）。
+class _CountingBg {
+  int snapshots = 0;
+  static const _ch = MethodChannel(NativeBgTransfer.channelName);
+
+  void install() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_ch, (call) async {
+      switch (call.method) {
+        case 'bgState':
+          snapshots++;
+          return <String, dynamic>{'nativeTasks': <dynamic>[]};
+        case 'bgCancel':
+          return null;
+        default:
+          return <String, dynamic>{};
+      }
+    });
+  }
+
+  void dispose() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_ch, null);
   }
 }
 
