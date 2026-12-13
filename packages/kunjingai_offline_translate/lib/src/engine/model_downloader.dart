@@ -206,6 +206,7 @@ class ModelDownloader {
     this.stallTimeout = const Duration(seconds: 30),
     this.bgStallTimeout = const Duration(minutes: 5),
     this.finalizeTimeout = const Duration(seconds: 180),
+    this.stagnantTimeout = const Duration(seconds: 45),
     this.maxRetries = 5,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
@@ -286,6 +287,18 @@ class ModelDownloader {
   /// 到点后按磁盘真值强制结算，或归位 paused 让用户能取消 / 续传。
   final Duration finalizeTimeout;
 
+  /// 进度停滞阈值（P18）：未满格但进度这么久没涨，就主动向原生对账一次。
+  ///
+  /// 专治「MT 卡 99%（510/517 MB）」：单大文件占进度尾部（`model_int4.onnx.data`
+  /// 占 98.6%）时，最后一条完成事件丢了以后，[`_bytesOnDisk`] 数不到系统临时
+  /// 目录的字节、[`_watchFinalize`] 又只在满格才结算 —— 整条链路没有任何一处
+  /// 会主动问系统「那 7 MB 下完没」。此阈值到点后调 [`reconcileNative`] 拉真值。
+  ///
+  /// 为什么是 45 秒：正常下载 5 秒粒度下进度持续在涨，45 秒不动已明显异常；
+  /// 又远小于 [`finalizeTimeout`]（180 秒），能在用户放弃前自愈。弱网下若真
+  /// 只是慢，对账也不会误判（`reconcileNative` 只增不减、且不直接判终态）。
+  final Duration stagnantTimeout;
+
   /// 断流后自动续传重试的次数（**不含首次**）。
   ///
   /// 1.1 GB 的包在弱网 / VPN 下很难一次下完；每次重试都从 `.part` 已有
@@ -330,6 +343,12 @@ class ModelDownloader {
   /// 进度事件、回前台对账、收尾看门狗三条路都会调 `_settleIfFull()`；
   /// 没有这个闸，同一次结算会并发跑三遍 `_bytesOnDisk()` 与 `_completeMulti()`。
   final Set<String> _fullSettling = <String>{};
+
+  /// P18 停滞对账的在途标记：多包同时停滞时，同一个 tick 只打一次原生通道。
+  ///
+  /// `reconcileNative()` 本身是「全包对账」，一次调用就覆盖所有任务，
+  /// 若每个包的 watcher 各调一次，同一秒会连打 N 次 MethodChannel。
+  bool _stagnationReconciling = false;
 
   /// 收尾看门狗的代次（按包 id）。每次 `start()` 递增，旧 watcher 自己退场。
   ///
@@ -1085,7 +1104,37 @@ class ModelDownloader {
       // 下载中就用磁盘真值抬进度，专治 K80「卡 97%」：进度事件丢了、
       // 字节却早已落盘时，不必等满格才动作。只增不减 + 满格走内容校验结算。
       await _bumpProgressFromDisk(t);
+
+      // P18 进度停滞对账：`_bytesOnDisk` 只扫 App 私有目录，而安卓 L3 下载中
+      // 字节还在**系统临时目录**，所以上面抬不动。MT 卡 99%（510/517 MB）就是
+      // 大文件独占进度尾部（占 98.6%）时最后一条完成事件丢了，`receivedBytes`
+      // 从此不涨。这里在「未满格且停滞超过 stagnantTimeout」时主动向原生要
+      // 一次快照，把系统已下的字节抬上来；若系统早已 STATUS_SUCCESSFUL 但
+      // 文件还没搬，reconcileNative 里的 finish 会直接触发搬运。
+      // 只读 + 只增不减，慢网真没下完时不会误判终态（结算仍走满格 + 内容校验）。
       if (t.receivedBytes < t.totalBytes) {
+        final now = DateTime.now();
+        if (runner.lastSeenBytes != t.receivedBytes) {
+          runner.lastSeenBytes = t.receivedBytes;
+          runner.stagnantSinceMs = now.millisecondsSinceEpoch;
+        } else if (runner.stagnantSinceMs > 0 &&
+            now.millisecondsSinceEpoch - runner.stagnantSinceMs >=
+                stagnantTimeout.inMilliseconds) {
+          // 复位计时，避免每个 tick 都打一次对账（通道调用不便宜）。
+          runner.stagnantSinceMs = now.millisecondsSinceEpoch;
+          if (!_stagnationReconciling) {
+            _stagnationReconciling = true;
+            try {
+              unawaited(diagLog(
+                '[dl] 进度停滞 ${t.id}：${t.receivedBytes}/${t.totalBytes} '
+                '超 ${stagnantTimeout.inSeconds}s 未增长，主动对账',
+              ));
+              await reconcileNative();
+            } finally {
+              _stagnationReconciling = false;
+            }
+          }
+        }
         fullSince = null;
         continue;
       }
@@ -2357,6 +2406,15 @@ enum _FileOutcome { ok, cancelled, paused, retryable, fatal }
 class _Runner {
   bool cancelled = false;
   bool paused = false;
+
+  /// P18 进度停滞检测：上次观察到的进度值与时刻。
+  ///
+  /// 专治「MT 卡 99%（510/517 MB）」——单大文件占进度尾部时，最后一条
+  /// 完成事件丢了以后，`_bytesOnDisk` 数不到系统临时目录的字节、
+  /// 看门狗又只在满格才结算，整条链路没有任何一处会主动问系统「那 7 MB 下完没」。
+  /// 这里记下进度最后变化的时刻，长时间不涨就主动对账一次。
+  int lastSeenBytes = -1;
+  int stagnantSinceMs = 0;
 
   /// 掐断这条在途请求（由 [ModelDownloader.demoteStalled] 用）。
   ///

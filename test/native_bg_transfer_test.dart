@@ -32,6 +32,10 @@ void main() {
   /// 实际拷进 .keep 更少」的进度倒退场景。
   late Map<String, int> keptOffsets;
 
+  /// `bgState` 返回的原生任务快照。默认空；P18 用例注入「系统侧已完成」的
+  /// 条目，验证进度停滞时的主动对账能把卡住的进度救回来。
+  late List<Map<String, Object?>> nativeTasks;
+
   void pushEvent(Map<String, Object?> payload) {
     // 必须走 `handlePlatformMessage` 而不是 `channelBuffers.push`：
     // 后者是「平台侧把消息塞进缓冲区，等引擎来取」，单测里没有引擎，
@@ -63,6 +67,7 @@ void main() {
     content = {};
     mute = false;
     keptOffsets = {};
+    nativeTasks = [];
 
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -91,7 +96,11 @@ void main() {
         case 'bgOffsets':
           return keptOffsets;
         case 'bgState':
-          return {'running': false, 'remaining': 0.0, 'nativeTasks': const []};
+          return {
+            'running': false,
+            'remaining': 0.0,
+            'nativeTasks': nativeTasks,
+          };
         default:
           return null;
       }
@@ -125,6 +134,8 @@ void main() {
     NativeBgTransfer? bg,
     Duration? stall,
     Duration? bgStall,
+    Duration? finalize,
+    Duration? stagnant,
   }) =>
       ModelDownloader(
         rootDir: tmp,
@@ -132,6 +143,8 @@ void main() {
         maxRetries: retries,
         stallTimeout: stall ?? const Duration(seconds: 30),
         bgStallTimeout: bgStall ?? const Duration(minutes: 5),
+        finalizeTimeout: finalize ?? const Duration(seconds: 180),
+        stagnantTimeout: stagnant ?? const Duration(seconds: 45),
         noticeThrottle: Duration.zero,
       );
 
@@ -631,6 +644,66 @@ void main() {
       dl.task('pkg')!.receivedBytes,
       1500,
       reason: '磁盘数不到字节时不能把进度抹成 0，否则「已下 62%」会被打回原形',
+    );
+    await dl.dispose();
+  });
+
+  test('P18 卡 99%（MT 现场）：进度停滞超阈值主动对账，别等满格', () async {
+    // K80/6105 实测：MT 的 model_int4.onnx.data 一个文件占 98.6%，下完后
+    // 最后一条完成事件丢了，进度就钉在 510/517 MB。`_bytesOnDisk` 只扫私有
+    // 目录、看门狗只在满格才结算 —— 没有一处会主动问系统「那 7 MB 下完没」。
+    // 这里复现：进度停在 99%，系统侧其实已完成（快照 state=done），
+    // 断言停滞检测能把它推过 100% 并结算。
+    final big = List<int>.generate(9000, (i) => i % 251);
+    final s1 = List<int>.generate(700, (i) => i % 97);
+    final s2 = List<int>.generate(300, (i) => i % 89);
+    final total = big.length + s1.length + s2.length;
+
+    final dl = mkDl(
+      finalize: const Duration(seconds: 60),
+      stagnant: const Duration(milliseconds: 120), // 测试里把阈值压到毫秒级
+    );
+    final tf = mkFile('model.onnx.data', big);
+    final t1 = mkFile('s1.json', s1);
+    final t2 = mkFile('s2.json', s2);
+    // 进度停在「大文件已完成 + 两个小文件未开始」= MT 卡 99% 的位置。
+    dl.upsert(DlTask(
+      id: 'mt',
+      url: Uri.parse('https://example.test/mt/manifest.json'),
+      sha256: null,
+      totalBytes: total,
+      files: [tf, t1, t2],
+      state: DlState.downloading,
+      receivedBytes: big.length,
+    ));
+    // 大文件已被系统搬到私有目录（字节在、事件丢了）；两个小文件还没落。
+    await dl.dirFor('mt').create(recursive: true);
+    await dl.fileOf('mt', 'model.onnx.data').writeAsBytes(big);
+    // 原生快照：大文件 state=done，两个小文件报 done（模拟系统侧已完成但事件丢）。
+    nativeTasks = [
+      {'id': 'mt|model.onnx.data', 'done': big.length, 'total': big.length, 'state': 'done', 'error': ''},
+      {'id': 'mt|s1.json', 'done': s1.length, 'total': s1.length, 'state': 'done', 'error': ''},
+      {'id': 'mt|s2.json', 'done': s2.length, 'total': s2.length, 'state': 'done', 'error': ''},
+    ];
+    content[dl.fileOf('mt', 's1.json').path] = s1;
+    content[dl.fileOf('mt', 's2.json').path] = s2;
+
+    // 直接启动收集器：不点下载（原生侧已经下完，只需要对账把它认下来）。
+    await dl.start('mt');
+    // 停滞阈值 120ms，看门狗 tick 会连续观察到「不涨」→ 触发 reconcileNative。
+    final t = await _waitFor(
+      dl,
+      'mt',
+      (x) => x.state == DlState.done || x.state == DlState.failed || x.failedOnce,
+    );
+
+    expect(t.state, DlState.done,
+        reason: '系统侧已完成时应被停滞对账认领，而不是永远卡在 99%');
+    expect(t.receivedBytes, total, reason: '对账后进度必须到满格');
+    expect(
+      calls.any((c) => c.method == 'bgState'),
+      isTrue,
+      reason: '停滞检测必须真的去问了原生快照（bgState）',
     );
     await dl.dispose();
   });
