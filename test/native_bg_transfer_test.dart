@@ -537,6 +537,65 @@ void main() {
     expect(t.receivedBytes, a.length + b.length);
     await dl.dispose();
   });
+
+  test('卡 97%：字节全落盘但进度落后时按磁盘真值抬满并结算（K80 vector_estimator）', () async {
+    // K80 现场：vector_estimator 一个文件占 46.6%→99.35%，它最后一条完成
+    // 事件丢了，Dart 进度永远停在 ~97%，尽管字节早已落盘。三道结算保险都
+    // 要求进度 100%，97% 时全部短路 —— 用户只能手动暂停→继续才救回来。
+    // 这里压缩成一个小包：a 当作"已落盘的大文件"，receivedBytes 只记到 97%。
+    final a = List<int>.generate(10000, (i) => i % 251);
+    final b = List<int>.generate(300, (i) => (i * 7) % 253);
+    final total = a.length + b.length;
+    final shown = (total * 0.97).round(); // 界面卡在 97%，不是满格
+    final dl = mkDl();
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: total,
+      files: [mkFile('a.bin', a), mkFile('sub/b.bin', b)],
+      state: DlState.downloading,
+      receivedBytes: shown,
+    ));
+    // 两个文件都完整落盘且 SHA 正确（事件丢了但字节齐了）。
+    await dl.fileOf('pkg', 'a.bin').parent.create(recursive: true);
+    await dl.fileOf('pkg', 'a.bin').writeAsBytes(a);
+    await dl.fileOf('pkg', 'sub/b.bin').parent.create(recursive: true);
+    await dl.fileOf('pkg', 'sub/b.bin').writeAsBytes(b);
+
+    // 旧实现：_settleIfFull 见 receivedBytes<total 直接 return → 永远卡 97%。
+    // 新实现：reconcileNative 里 _bumpProgressFromDisk 按磁盘真值抬满再结算。
+    await dl.reconcileNative();
+    await _until(() => dl.task('pkg')?.state == DlState.done);
+
+    final t = dl.task('pkg')!;
+    expect(t.state, DlState.done, reason: '字节已齐，不能因为进度事件丢失就永久卡 97%');
+    expect(t.receivedBytes, total, reason: '进度必须被校正到磁盘真值，不能停在 97%');
+    await dl.dispose();
+  });
+
+  test('只增不减：磁盘真值落后界面进度时绝不倒退（iOS 后台空目录）', () async {
+    final a = List<int>.generate(2048, (i) => i % 251);
+    final dl = mkDl();
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length,
+      files: [mkFile('a.bin', a)],
+      state: DlState.downloading,
+      receivedBytes: 1500, // 原生快照报的进度领先磁盘
+    ));
+    // 磁盘上一个字节都没有（iOS 后台字节在系统临时目录）。
+    await dl.reconcileNative();
+    await Future<void>.delayed(const Duration(milliseconds: 200));
+    expect(
+      dl.task('pkg')!.receivedBytes,
+      1500,
+      reason: '磁盘数不到字节时不能把进度抹成 0，否则「已下 62%」会被打回原形',
+    );
+    await dl.dispose();
+  });
 }
 
 Future<DlTask> _waitFor(

@@ -686,7 +686,13 @@ class ModelDownloader {
     // 任务做一次「满格 + 磁盘真值」检查，不等那 5 秒 tick —— 锁屏 13 分钟
     // 回来盯着的「校验中…」就是这么来的（K80 23:19→23:32 diag.log）。
     for (final t in _tasks.values) {
-      unawaited(_settleIfFull(t));
+      // 安卓 L3 的 nativeTasks 快照可能为空（事件已丢 / 文件已搬走），
+      // 上面按快照补不到；这里再用磁盘真值抬一次，覆盖「切后台期间字节
+      // 已落盘、进度却卡在 97%」的场景。iOS 后台由方法内的守卫跳过。
+      unawaited(() async {
+        await _bumpProgressFromDisk(t);
+        await _settleIfFull(t);
+      }());
     }
     if (touched.isEmpty) return;
     for (final t in touched) {
@@ -985,6 +991,42 @@ class ModelDownloader {
     unawaited(_watchFinalize(t, runner, gen));
   }
 
+  /// 下载中按磁盘真值把界面进度往前抬（**只增不减**）。
+  ///
+  /// 专治 K80「经常卡 97%」：进度完全依赖原生 `e.done` 事件，而
+  /// `vector_estimator.onnx.xz` 一个文件就占 46.6%→99.35%，它最后一条完成
+  /// 事件在锁屏 / 事件拥塞时丢失后，Dart 侧进度永远停在 ~97%，尽管字节
+  /// 早已落盘（暂停日志 `保留 450848695 字节` 就是整包）。三道结算保险
+  /// （即时结算 / 回前台对账 / 收尾看门狗）**都要求进度 100% 才触发**，
+  /// 97% 时全部短路 → 永久卡住；用户只能手动暂停→继续（走 [start] 入口
+  /// 的 `doneBytes + keptBytes` 重算）才救得回来。
+  ///
+  /// 这里把 start 入口那一次重算变成下载中的周期对账，让卡 97% 自愈。
+  /// 安全边界：
+  /// - **只增不减**：真值 <= 界面进度时不动。iOS 后台下载字节在系统临时
+  ///   目录、阶段磁盘是空目录，也绝不会被抹成 0（同 [restore] 的 `fromSystem`）。
+  /// - **不判终态**：抬到满格后交给 [_settleIfFull]，它过 [_allFilesIntact]
+  ///   内容校验，同尺寸坏文件不会被抢先判 done。
+  /// - **不碰非 downloading**：暂停 / 失败态由用户与现有归位逻辑管。
+  Future<void> _bumpProgressFromDisk(DlTask t) async {
+    if (t.state != DlState.downloading || t.totalBytes <= 0) return;
+    // iOS 后台下载：字节写进系统临时文件，阶段磁盘只有一个空目录，
+    // 这里数不到真值，真实进度由原生快照（reconcileNative）补。
+    if (_bg != null && t.isMultiFile && t.interrupted) return;
+    final onDisk = await _bytesOnDisk(t);
+    final kept = await _keptBytesOf(t);
+    var truth = onDisk + kept;
+    if (truth > t.totalBytes) truth = t.totalBytes;
+    if (truth <= t.receivedBytes) return;
+    unawaited(diagLog(
+      '[dl] 磁盘真值校正 ${t.id}：${t.receivedBytes}→$truth/${t.totalBytes}',
+    ));
+    t.receivedBytes = truth;
+    _emit(t);
+    // 抬到满格：走已有结算（带内容校验），不在这里直接判 done。
+    if (truth >= t.totalBytes) unawaited(_settleIfFull(t));
+  }
+
   /// 进度已到 100% 时，按磁盘真值立刻结算。
   ///
   /// 三条路会调到这里：批量进度第一次满格、回前台对账、收尾看门狗超时。
@@ -1036,9 +1078,14 @@ class ModelDownloader {
       // 只认自己这一代 watcher：K80 diag.log 曾出现同一秒两条收尾超时，
       // 上一轮 start 的 watcher 没退干净。新 start 会递增代次，旧的自己退场。
       if (_watchGen[t.id] != gen || runner.cancelled) return;
-      if (t.state != DlState.downloading ||
-          t.totalBytes <= 0 ||
-          t.receivedBytes < t.totalBytes) {
+      if (t.state != DlState.downloading || t.totalBytes <= 0) {
+        fullSince = null;
+        continue;
+      }
+      // 下载中就用磁盘真值抬进度，专治 K80「卡 97%」：进度事件丢了、
+      // 字节却早已落盘时，不必等满格才动作。只增不减 + 满格走内容校验结算。
+      await _bumpProgressFromDisk(t);
+      if (t.receivedBytes < t.totalBytes) {
         fullSince = null;
         continue;
       }
