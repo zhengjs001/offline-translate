@@ -401,6 +401,54 @@ void main() {
       await srv.stop();
     });
 
+    test('P16b 续传逐帧进度单调：界面虚高 90KB、真实 .part 只有 30KB 时不倒退', () async {
+      // K80 ASR 10% 暂停点现场：暂停时 Dart 记 DM e.done=92MB（含未落盘缓冲、
+      // 虚高），原生 copyPrefix 只拷出真实落盘 30MB。继续后 _downloadOneFileOnce
+      // 每收一块就写 `baseBytes + received`（从真实 .part 基线起算），第一个数据
+      // 帧把 receivedBytes 从 92MB 覆盖成 30MB → 界面 12%→3%。
+      // P16 第一版只钳制了批次聚合层，漏掉这条逐帧写入；这里钉死。
+      final a = _randomBytes(100 * 1024);
+      final srv = await _MultiServer.start({'a.bin': a});
+      final dl = ModelDownloader(rootDir: tmp);
+      dl.upsert(
+        DlTask(
+          id: 'asr',
+          url: srv.manifestUri,
+          sha256: null,
+          totalBytes: 0,
+          state: DlState.paused,
+          pausedByUser: true,
+          receivedBytes: 90 * 1024, // 暂停时 Dart 记的虚高值
+        ),
+      );
+      // 真实落盘只有 30KB（原生 .keep 移交到 .part 后的基线）。
+      await dl.dirFor('asr').create(recursive: true);
+      await dl.partOf('asr', 'a.bin').writeAsBytes(a.sublist(0, 30 * 1024));
+
+      final observed = <int>[];
+      final sub = dl.changes.listen((x) {
+        if (x.id == 'asr' && x.state == DlState.downloading) {
+          observed.add(x.receivedBytes);
+        }
+      });
+
+      await dl.start('asr');
+      await _waitFor(dl, 'asr', (x) => x.state == DlState.done);
+      await sub.cancel();
+
+      expect(
+        observed.isEmpty ? null : observed.reduce((a, b) => a < b ? a : b),
+        greaterThanOrEqualTo(90 * 1024),
+        reason: '续传第一帧不能把暂停的虚高进度覆盖成真实 .part 基线（12%→3%）',
+      );
+      expect(dl.task('asr')!.state, DlState.done, reason: '钳制不影响真实下载与落盘');
+      expect(sha256.convert(await dl.fileOf('asr', 'a.bin').readAsBytes()).toString(),
+          srv.shas['a.bin']);
+
+      await dl.dispose();
+      await srv.stop();
+    });
+
     test('切档位变体后清掉旧权重，但不动清单外的小文件', () async {
       // 变体共用 <root>/<id> 一个目录：从 int8g 换到 int4 时，旧权重不属于新
       // 清单，verify 会报 missing（对），但下载只补缺的、从不删多的 ——

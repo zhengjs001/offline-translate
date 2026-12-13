@@ -1955,7 +1955,11 @@ class ModelDownloader {
           await partSink.close();
           sinkClosed = true;
           t.state = DlState.paused;
-          t.receivedBytes = baseBytes + received;
+          // P16b：暂停这一帧也不能让进度倒退。received 从真实 .keep 基线
+          // （appendFrom）起算，可能低于暂停时按 DM e.done 显示的虚高值；
+          // 直接写回会造成 12%→3%（ASR 10% 暂停点 K80 实测）。取较大者。
+          final pausedBytes = baseBytes + received;
+          if (pausedBytes > t.receivedBytes) t.receivedBytes = pausedBytes;
           _emit(t);
           await _persist();
           return (outcome: _FileOutcome.paused, code: '');
@@ -1963,7 +1967,11 @@ class ModelDownloader {
         partSink.add(chunk);
         hashInput.add(chunk);
         received += chunk.length;
-        t.receivedBytes = baseBytes + received;
+        // P16b：逐 chunk 写入是 P16 第一版漏掉的那一帧 —— 继续后第一块数据
+        // 到来时 baseBytes+received 会把暂停的虚高值覆盖成真实基线，界面
+        // 瞬间回退。单调钳制只影响显示，完成仍走 SHA + _allFilesIntact。
+        final live = baseBytes + received;
+        if (live > t.receivedBytes) t.receivedBytes = live;
         _emit(t);
       }
       hashInput.close();
@@ -2097,7 +2105,8 @@ class ModelDownloader {
             await partSink.close();
             sinkClosed = true;
             t.state = DlState.paused;
-            t.receivedBytes = received;
+            // P16b：单文件路线同样单调钳制，避免续传首帧回退。
+            if (received > t.receivedBytes) t.receivedBytes = received;
             _emit(t);
             await _persist();
             return;
@@ -2105,7 +2114,7 @@ class ModelDownloader {
           partSink.add(chunk);
           hashInput.add(chunk);
           received += chunk.length;
-          t.receivedBytes = received;
+          if (received > t.receivedBytes) t.receivedBytes = received;
           _emit(t);
         }
         hashInput.close();
