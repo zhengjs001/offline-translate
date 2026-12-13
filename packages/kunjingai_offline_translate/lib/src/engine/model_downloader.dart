@@ -207,6 +207,7 @@ class ModelDownloader {
     this.bgStallTimeout = const Duration(minutes: 5),
     this.finalizeTimeout = const Duration(seconds: 180),
     this.stagnantTimeout = const Duration(seconds: 45),
+    this.watchdogLifetime = const Duration(minutes: 90),
     this.maxRetries = 5,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
@@ -298,6 +299,21 @@ class ModelDownloader {
   /// 又远小于 [`finalizeTimeout`]（180 秒），能在用户放弃前自愈。弱网下若真
   /// 只是慢，对账也不会误判（`reconcileNative` 只增不减、且不直接判终态）。
   final Duration stagnantTimeout;
+
+  /// 收尾看门狗的**寿命上限**（P21）。
+  ///
+  /// 旧实现写死 `for (i = 0; i < 60; i++)` × 5 秒 = **5 分钟**，跑完就 return，
+  /// 而全项目只有 [`start`] 一处会启动它 —— 于是「下载超过 5 分钟」的任务，后半程
+  /// 既没有「停滞 45 秒对账」，也没有「满格结算」兜底，卡在 97% 只能人工点继续。
+  ///
+  /// K80 实测（23 号文档第 33 章）：TTS 430 MB 跑十几分钟，17:37:48 起的那一轮
+  /// 在 17:42:48 看门狗退场，之后 6 分钟零日志、零自救；同一次实验里另一轮
+  /// （17:43:51 起）因为有看门狗，17:45:39 的「进度停滞」对账把 19 个文件全部
+  /// 搬完收工 —— 差别就在看门狗还活没活着。
+  ///
+  /// 为什么是 90 分钟：1.7 GB 全量在 500 KB/s 下约 57 分钟，留一倍余量；到点
+  /// 退场只是不再兜底，任务本身不受影响（用户仍可暂停 / 继续）。
+  final Duration watchdogLifetime;
 
   /// 断流后自动续传重试的次数（**不含首次**）。
   ///
@@ -1092,7 +1108,16 @@ class ModelDownloader {
             milliseconds:
                 (finalizeTimeout.inMilliseconds / 3).round().clamp(10, 1000),
           );
-    for (var i = 0; i < 60; i++) {
+    // 寿命按 [watchdogLifetime] 算，**不再是写死的 60 次**（P21）：
+    // 旧实现 60 × 5 s = 5 分钟就 return，而全项目只有 [start] 一处会重启它
+    // —— K80 17:37:48 那轮 5.2 分钟后看门狗静默退场，界面停在 97%，
+    // 后续每 tick 一次的对账（P18）也随之消失，只能靠用户暂停→继续重启；
+    // 17:43:51 那轮之所以「什么都没做就好了」，是因为它启动得晚 6 分钟，
+    // 对账窗口刚好覆盖到文件搬完。寿命必须比最长下载更久。
+    final totalTicks = (watchdogLifetime.inMilliseconds / tick.inMilliseconds)
+        .ceil()
+        .clamp(1, 1000000);
+    for (var i = 0; i < totalTicks; i++) {
       await Future<void>.delayed(tick);
       // 只认自己这一代 watcher：K80 diag.log 曾出现同一秒两条收尾超时，
       // 上一轮 start 的 watcher 没退干净。新 start 会递增代次，旧的自己退场。
@@ -2023,11 +2048,20 @@ class ModelDownloader {
     final url = t.url.resolve(f.path);
     late HttpClientResponse resp;
     try {
-      final req = await _client.getUrl(url);
+      // P21-F2：建连与「等响应头」也必须有时限。
+      //
+      // `connectionTimeout` 只管 DNS / TCP / TLS 握手；对端连上之后**不回响应头**
+      // （CDN 边缘排队、运营商代理黑洞、Wi-Fi 掉网关但 socket 未 FIN）时，
+      // `req.close()` 会永久挂住 —— 这个 try 里连 `TimeoutException` 都不会来，
+      // 循环体的 `resp.timeout(stallTimeout)` 也还没机会生效，因为 `resp` 还没
+      // 拿到。表现就是界面「下载中」、字节一动不动，看门狗只能干等（它只看字节）。
+      // 两处都套上 [stallTimeout]，超时统一由下面既有的 `on TimeoutException`
+      // 归成 `retryable('stall')` 走退避重试。
+      final req = await _client.getUrl(url).timeout(stallTimeout);
       if (existing > 0) {
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
       }
-      resp = await req.close();
+      resp = await req.close().timeout(stallTimeout);
       // 让 `demoteStalled` 能掐断这条在途响应：`detachSocket` + `destroy`
       // 会让 `await for` 立刻抛错，而不是干等 `stallTimeout`（最长 30 秒）。
       // 不掐的话，用户点「继续」时新旧两条流会抢同一个 `.part`（Windows 文件锁）。
@@ -2216,11 +2250,13 @@ class ModelDownloader {
         return;
       }
 
-      final req = await _client.getUrl(t.url);
+      // P21-F2：同 [_downloadOneFileOnce]，建连与等响应头都要有时限，
+      // 否则对端连上却不回包时这里会永久挂住（`connectionTimeout` 管不到）。
+      final req = await _client.getUrl(t.url).timeout(stallTimeout);
       if (existing > 0) {
         req.headers.set(HttpHeaders.rangeHeader, 'bytes=$existing-');
       }
-      final resp = await req.close();
+      final resp = await req.close().timeout(stallTimeout);
       if (runner.cancelled) {
         await resp.drain<void>();
         return;
@@ -2322,6 +2358,9 @@ class ModelDownloader {
           } catch (_) {}
         }
       }
+    } on TimeoutException {
+      // 建连 / 等响应头超时：保留分片，下一次「继续」直接从断点续。
+      await _settleFailed(t, 'stall');
     } catch (e) {
       await _settleFailed(t, 'io');
     }

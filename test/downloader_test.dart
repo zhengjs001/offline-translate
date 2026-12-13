@@ -1078,6 +1078,82 @@ void main() {
       expect(t.receivedBytes, 0, reason: '磁盘没有字节，归位后不应假装还有断点');
       await dl.dispose();
     });
+
+    test('收尾看门狗：寿命按 watchdogLifetime 算，不再 60 tick 就退场（P21-F1）', () async {
+      // 服务器收下请求但永不回包：桌面路线就一直停在「下载中」，正好让看门狗空转。
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {});
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        // 单测里把 tick 压到 10 ms（finalizeTimeout/3）：旧实现 60 tick ⇒ 600 ms
+        // 之后看门狗就 return 了，正是 K80「跑过 5 分钟就再也救不回来」的根因。
+        finalizeTimeout: const Duration(milliseconds: 30),
+        watchdogLifetime: const Duration(seconds: 3),
+      );
+      // 分片先放 400 字节：看门狗每 tick 都会用「磁盘真值」抬进度。
+      final part = dl.partFor('watch');
+      await part.parent.create(recursive: true);
+      await part.writeAsBytes(List<int>.filled(400, 7));
+
+      dl.upsert(
+        DlTask(
+          id: 'watch',
+          url: Uri.parse('http://127.0.0.1:${server.port}/watch.bin'),
+          sha256: '0' * 64,
+          totalBytes: 1000,
+          state: DlState.downloading,
+        ),
+      );
+      await dl.start('watch');
+      await _waitFor(
+        dl,
+        'watch',
+        (t) => t.receivedBytes == 400,
+        timeout: const Duration(seconds: 2),
+      );
+
+      // 把进度抹回去继续观察：越过旧寿命终点（600 ms）之后还得有人把它抬起来。
+      dl.task('watch')!.receivedBytes = 0;
+      await Future<void>.delayed(const Duration(milliseconds: 900));
+      expect(
+        dl.task('watch')!.receivedBytes,
+        400,
+        reason: '超过旧 60 tick 上限后看门狗仍须值守，否则后半程卡住只能人工点继续',
+      );
+      await dl.dispose();
+    });
+
+    test('等响应头超时：对端连上却不回包时归位 paused(stall)，不永久挂住（P21-F2）', () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {}); // 收下请求，永不回响应头
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        stallTimeout: const Duration(milliseconds: 200),
+        maxRetries: 0,
+      );
+      dl.upsert(
+        DlTask(
+          id: 'hang',
+          url: Uri.parse('http://127.0.0.1:${server.port}/hang.bin'),
+          sha256: '0' * 64,
+          totalBytes: 100,
+          state: DlState.downloading,
+        ),
+      );
+      await dl.start('hang');
+      final t = await _waitFor(
+        dl,
+        'hang',
+        (x) => x.state == DlState.paused,
+        timeout: const Duration(seconds: 5),
+      );
+      expect(t.error, 'stall', reason: '建连/等响应头超时走 stall，界面才能说「网络不稳定」');
+      await dl.dispose();
+    });
   });
 }
 
