@@ -310,11 +310,24 @@ object DownloadManagerBridge {
     fun cancel(ctx: Context, nids: List<String>) {
         val manager = dm(ctx) ?: return
         val map = loadMap(ctx)
-        val p = prefs(ctx).edit()
-        val targets = if (nids.isEmpty()) map.keys.toList() else nids
+        val sp = prefs(ctx)
+        val p = sp.edit()
+        // P24：暂停时 finish() 会把 nid 从 map 里摘掉（只留 KEY_OFF 记账 + .keep）。
+        // 旧代码 `val id = map.remove(nid) ?: continue` 会把这类 nid **整段跳过**：
+        // .keep / .seg / KEY_OFF 全部残留，取消后再点下载就从旧前缀中间续。
+        // 21:20 真机复现：暂停 3 个 .keep（20+6.4+16.6 MB），取消 12 s 后仍全在。
+        //
+        // 另外 nids 为空（全局清理）时也要覆盖「已暂停」那批 —— 它们同样不在 map，
+        // 只存在 KEY_OFF 里。
+        val parked = sp.all.keys.mapNotNull { key ->
+            if (key.startsWith("$KEY_OFF:")) key.removePrefix("$KEY_OFF:") else null
+        }
+        val targets = if (nids.isEmpty()) (map.keys + parked).toSet().toList() else nids
         for (nid in targets) {
-            val id = map.remove(nid) ?: continue
-            runCatching { manager.remove(id) }
+            val id = map.remove(nid)
+            // 只有还在系统队列里的才需要 manager.remove；已 finish 的 id 为 null，
+            // 但它的 .keep / 记账同样必须清。
+            if (id != null) runCatching { manager.remove(id) }
             runCatching { tmpFile(ctx, nid).delete() }
             runCatching { segFile(ctx, nid).delete() }
             // 取消是「不要了」，前缀也得删；否则下次投递会莫名其妙从中间续。
