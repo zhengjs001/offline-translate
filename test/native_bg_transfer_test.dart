@@ -28,6 +28,10 @@ void main() {
   /// 置 true 时只排队、绝不回事件（模拟「切后台后 Dart 收不到任何事件」）。
   late bool mute;
 
+  /// 暂停保留的前缀字节表（nid → 字节）。默认空；可注入以复现「DM 报数虚高、
+  /// 实际拷进 .keep 更少」的进度倒退场景。
+  late Map<String, int> keptOffsets;
+
   void pushEvent(Map<String, Object?> payload) {
     // 必须走 `handlePlatformMessage` 而不是 `channelBuffers.push`：
     // 后者是「平台侧把消息塞进缓冲区，等引擎来取」，单测里没有引擎，
@@ -58,6 +62,7 @@ void main() {
     calls = [];
     content = {};
     mute = false;
+    keptOffsets = {};
 
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
@@ -84,7 +89,7 @@ void main() {
           return <String, Object>{};
         // 续传基线：还留着前缀的 nid → 字节数。
         case 'bgOffsets':
-          return <String, Object>{};
+          return keptOffsets;
         case 'bgState':
           return {'running': false, 'remaining': 0.0, 'nativeTasks': const []};
         default:
@@ -571,6 +576,39 @@ void main() {
     final t = dl.task('pkg')!;
     expect(t.state, DlState.done, reason: '字节已齐，不能因为进度事件丢失就永久卡 97%');
     expect(t.receivedBytes, total, reason: '进度必须被校正到磁盘真值，不能停在 97%');
+    await dl.dispose();
+  });
+
+  test('暂停→继续进度不倒退：DM 报数虚高 90、真实 .keep 只有 40 时保留 90', () async {
+    // K80 实测：暂停瞬间界面 66.9 MB（Dart 记的 e.done 含未落盘缓冲、虚高），
+    // 原生 copyPrefix 只拷出真实落盘的 42 MB，继续时按真值重算就掉回 40 MB，
+    // 界面 9%→5.7%。字节并没丢（报数领先而已），所以进度必须单调不减。
+    final a = List<int>.generate(1000, (i) => i % 251);
+    final dl = mkDl();
+    final nid = NativeBgTransfer.fileId('pkg', 'a.bin');
+    dl.upsert(DlTask(
+      id: 'pkg',
+      url: Uri.parse('https://example.test/pkg/manifest.json'),
+      sha256: null,
+      totalBytes: a.length,
+      files: [mkFile('a.bin', a)],
+      state: DlState.paused,
+      pausedByUser: true,
+      receivedBytes: 90, // 暂停时 Dart 记的虚高值
+    ));
+    // 原生 .keep 只有 40 字节（真实落盘），Dart 侧却记了虚高的 90。
+    keptOffsets = {nid: 40};
+    content[dl.fileOf('pkg', 'a.bin').path] = a; // 让它能正常下完，不留残留协程
+
+    await dl.start('pkg');
+    // 钳制在重算处执行；给足时间让协程跑到那里（不依赖状态转换的时序）。
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+
+    expect(
+      dl.task('pkg')!.receivedBytes,
+      greaterThanOrEqualTo(90),
+      reason: '继续后进度不能从虚高值倒退到真实字节，界面 9%→5.7% 是 bug',
+    );
     await dl.dispose();
   });
 

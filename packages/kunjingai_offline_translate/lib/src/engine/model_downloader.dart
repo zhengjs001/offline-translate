@@ -1351,7 +1351,16 @@ class ModelDownloader {
     }
 
     // 批量投递前唯一可信的进度就是「已完整落盘的那些文件」+ 保留下来的前缀。
-    t.receivedBytes = doneBytes + keptBytes;
+    //
+    // **但不让进度倒退**（K80 实测暂停→继续 66.9 MB→40 MB、界面 9%→5.7%）：
+    // Dart 侧 `receivedBytes` 记的是原生 DM 报的 `e.done`，它含未落盘的缓冲、
+    // 是虚高的；而 `keptBytes` 是真正拷进 `.keep` 的字节（原生 copyPrefix 取
+    // `min(done, 文件实际长度)`）。暂停时按虚高值显示、继续时按真值重算，
+    // 一进一退界面就往回跳。这里取较大者让进度单调不减；虚高的那一截由后续
+    // 真实下载自然追平（不需要重下，字节没丢，只是报数领先）。
+    // 是否完成仍由 SHA + `_allFilesIntact()` 决定，钳制只影响显示，不会误判 done。
+    final realBytes = doneBytes + keptBytes;
+    if (realBytes > t.receivedBytes) t.receivedBytes = realBytes;
     _emit(t);
 
     if (runner.cancelled) return null;
@@ -1506,9 +1515,16 @@ class ModelDownloader {
   void _applyBatchProgress(DlTask t, _BatchCtx ctx) {
     final sum = ctx.inflight.values.fold<int>(0, (a, b) => a + b);
     final raw = ctx.doneBytes + sum;
-    t.receivedBytes = t.totalBytes > 0
+    var pct = t.totalBytes > 0
         ? (raw > t.totalBytes ? t.totalBytes : raw)
         : raw;
+    // 暂停→继续进度不倒退：暂停时 receivedBytes 记的是原生 DM 报的 done
+    // （含未落盘缓冲、虚高），而续传重建 ctx 时各文件 inflight 从真实 .keep
+    // 基线算起，raw 会小于暂停显示值 —— 界面就从 9% 掉回 5.7%（K80 实测）。
+    // 字节没丢（只是报数领先），取较大者让进度单调，虚高一截由后续真实
+    // 下载追平；完成判定仍走 SHA + _allFilesIntact，钳制只影响显示。
+    if (pct < t.receivedBytes) pct = t.receivedBytes;
+    t.receivedBytes = pct;
     // 进度第一次满格就按磁盘真值结算一次。K80 的现场是 23:19:11 已经
     // 100%、App 还活着，只是最后一条完成事件没来；等 180 秒看门狗时
     // isolate 已被锁屏冻住，用户要盯 13 分钟。ctx 里的闸保证只试一次。
