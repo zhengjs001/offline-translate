@@ -308,12 +308,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Widget _fixedCard({required Palette p, required String id, required List<String> meta, String? runsUiId}) {
     final blocked = runsUiId != null && !_state.canRun(runsUiId);
     return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(Tokens.r)),
+      // 原型 .card：padding 14px 13px 13px、radius 17。原来沿用 16 全边 + 上下
+      // 各 12 额外间距，卡比原型高、左右更窄，真机对比能看出来。
+      padding: const EdgeInsets.fromLTRB(13, 14, 13, 13),
+      decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(17)),
       child: Column(
         children: [
-          // 原型 .card 内的 meta 网格是 margin:12px 0，卡片上内边距之外再加 12。
-          const SizedBox(height: 12),
           Row(
             children: [
               for (final m in meta) ...[
@@ -322,30 +322,35 @@ class _ResourcesPageState extends State<ResourcesPage> {
               ],
             ],
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 13), // 原型 .actions margin-top:13
           _pkgActions(p: p, id: id, blocked: blocked),
         ],
       ),
     );
   }
 
-  /// 一个优点格：只有一行大字，居中显示（改版定案）。
+  /// 一个优点格：只有一行大字，居中显示。
+  ///
+  /// 数值 1:1 对齐原型 `产品需求/doc/资源包管理页-高仿真原型.html` 的 `.cell`：
+  /// 固定高 56、水平内距 4、圆角 11、字号 13.5 / w700。
+  /// 之前用上下各 12 的 padding 撑高（实测约 53），比原型矮 3px、字在格里偏挤，
+  /// 真机与原型对比时能看出来，故改成显式固定高。
   Widget _metaCell({required String b, required Palette p}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 4),
+      alignment: Alignment.center,
       decoration: BoxDecoration(
         color: p.t3.withValues(alpha: 0.03),
         border: Border.all(color: p.line),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: BorderRadius.circular(11),
       ),
-      child: Center(
-        child: Text(
-          context.t(b),
-          style: TextStyle(fontSize: 13, height: 1.4, fontWeight: FontWeight.w600, color: p.t1),
-          textAlign: TextAlign.center,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
+      child: Text(
+        context.t(b),
+        style: TextStyle(fontSize: 13.5, height: 1.4, fontWeight: FontWeight.w700, color: p.t1),
+        textAlign: TextAlign.center,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
     );
   }
@@ -396,6 +401,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     if (status == PkgStatus.idle) {
       return Row(children: [
         _Btn(
+          proto: true,
           label: context.t('res.download'),
           icon: 'download',
           primary: true,
@@ -421,6 +427,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           // 校验中不许暂停（暂停会打断解包），只留取消给「等不及」的用户。
           Row(children: [
             _Btn(
+              proto: true,
               label: context.t('res.cancel'),
               primary: false,
               p: p,
@@ -474,6 +481,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
             // 收尾阶段不提供暂停：此时暂停既不会加快校验，还可能打断解包。
             if (!tail)
               _Btn(
+                proto: true,
                 label: status == PkgStatus.downloading ? context.t('res.pause') : context.t('res.resume'),
                 // 原型 L1927/L1979：暂停态继续按钮为 primary 实心。
                 primary: status == PkgStatus.paused,
@@ -490,7 +498,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                 },
               ),
             if (!tail) const SizedBox(width: 8),
-            _Btn(label: context.t('res.cancel'), primary: false, p: p, onTap: () => _state.cancelDownload(id)),
+            _Btn(label: context.t('res.cancel'), primary: false, p: p, proto: true, onTap: () => _state.cancelDownload(id)),
           ]),
         ],
       );
@@ -511,6 +519,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
     final verifying = _verifyingPkgs.contains(id);
     return Row(children: [
       _Btn(
+        proto: true,
         label: context.t(verifying ? 'res.verifying' : 'res.update'),
         primary: false,
         enabled: !verifying,
@@ -518,9 +527,10 @@ class _ResourcesPageState extends State<ResourcesPage> {
         onTap: () => _verifyPkg(id),
       ),
       const Spacer(),
-      Text(context.t('res.usedMB', {'n': '$usedMb'}), style: TextStyle(fontSize: 11, color: p.t2)),
-      const SizedBox(width: 8),
+      Text(context.t('res.usedMB', {'n': '$usedMb'}), style: TextStyle(fontSize: 12, color: p.t2)),
+      const SizedBox(width: 10),
       _Btn(
+        proto: true,
         label: context.t('res.remove'),
         primary: false,
         p: p,
@@ -539,11 +549,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Widget _mtCard({required Palette p}) {
     final blocked = !_state.canRun('mt1');
     return Container(
-      padding: const EdgeInsets.all(16),
+      // 与 [_fixedCard] 同一套原型数值：padding 14/13/13、radius 17。
+      padding: const EdgeInsets.fromLTRB(13, 14, 13, 13),
       decoration: BoxDecoration(
         color: p.card,
         border: Border.all(color: p.line),
-        borderRadius: BorderRadius.circular(Tokens.r),
+        borderRadius: BorderRadius.circular(17),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -555,7 +566,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
             const SizedBox(width: 8),
             Expanded(child: _metaCell(b: 'mt2.m3b', p: p)),
           ]),
-          const SizedBox(height: 14),
+          const SizedBox(height: 13), // 原型 .actions margin-top:13
           _pkgActions(p: p, id: 'mt1', blocked: blocked),
         ],
       ),
@@ -571,6 +582,13 @@ class _Btn extends StatelessWidget {
   final bool enabled;
   final Palette p;
   final VoidCallback onTap;
+
+  /// 按原型 `.btn` 的尺寸绘制（padding 6/14、radius 8）。
+  ///
+  /// 资源页要 1:1 对齐原型 `产品需求/doc/资源包管理页-高仿真原型.html`，但 [_Btn]
+  /// 是资源页内的通用按钮，其它调用点不多；做成开关便于只在本页对齐原型，
+  /// 不影响后续别处复用时的默认视觉。
+  final bool proto;
   const _Btn({
     required this.label,
     this.icon,
@@ -578,6 +596,7 @@ class _Btn extends StatelessWidget {
     this.enabled = true,
     required this.p,
     required this.onTap,
+    this.proto = false,
   });
 
   @override
@@ -587,11 +606,13 @@ class _Btn extends StatelessWidget {
       child: GestureDetector(
         onTap: enabled ? onTap : null,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+          padding: proto
+              ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6)
+              : const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
             color: primary ? p.accent : p.t3.withValues(alpha: 0.06),
             border: primary ? null : Border.all(color: p.line),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: BorderRadius.circular(proto ? 8 : 10),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
