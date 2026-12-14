@@ -12,12 +12,12 @@ import 'package:kunjingai_offline_translate/src/features/resources/resources_pag
 
 import 'support/system_channel_stub.dart';
 
-/// 卡片上的能力声明必须和门控同口径。
+/// 资源页改版（2026-12-13）：九格只写优点词，门槛/规格字全部从卡片移除。
 ///
-/// 改之前：「可运行」是 l10n 里写死的静态文案（`res.asr.m3s` / `mt1.m3i`），
-/// 与 `canRun` 毫无关系。低内存机型上会出现同一张卡一边写「可运行」、一边点
-/// 下载弹「设备内存不足，无法运行该资源包」——iOS 3779 撞安卓口径门槛
-/// （asr 4500 / tts 5000 / mt 4000）时就是这么互相打脸，用户直接截图报障。
+/// 改之前：第三格写「可运行 / 内存不足 / 需 3 GB」，与 `canRun` 联动改口。
+/// 改之后：格子只留一行大字（识别准确 / 实时转写 / 离线可用 …），机型门槛
+/// 只在 `canRun` 里拦着（低内存点下载置灰 + 提示），不再占格子写数字。
+/// 本文件守住这条线：卡片不出现门槛字，但门控本身仍生效。
 ///
 /// 用空引擎而不是 `MlkitTranslatorEngine`：后者要走
 /// `google_mlkit_on_device_translator` 通道，测试进程里没人回包，只能靠 5s
@@ -81,42 +81,59 @@ void main() {
     return state;
   }
 
-  testWidgets('低内存机型：ASR 与 MT 卡改口成「内存不足」', (tester) async {
+  // 九格优点词：无论机型，卡片上只有这些大字，不再有门槛/规格字。
+  const _advice = [
+    '识别准确', '实时转写', '离线可用', // ASR
+    '快速合成', '自然音色', '高清音质', // TTS
+    '翻译地道', '离线翻译', '准确自然', // MT
+  ];
+  const _gone = ['可运行', '内存不足', '需 3 GB', '需 5 GB', '机型门槛', '多语种', '32 种可播', '119 语言', '44.1 kHz', '约 705 MB'];
+
+  void expectAdviceOnly({bool includeTts = true}) {
+    for (final t in _advice) {
+      if (!includeTts && _advice.indexOf(t) >= 3 && _advice.indexOf(t) < 6) continue; // iOS 无 TTS 卡
+      expect(find.text(t), findsOneWidget, reason: '优点格 $t 必须在卡片上');
+    }
+    for (final t in _gone) {
+      expect(find.text(t), findsNothing, reason: '门槛/规格字 $t 已按改版从卡片移除');
+    }
+  }
+
+  testWidgets('低内存机型：卡片只写优点词，不再写「内存不足 / 需 N GB」', (tester) async {
     await pumpResources(tester, ramMb: 2000); // 低于所有门槛
     await tester.pumpAndSettle();
 
-    expect(find.text('可运行'), findsNothing,
-        reason: '被门控拦下时不能还写着可运行');
-    // ASR 卡写「内存不足」；MT 卡按 index 门槛写「需 3 GB」。
-    expect(find.text('内存不足'), findsOneWidget);
+    expectAdviceOnly();
+    // 门控仍生效：三个下载按钮都被置灰（Opacity 0.5），不能因为文案删了就放行。
+    final faded = find.byWidgetPredicate(
+      (w) => w is Opacity && w.opacity < 1 && w.child is GestureDetector,
+    );
+    expect(faded, findsNWidgets(3), reason: '低内存三包下载按钮都应置灰');
   });
 
-  testWidgets('低内存机型：MT 卡写出门槛数字', (tester) async {
-    await pumpResources(tester, ramMb: 2000);
-    await tester.pumpAndSettle();
-
-    // 整包门槛来自 index 的 3000 MB（int4），只写「内存不足」用户不知道差多少。
-    expect(find.text('需 3 GB'), findsOneWidget);
-  });
-
-  testWidgets('内存充足：仍显示「可运行」，不无谓地打成不可用', (tester) async {
+  testWidgets('内存充足：九格仍是同样优点词，门槛字不回来', (tester) async {
     await pumpResources(tester, ramMb: 8000);
     await tester.pumpAndSettle();
 
-    expect(find.text('内存不足'), findsNothing);
-    // 只有 ASR 卡仍写「可运行」；MT 卡固定写机型门槛。
-    expect(find.text('可运行'), findsOneWidget);
+    expectAdviceOnly();
+    final faded = find.byWidgetPredicate(
+      (w) => w is Opacity && w.opacity < 1 && w.child is GestureDetector,
+    );
+    expect(faded, findsNothing, reason: '内存充足时按钮不应置灰');
   });
 
-  testWidgets('iOS 3779（含平台折算）：4GB iPhone 不再被判内存不足', (tester) async {
+  testWidgets('iOS 3779（含平台折算）：卡片文案与安卓一致，按钮不置灰', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     try {
       await pumpResources(tester, ramMb: 3779);
       await tester.pumpAndSettle();
 
-      expect(find.text('内存不足'), findsNothing,
-          reason: '3779 × 折算后应能跑 ASR 4500 / TTS 5000 / MT 4000');
-      expect(find.text('可运行'), findsOneWidget);
+      expectAdviceOnly(includeTts: false); // iOS 的 TTS 卡整卡不显示
+      final faded = find.byWidgetPredicate(
+        (w) => w is Opacity && w.opacity < 1 && w.child is GestureDetector,
+      );
+      expect(faded, findsNothing,
+          reason: '3779 × 折算后应能跑 ASR 4500 / MT 4000，按钮不置灰');
     } finally {
       // 必须在测试体内复位：flutter_test 在 body 结束后立刻校验 foundation
       // 调试变量，放在 addTearDown 里已经太晚。
