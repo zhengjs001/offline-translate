@@ -347,7 +347,8 @@ class _ResourcesPageState extends State<ResourcesPage> {
       ),
       child: Text(
         context.t(b),
-        style: TextStyle(fontSize: 13.5, height: 1.4, fontWeight: FontWeight.w700, color: p.t1),
+        // 原型 .cell span：`color:var(--ink2)` = #2b2f36，不是正文主色 t1。
+        style: const TextStyle(fontSize: 13.5, height: 1.4, fontWeight: FontWeight.w700, letterSpacing: 0.2, color: Color(0xFF2B2F36)),
         textAlign: TextAlign.center,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -517,29 +518,37 @@ class _ResourcesPageState extends State<ResourcesPage> {
           _ => 0,
         };
     final verifying = _verifyingPkgs.contains(id);
-    return Row(children: [
-      _Btn(
-        proto: true,
-        label: context.t(verifying ? 'res.verifying' : 'res.update'),
-        primary: false,
-        enabled: !verifying,
-        p: p,
-        onTap: () => _verifyPkg(id),
-      ),
-      const Spacer(),
-      Text(context.t('res.usedMB', {'n': '$usedMb'}), style: TextStyle(fontSize: 12, color: p.t2)),
-      const SizedBox(width: 10),
-      _Btn(
-        proto: true,
-        label: context.t('res.remove'),
-        primary: false,
-        p: p,
-        onTap: () {
-          _state.removePackage(id);
-          showProtoToast(context, context.t('toast.removed', {'x': _pkgName(id)}));
-        },
-      ),
-    ]);
+    // 按钮行布局（定案）：检查更新贴最左，占用 X MB 与 删除 抱团靠右。
+    // 不用 spaceBetween —— 那会把「占用」扔到正中，与原型/真机都不符。
+    return Row(
+      children: [
+        _Btn(
+          proto: true,
+          label: context.t(verifying ? 'res.verifying' : 'res.update'),
+          primary: false,
+          enabled: !verifying,
+          p: p,
+          onTap: () => _verifyPkg(id),
+        ),
+        const Spacer(),
+        // 原型 .used：`font-size:12px; color:#5f6368`，普通字重。
+        Text(
+          context.t('res.usedMB', {'n': '$usedMb'}),
+          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: Color(0xFF5F6368)),
+        ),
+        const SizedBox(width: 10), // 原型 .actions.installed .used margin-right:10px
+        _Btn(
+          proto: true,
+          label: context.t('res.remove'),
+          primary: false,
+          p: p,
+          onTap: () {
+            _state.removePackage(id);
+            showProtoToast(context, context.t('toast.removed', {'x': _pkgName(id)}));
+          },
+        ),
+      ],
+    );
   }
 
   /// 唯一翻译引擎：Qwen3-0.6B int4 整包。
@@ -610,16 +619,26 @@ class _Btn extends StatelessWidget {
               ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6)
               : const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: primary ? p.accent : p.t3.withValues(alpha: 0.06),
-            border: primary ? null : Border.all(color: p.line),
+            color: primary ? p.accent : (proto ? const Color(0xFFF7F8F9) : p.t3.withValues(alpha: 0.06)),
+            border: primary ? null : Border.all(color: proto ? const Color(0xFFE2E5E9) : p.line),
             borderRadius: BorderRadius.circular(proto ? 8 : 10),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[ProtoIconWidget(icon!, size: 13, color: primary ? p.onAccent : p.t2), const SizedBox(width: 8)],
-              // 原型 .btn 为 letter-spacing:.02em
-              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, letterSpacing: 0.24, color: primary ? p.onAccent : p.t1)),
+              // 原型 .btn：`font-size:12px; color:#3a3f45`，**未设 font-weight**
+              // → 浏览器默认 400（普通）。此前写 w600 是对的旧视觉，与原型不符。
+              // 原型 .btn 的 letter-spacing 是 .02em = 12 × 0.02 = 0.24。
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: proto ? FontWeight.w400 : FontWeight.w600,
+                  letterSpacing: 0.24,
+                  color: primary ? p.onAccent : (proto ? const Color(0xFF3A3F45) : p.t1),
+                ),
+              ),
             ],
           ),
         ),
