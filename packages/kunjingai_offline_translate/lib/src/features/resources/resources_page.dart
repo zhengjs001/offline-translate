@@ -175,10 +175,6 @@ class _ResourcesPageState extends State<ResourcesPage> {
     showProtoToast(context, context.t(online == false ? 'res.noNetwork' : 'res.dlPausedNet'));
   }
 
-  /// MB → 「4」（GB 整数）。用户脑子里的内存是 4 GB / 6 GB，不是 3779 MB。
-  /// 门槛值一律来自 index（`ramNeedMb` 内部按平台折算），不写死在文案里。
-  static String _gb(int mb) => '${(mb / 1024).round()}';
-
   /// 语音合成只有一个包：中文（Kokoro）与 31 语种（Supertonic-3）已经合包成
   /// [kMultiTtsPkgId]（`tts.all`），一张卡一次下载。路由仍是自动的 —— 中文走
   /// Kokoro、其余走 Supertonic，用户不选引擎。
@@ -267,9 +263,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SecHeader(title: context.t('res.asr'), model: 'Qwen3-ASR 0.6B'),
+                        SecHeader(title: context.t('res.asr')),
                         _fixedCard(p: p, id: 'asr', runsUiId: 'asr', meta: [
-                          ('res.asr.m1', 'res.asr.m1s'), ('res.asr.m2', 'res.asr.m2s'), ('res.asr.m3', 'res.asr.m3s'),
+                          'res.asr.m1', 'res.asr.m2', 'res.asr.m3',
                         ]),
                         // 中文（Kokoro）与 31 语种（Supertonic-3）已合包成一个 `tts.all`：
                         // 一次下载、一张卡、一条进度。路由仍是自动的（中文走 Kokoro、其余
@@ -279,18 +275,18 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         // 这个 517 MB 的神经包在 iOS 上用不上 → 整张卡（含小节标题）不显示。
                         // 安卓照常显示、照常下载。
                         if (!_state.isIOS) ...[
-                          SecHeader(title: context.t('res.tts'), model: _kTtsModel),
+                          SecHeader(title: context.t('res.tts')),
                           // `runsUiId: 'tts'` —— 这张卡也要过整机内存门槛：
-                          // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时按钮置灰、
-                          // 第三格写「需 5 GB」。不给下 517 MB 的包，比下完发现
-                          // 一句都念不出来好。
+                          // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时下载按钮置灰。
+                          // 不给下 517 MB 的包，比下完发现一句都念不出来好。
+                          // 门槛数字不再写在格子里（12-13 改版）。
                           _fixedCard(p: p, id: 'tts', runsUiId: 'tts', meta: [
-                            ('res.tts.m1', 'res.tts.m1s'), ('res.tts.m2', 'res.tts.m2s'), ('res.tts.m3', 'res.tts.m3s'),
+                            'res.tts.m1', 'res.tts.m2', 'res.tts.m3',
                           ]),
                         ],
                         // 2026-12-10 起 MT 只剩 Qwen3-0.6B int4 单档：
                         // 不再有引擎选择器，也不再有 ML Kit 按语种下载列表。
-                        SecHeader(title: context.t('res.mt'), model: 'Qwen3-0.6B'),
+                        SecHeader(title: context.t('res.mt')),
                         _mtCard(p: p),
                         const SizedBox(height: 28),
                       ],
@@ -305,21 +301,12 @@ class _ResourcesPageState extends State<ResourcesPage> {
     );
   }
 
-  /// [runsUiId] 非空时，第三格那句能力声明（如「可运行」）随机型档位变化：
-  /// 真被 `canRun` 拦下就改口成「内存不足」，能算出门槛就写「需 N GB」。
-  ///
-  /// 为什么必须改：那句「可运行」是 l10n 里的静态文案，与门控无关。低内存机型上
-  /// 会出现同一张卡一边写「可运行」、一边点下载弹「设备内存不足」——iOS 3779
-  /// 撞安卓口径门槛时就是这么互相打脸（见 `DeviceInfo.canUse` 的平台折算）。
-  ///
-  /// 为什么还要写出门槛：只说「内存不足」，用户不知道差多少、该换什么机器；
-  /// 写「需 5 GB」他至少知道「这台 4 GB 的不行」。值来自 index（`ramNeedMb`
-  /// 内部折算平台口径），不在文案里写死 —— 包换版本时数字要跟着变。
-  Widget _fixedCard({required Palette p, required String id, required List<(String, String)> meta, String? runsUiId}) {
+  /// 2026-12-13 资源页改版：九格只留一行大字（优点词），小字行全部删除。
+  /// 原来的「可运行 / 内存不足 / 需 N GB」随机型改口逻辑随之移除 —— 卡片上
+  /// 不再写门槛与规格，门槛仍在 `canRun` 里拦着，低内存点下载照样弹提示，
+  /// 只是不再占格子。这里 [runsUiId] 只用于给 [_pkgActions] 置灰下载按钮。
+  Widget _fixedCard({required Palette p, required String id, required List<String> meta, String? runsUiId}) {
     final blocked = runsUiId != null && !_state.canRun(runsUiId);
-    // 只有 TTS 卡写出门槛数字（13-语音播报方案 §二）：ASR / MT 的文案沿用原型
-    // 「内存不足」，改它们的措辞属于另一个需求，混在一次改动里会打乱既有用例。
-    final needMb = blocked && id == 'tts' ? _state.ramNeedMb(runsUiId) : 0;
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(Tokens.r)),
@@ -330,18 +317,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           Row(
             children: [
               for (final m in meta) ...[
-                Expanded(
-                  child: _metaCell(
-                    b: m.$1,
-                    i: blocked && m == meta.last
-                        ? (needMb > 0 ? 'res.needRam' : 'res.notRunnable')
-                        : m.$2,
-                    rawI: blocked && m == meta.last && needMb > 0
-                        ? context.t('res.needRam', {'need': _gb(needMb)})
-                        : null,
-                    p: p,
-                  ),
-                ),
+                Expanded(child: _metaCell(b: m, p: p)),
                 if (m != meta.last) const SizedBox(width: 8),
               ],
             ],
@@ -353,25 +329,23 @@ class _ResourcesPageState extends State<ResourcesPage> {
     );
   }
 
-  Widget _metaCell({required String b, required String i, required Palette p, String? rawI}) {
+  /// 一个优点格：只有一行大字，居中显示（改版定案）。
+  Widget _metaCell({required String b, required Palette p}) {
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
       decoration: BoxDecoration(
         color: p.t3.withValues(alpha: 0.03),
         border: Border.all(color: p.line),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(context.t(b), style: TextStyle(fontSize: 13, height: 1.5, fontWeight: FontWeight.w600, color: p.t1), maxLines: 1, overflow: TextOverflow.ellipsis),
-          // 原型 meta 格实测高 59（9 内边距 + 13px 标题 + 10px 小字 + 9 内边距）；
-          // 行高与间距按下表对齐，避免卡片整体比原型矮 6px。
-          const SizedBox(height: 6),
-          // 原型 .meta i 是单行；Android 中文字体比浏览器宽，10px 下 7 字会换行。
-          // 锁 maxLines:1 并给 9px，保证「小语种补音素表」等长词单行显示。
-          Text(rawI ?? context.t(i), style: TextStyle(fontSize: 9, height: 1.5, color: p.t3), maxLines: 1, overflow: TextOverflow.ellipsis),
-        ],
+      child: Center(
+        child: Text(
+          context.t(b),
+          style: TextStyle(fontSize: 13, height: 1.4, fontWeight: FontWeight.w600, color: p.t1),
+          textAlign: TextAlign.center,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
       ),
     );
   }
@@ -575,18 +549,11 @@ class _ResourcesPageState extends State<ResourcesPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Row(children: [
-            Expanded(child: _metaCell(b: 'mt2.m1b', i: 'mt2.m1i', p: p)),
+            Expanded(child: _metaCell(b: 'mt2.m1b', p: p)),
             const SizedBox(width: 8),
-            Expanded(child: _metaCell(b: 'mt2.m2b', i: 'mt2.m2i', p: p)),
+            Expanded(child: _metaCell(b: 'mt2.m2b', p: p)),
             const SizedBox(width: 8),
-            Expanded(
-              child: _metaCell(
-                b: 'mt2.m3b',
-                i: blocked ? 'res.needRam' : 'mt2.m3i',
-                rawI: blocked ? context.t('res.needRam', {'need': _gb(_state.ramNeedMb('mt1'))}) : null,
-                p: p,
-              ),
-            ),
+            Expanded(child: _metaCell(b: 'mt2.m3b', p: p)),
           ]),
           const SizedBox(height: 14),
           _pkgActions(p: p, id: 'mt1', blocked: blocked),

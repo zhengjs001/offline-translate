@@ -155,7 +155,8 @@ void main() {
     await pumpReady(tester, state: state);
     await tester.pushNamedAndSettle(AppRoutes.resources);
 
-    expect(find.text('Qwen3-0.6B'), findsOneWidget);
+    // 12-13 改版：标题右侧型号已删，单引擎事实由状态断言兜底。
+    expect(find.text('Qwen3-0.6B'), findsNothing);
     expect(find.text('选择翻译引擎'), findsNothing);
     expect(find.text('ML Kit Translate'), findsNothing);
     expect(find.text('按语种下载'), findsNothing);

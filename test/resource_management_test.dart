@@ -239,7 +239,8 @@ void main() {
     final state = AppState();
     await _pumpPage(tester, state);
 
-    expect(find.text('Qwen3-0.6B'), findsOneWidget);
+    // 12-13 改版：分区标题右侧型号已删，MT 只剩单引擎、无选择器。
+    expect(find.text('Qwen3-0.6B'), findsNothing);
     expect(find.text('选择翻译引擎'), findsNothing);
     expect(find.text('ML Kit Translate'), findsNothing);
     expect(find.text('搜索语言名称或代码'), findsNothing);
@@ -327,7 +328,8 @@ void main() {
     final engine = _FakeEngine()..modelDownloaded = true;
     await _pumpPage(tester, state, engine: engine);
 
-    expect(find.text('Qwen3-0.6B'), findsOneWidget);
+    // 12-13 改版：标题型号已删。
+    expect(find.text('Qwen3-0.6B'), findsNothing);
     expect(find.text('搜索语言名称或代码'), findsNothing);
     expect(find.text('按语种下载'), findsNothing);
     expect(find.text('一键下载全部'), findsNothing);

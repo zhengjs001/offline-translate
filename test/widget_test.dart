@@ -158,8 +158,8 @@ void main() {
     await tester.tap(find.text('资源包').first);
     await tester.pumpAndSettle();
 
-    // 18 号文档：型号上移到页头右侧，卡片内那行「Qwen3-0.6B · int4」删掉。
-    expect(find.text('Qwen3-0.6B'), findsOneWidget);
+    // 12-13 改版：型号从页头右侧也删掉了，九格只写优点词，页面无型号字样。
+    expect(find.text('Qwen3-0.6B'), findsNothing);
     expect(find.text('Qwen3-0.6B · int4'), findsNothing);
     expect(find.text('按语种下载'), findsNothing);
     expect(find.text('选择翻译引擎'), findsNothing);
