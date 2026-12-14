@@ -67,37 +67,10 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
     DownloadForeground.onOpenRoute = _openRouteFromNotice;
     DownloadForeground.installRouteChannel();
 
-    // 译了么自己的准入规则：没连蓝牙外设就不许进同传 / 面对面。
-    //
-    // 这条**刻意不写进 SDK**：客户 App 可能根本没有外设端口，写死等于把那两页
-    // 变成永久不可达。SDK 只留一个默认 null 的钩子（`AppNav.accessGate`），
-    // 规则由宿主注入 —— 见 [_deviceGate]。
-    AppNav.accessGate = _deviceGate;
-  }
-
-  /// 设备准入：同传 / 面对面要求先连上蓝牙外设。
-  ///
-  /// 为什么只拦这两页：它们要麦克风常开 + 外放，没戴耳机时对方的声音会被自己的
-  /// 麦克风录进下一句（自听自答）。文字 / 拍照翻译不需要外设，一律放行。
-  ///
-  /// 返回 false 时**不会**发生跳转：用户得先回去连设备，再点一次宫格。
-  Future<bool> _deviceGate(BuildContext context, String target) async {
-    if (target != AppRoutes.listen && target != AppRoutes.face) return true;
-    if (_appState.deviceConnected) return true;
-    if (!context.mounted) return false;
-
-    final action = await showGateDialog(
-      context,
-      icon: 'bluetooth',
-      title: context.t('gd.devTitle'),
-      okText: context.t('gd.connect'),
-      result: 'connect',
-    );
-    if (action == 'connect') {
-      // 「去连接」和首页设备卡是同一下：跳系统蓝牙设置，配对由系统界面完成。
-      unawaited(_appState.openBluetoothSettings());
-    }
-    return false;
+    // 12-14 需求：同传听译 / 面对面不再要求先连蓝牙外设。
+    // 之前由宿主注入 `AppNav.accessGate = _deviceGate` 拦下这两页，现在取消注入：
+    // 钩子保持 SDK 默认 null（不拦），客户 App 契约零影响，六页照常可达。
+    // 蓝牙状态源仍注入（首页设备卡 / 顶栏徽标要看），只是不再当准入条件。
   }
 
   /// 回到前台就补一次真实蓝牙状态。
@@ -148,8 +121,9 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     DownloadForeground.onOpenRoute = null;
-    // 钩子是全局的：不摘掉会带着这个 App 的 state 串到下一个实例（widget 测试
-    // 会连续 pump 多个 App，上一个已 dispose 的 state 被点到就是 setState after dispose）。
+    // 钩子是全局的：置 null 防止别处注入的钩子带着 state 串到下一个实例
+    // （widget 测试会连续 pump 多个 App，上一个已 dispose 的 state 被点到就是
+    // setState after dispose）。本 App 已不再注入，这一行是防御性收尾。
     AppNav.accessGate = null;
     _appState.dispose();
     if (_attachedOwnBt) _bt.dispose();

@@ -379,45 +379,41 @@ void main() {
     expect(find.text('译文将显示在这里'), findsOneWidget);
   });
 
-  testWidgets('未连外设时同传 / 面对面被拦下（设备门控归 App，不归 SDK）', (tester) async {
-    // 这条规则属于译了么的产品：麦克风常开 + 外放，没戴耳机就会自听自答。
-    // 但它**不在 SDK 里**——客户 App 可能根本没有外设端口，写死等于把两页变成
-    // 永久不可达。SDK 只留一个默认 null 的钩子（`AppNav.accessGate`），由
-    // `OfflineTranslateApp` 注入，所以这条用例测的是 App 层。
-    // 18 号文档问题 C：资源门控现在排在设备门控**之前**，包没就绪时先弹资源包窗，
-    // 根本走不到设备这一关。所以要先把三个包置 done、设备保持未连，
-    // 才测得到「设备门控归 App」这条规则。
+  testWidgets('12-14 需求：未连外设时同传 / 面对面也能直接用', (tester) async {
+    // 旧规则「必须先连蓝牙外设」已取消：宿主不再注入 AppNav.accessGate，
+    // SDK 钩子保持默认 null（客户 App 零影响）。资源门控仍在，所以要把三个包
+    // 置 done、设备保持未连，才测得到「设备已不是准入条件」。
+    final state = AppState();
+    for (final id in {'asr', 'tts', 'mt1'}) {
+      state.setPkgStatusForTest(id, PkgStatus.done);
+    }
+    expect(state.deviceConnected, isFalse, reason: '前置条件：确实没连设备');
+    await pumpPhone(tester, state: state);
+
+    await tester.tap(find.text('同声听译').first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('设备未连接'), findsNothing, reason: '不该再弹设备门控窗');
+    expect(find.text('去连接'), findsNothing);
+    expect(find.text('添加设备'), findsNothing, reason: '已离开首页进到听译页');
+  });
+
+  testWidgets('12-14 需求：未连外设时面对面也能直接用', (tester) async {
     final state = AppState();
     for (final id in {'asr', 'tts', 'mt1'}) {
       state.setPkgStatusForTest(id, PkgStatus.done);
     }
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('同声听译').first);
-    await tester.pumpAndSettle();
-
-    expect(find.text('设备未连接'), findsOneWidget);
-    // 18 号文档：设备弹窗的副标题也删了，标题 + 「去连接」/「取消」就够。
-    expect(find.text('请先连接蓝牙外设，完成配对后才能使用该功能。'), findsNothing,
-        reason: '副标题已按产品要求删除');
-    // 没有跳转：首页还在前台（被 push 覆盖的页会 offstage，find 找不到）
-    expect(find.text('添加设备'), findsOneWidget, reason: '被拦下时不该离开首页');
-
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-
-    // 面对面同样被拦
     await tester.tap(find.text('面对面').first);
     await tester.pumpAndSettle();
-    expect(find.text('设备未连接'), findsOneWidget);
-    expect(find.text('添加设备'), findsOneWidget);
 
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
+    expect(find.text('设备未连接'), findsNothing);
+    expect(find.text('添加设备'), findsNothing, reason: '已离开首页进到面对面页');
   });
 
-  testWidgets('连上设备后同传放行（门控只判连接状态）', (tester) async {
-    // prepareReady = 已连接 + 必装包就绪，两道门控都过
+  testWidgets('连上设备后同传仍放行（门控取消不影响原有路径）', (tester) async {
+    // prepareReady = 已连接 + 必装包就绪，资源门控过
     final state = AppState()..prepareReady();
     await pumpPhone(tester, state: state);
 
