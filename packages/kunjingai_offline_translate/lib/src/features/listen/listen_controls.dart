@@ -55,11 +55,18 @@ class ListenControl {
   /// 环宽。2.5 在 3x 屏上是 7.5 物理像素，看得清又不糊。
   static const double ringStroke = 2.5;
 
-  /// 亮弧占整圈的比例。15% 像卡住，50% 像快满了，21% 居中。
-  static const double ringArcFraction = 0.21;
+  /// 亮弧占整圈的比例。
+  ///
+  /// 21% → 32%（12-14 真机反馈）：Legend 上 21% 的短弧配 1.35s 周期，
+  /// 肉眼判断成「不转」；K80 上就看得见。同样代码两台机器两种主观感受，
+  /// 说明问题在弧长不够醒目，而不是动画没跑。32% 一眼能看出在转。
+  static const double ringArcFraction = 0.32;
 
-  /// 转一圈的时间。快于 0.8s 显得焦虑，慢于 2s 像死了。
-  static const Duration ringPeriod = Duration(milliseconds: 1350);
+  /// 转一圈的时间。
+  ///
+  /// 1350ms → 1100ms：配合加长的弧，1.1s 一圈既明显不焦虑，也压得住
+  /// 「是不是卡住了」的疑虑。上限仍是注释里说的 2s（再慢就像死了）。
+  static const Duration ringPeriod = Duration(milliseconds: 1100);
 
   /// 环的描边半径（到笔划中心）。外径减半个环宽。
   static const double ringRadius = ringDiameter / 2 - ringStroke / 2;

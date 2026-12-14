@@ -58,8 +58,8 @@ class ListenRecordBar extends StatefulWidget {
   static const double timerGap = 14;
   static const double labelGap = 10;
   static const double labelSlot = 18;
-  static const double hintGap = 5;
-  static const double hintSlot = 15;
+  // hintGap / hintSlot 已删除（12-14）：辅助提示那一行（「说话中 · 停顿即出字」
+  // 与「正在识别 N 句」）整个不再显示，槽位也就不留了。
   static const double padTop = 20;
   static const double padBottom = 28;
 
@@ -69,8 +69,6 @@ class ListenRecordBar extends StatefulWidget {
       buttonSize +
       labelGap +
       labelSlot +
-      hintGap +
-      hintSlot +
       padBottom;
 
   /// 按钮的 key：单测靠它取矩形，比较三个状态下是否重合。
@@ -145,10 +143,10 @@ class _ListenRecordBarState extends State<ListenRecordBar>
     final labelColor = ctl.showTimer ? p.t1 : p.t3;
     final iconSize = ctl.icon == 'play' ? 30.0 : 26.0;
 
-    // 辅助提示：队列里还有句子在识别时优先报进度，否则录音中提示「停顿即出字」。
-    final hint = widget.queued > 0
-        ? context.t('listen.recognizingN', {'n': '${widget.queued}'})
-        : (recording ? context.t('listen.liveHint') : '');
+    // 辅助提示槽位已删除（12-14 真机反馈）：
+    //   * 「说话中 · 停顿即出字」—— 录音状态本身（计时 + 暂停图标）已说清楚；
+    //   * 「正在识别 N 句」—— 队列积压时那句进度也不显示。
+    // 两处都去掉后这一行就没有内容了，连槽位一起删，不留一段空白把按钮顶高。
 
     final icon = ProtoIconWidget(ctl.icon, size: iconSize, color: Colors.white);
 
@@ -268,19 +266,6 @@ class _ListenRecordBarState extends State<ListenRecordBar>
                   fontSize: labelSize,
                   color: widget.saving ? p.t3 : labelColor,
                 ),
-              ),
-            ),
-          ),
-          const SizedBox(height: ListenRecordBar.hintGap),
-          // 槽位 4：辅助提示。空字符串也占位。
-          SizedBox(
-            height: ListenRecordBar.hintSlot,
-            child: Center(
-              child: Text(
-                hint,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 11, color: p.t3),
               ),
             ),
           ),
