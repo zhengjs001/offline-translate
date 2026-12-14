@@ -210,6 +210,7 @@ class ModelDownloader {
     this.tailStagnantTimeout = const Duration(seconds: 5),
     this.watchdogLifetime = const Duration(minutes: 90),
     this.maxRetries = 5,
+    this.autoRetryIndefinitely = false,
   })  : _client = client ??
             (HttpClient()..connectionTimeout = connectTimeout),
         _fetcher = manifestFetcher ?? ManifestFetcher(client: client),
@@ -345,6 +346,17 @@ class ModelDownloader {
   /// 每轮有限 + 自动续（网络恢复 / 回前台重新起一轮），效果上等于「不会放弃」。
   final int maxRetries;
 
+  /// 系统失败后是否**无限自动重试**直到完成（前提：不是用户主动暂停）。
+  ///
+  /// 用户 2026-12-14 明确要求：「不要有暂停的状态，一定要让它持续下载下去」。
+  /// 所以把旧的「重试用尽 → 归位 paused 等人点继续」改成「归位后立即退避重排
+  /// 一轮」，界面不出现「继续」按钮。唯一例外是 [DlTask.pausedByUser]：
+  /// 用户亲手按的暂停绝不被自动拉起（Q-3'，避免移动数据偷跑）。
+  ///
+  /// 默认**关**（保持既有测试/SDK 嵌入方的归位契约不变）；生产 App 在
+  /// `kunjingai_translate_kit.dart` 里显式传 true 开启。
+  final bool autoRetryIndefinitely;
+
   /// 第 [attempt] 次重试前等多久：1、2、4、8、16 秒（封顶 16 s）。
   ///
   /// 指数而非线性：抖动通常是「几秒内回来」，一秒一档既够快又不会把每次
@@ -353,6 +365,16 @@ class ModelDownloader {
   static Duration retryBackoff(int attempt) {
     final secs = 1 << (attempt.clamp(0, 4)); // 1,2,4,8,16
     return Duration(seconds: secs);
+  }
+
+  /// 第 [attempt] 次**自动重试**前等多久：1/2/4/8/16/30/30…秒（封顶 30 s）。
+  ///
+  /// 与 [retryBackoff] 的区别：这一条是「整轮都失败了、准备再起一轮」，退避
+  /// 要比「单个文件断流重试」更长，避免真断网时每 16 秒空转一次。封顶 30 秒
+  /// 是「持续下载」与「不烧电/不刷屏」的平衡——恢复网络后最多等 30 秒即续上。
+  static Duration autoRetryBackoff(int attempt) {
+    if (attempt >= 5) return const Duration(seconds: 30);
+    return Duration(seconds: 1 << attempt); // 1,2,4,8,16
   }
 
   /// 通知文案构建钩子。
@@ -388,6 +410,18 @@ class ModelDownloader {
   /// 没退干净，和新一轮一起结算。靠 `runner.cancelled` 不够——暂停 / 恢复
   /// 的时序里旧 runner 可能还没被标 cancelled。
   final Map<String, int> _watchGen = {};
+
+  /// 自动重试的连续次数（按包 id）。成功 / 用户暂停 / 取消时清零。
+  ///
+  /// 用于 [autoRetryBackoff] 的退避递增；不设上限（用户要「持续下载」）。
+  final Map<String, int> _autoRetryCounts = {};
+
+  /// 自动重试的代次（按包 id）。每次 [start] / [pause] / [cancel] 递增，
+  /// 让「排队中的延迟重试」在任务状态变化后自动作废，不会把用户暂停的包拉起。
+  final Map<String, int> _autoRetryGen = {};
+
+  /// 是否已销毁。延迟重试回调用它兜底，避免对已关闭的 stream 继续推送。
+  bool _disposed = false;
 
   /// 正在进行的「原生保字节式暂停」（按包 id）。
   ///
@@ -924,6 +958,31 @@ class ModelDownloader {
   /// 为什么不是每种错误都保留字节：`sha` / `incomplete` 的坏分片已在调用方删掉，
   /// 这里只负责状态与文案，字节真值以磁盘为准。
   Future<void> _settleFailed(DlTask t, String code) async {
+    // 必须先记下「是不是用户按的暂停」：下面的归位会把 pausedByUser 清成 false，
+    // 自动重试的判断要用这个原值——否则用户暂停后的一次迟到失败会把包偷偷拉起。
+    final wasUserPaused = t.pausedByUser;
+    if (wasUserPaused) {
+      // 用户已亲手按停，途中一次迟到的失败（在途请求返回 500 / io）不该把
+      // 他的暂停态改写成「失败可续」——那会让 AppState 的
+      // resumeInterruptedDownloads 把包自动拉起，等于违背用户停下的意愿。
+      unawaited(diagLog(
+        '[dl] 忽略迟到失败 ${t.id} code=$code（用户已暂停，保持暂停态）',
+      ));
+      return;
+    }
+    // 自动无限重试开启：系统失败**不进 paused 态**，保持 downloading，
+    // 界面全程显示「暂停」按钮（用户随时能按停），永不闪出「继续」。
+    // 失败字节保留、failedOnce 照记（文案/日志仍可知因），但状态机不交回 UI。
+    if (autoRetryIndefinitely) {
+      t.error = code;
+      t.failedOnce = true;
+      t.interrupted = false;
+      unawaited(diagLog(
+        '[dl] 系统失败 ${t.id} code=$code，保持下载中并自动重排（已下 ${t.receivedBytes}/${t.totalBytes}）',
+      ));
+      _scheduleAutoRetry(t, code);
+      return;
+    }
     t.state = DlState.paused;
     t.error = code;
     t.failedOnce = true;
@@ -936,6 +995,40 @@ class ModelDownloader {
     unawaited(diagLog(
       '[dl] 归位 paused ${t.id} code=$code 已下 ${t.receivedBytes}/${t.totalBytes}',
     ));
+  }
+
+  /// 归位后无限自动重排下一轮（系统失败专用，用户主动暂停不走这里）。
+  ///
+  /// 用 [_autoRetryGen] 做代次闸：延迟等待期间若用户点了暂停 / 取消 / 重下，
+  /// [_bumpAutoRetryGen] 会让这次排队自然作废，绝不把用户按停的包偷偷拉起。
+  /// 重排调用 [start]——它会清掉 paused 态、重置失败标记、从 `.part` 断点续。
+  void _scheduleAutoRetry(DlTask t, String code) {
+    final id = t.id;
+    final n = (_autoRetryCounts[id] ?? 0) + 1;
+    _autoRetryCounts[id] = n;
+    final gen = (_autoRetryGen[id] ?? 0) + 1;
+    _autoRetryGen[id] = gen;
+    final delay = autoRetryBackoff(n - 1);
+    unawaited(diagLog(
+      '[dl] 自动重试 $id 第 $n 次（code=$code，${delay.inSeconds}s 后重来，'
+      '已下 ${t.receivedBytes}/${t.totalBytes}）',
+    ));
+    Future<void>.delayed(delay, () async {
+      if (_disposed) return;
+      // 代次变了 = 这期间用户暂停/取消/重新点过下载 → 放弃这次排队。
+      if ((_autoRetryGen[id] ?? 0) != gen) return;
+      final cur = _tasks[id];
+      if (cur == null || cur.state == DlState.done || cur.pausedByUser) return;
+      // 已经在跑（比如网络回调先一步把任务拉起）：不重复起第二轮。
+      if (cur.state == DlState.downloading && _runners.containsKey(id)) return;
+      await start(id);
+    });
+  }
+
+  /// 作废该包所有排队中的自动重试（用户暂停 / 取消 / 清缓存 / 重下时调用）。
+  void _bumpAutoRetryGen(String id) {
+    _autoRetryGen[id] = (_autoRetryGen[id] ?? 0) + 1;
+    _autoRetryCounts.remove(id);
   }
 
   /// 回前台时对账：把「界面说着正在下载、实际一个字节都不动」的僵死任务归位。
@@ -1025,6 +1118,10 @@ class ModelDownloader {
     // 会被上一次的标记污染（文案说「网络不稳定」而实际是校验失败）。
     t.failedOnce = false;
     t.pausedByUser = false;
+    // 新的一轮开始：清零自动重试计数（退避从 1s 重新爬）、作废上一轮排队
+    // 中的延迟重试（比如网络回调和自动重试同时把任务拉起时，只留当前这一轮）。
+    _autoRetryCounts.remove(id);
+    _autoRetryGen[id] = (_autoRetryGen[id] ?? 0) + 1;
     _emit(t);
     await _persist();
     // 打点：安卓 release 包原本没有任何现场证据，失败到底是「断网」还是
@@ -2444,6 +2541,8 @@ class ModelDownloader {
     // 都不会自动把它拉起来，只有 `start()`（点「继续」）会清掉。
     t.pausedByUser = true;
     t.failedOnce = false;
+    // 用户亲手按停：作废一切排队中的自动重试，绝不偷偷拉起（Q-3'）。
+    _bumpAutoRetryGen(id);
     _emit(t);
     unawaited(diagLog('[dl] 用户暂停 ${t.id} 已下 ${t.receivedBytes}/${t.totalBytes}'));
     // 原生那条连接只能主动停；不停的话系统会一直下完再交付，界面却写着「已暂停」。
@@ -2467,6 +2566,8 @@ class ModelDownloader {
     t.interrupted = false;
     t.failedOnce = false;
     t.pausedByUser = false;
+    // 取消是彻底不要：作废排队中的自动重试。
+    _bumpAutoRetryGen(id);
     _emit(t);
     // 暂停的拷贝可能还没收尾：等它结束再取消，否则 cancel 先跑、pause 后到，
     // 会在临时目录里留下一个「取消之后才出现」的前缀，下次投递莫名其妙从中间续。
@@ -2587,6 +2688,12 @@ class ModelDownloader {
   /// **不取消原生后台任务**：那正是 M2b 要的效果 —— 用户退到后台 / 系统回收
   /// Dart 侧对象时，450 MB 还得继续下。真要停是 [cancel] / [pause]。
   Future<void> dispose() async {
+    // 作废所有排队中的自动重试：否则 dispose 后延迟回调会对已关闭的 stream
+    // 调 start() → 往 closed controller 加事件抛异常。
+    _disposed = true;
+    for (final id in _autoRetryGen.keys) {
+      _autoRetryGen[id] = _autoRetryGen[id]! + 1;
+    }
     for (final r in _runners.values) {
       r.cancelled = true;
     }

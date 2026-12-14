@@ -1227,6 +1227,178 @@ void main() {
       await dl.dispose();
     });
   });
+
+  // ------------------------------------------------------------------
+  // 系统失败无限重试（用户 2026-12-14：「不要暂停态，一定要持续下载下去」）
+  // ------------------------------------------------------------------
+  group('autoRetryIndefinitely：系统失败不弹「继续」，自动续到完成', () {
+    test('退避封顶 30s，且随次数递增到封顶', () {
+      expect(ModelDownloader.autoRetryBackoff(0), const Duration(seconds: 1));
+      expect(ModelDownloader.autoRetryBackoff(1), const Duration(seconds: 2));
+      expect(ModelDownloader.autoRetryBackoff(4), const Duration(seconds: 16));
+      expect(ModelDownloader.autoRetryBackoff(5), const Duration(seconds: 30));
+      expect(ModelDownloader.autoRetryBackoff(99), const Duration(seconds: 30),
+          reason: '无限重试也不能越爬越长，封顶 30s 避免空转耗电');
+    });
+
+    test('系统失败期间状态恒为 downloading，绝不闪出 paused/继续', () async {
+      final payload = _randomBytes(4 * 1024);
+      var hits = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        hits++;
+        final res = req.response;
+        if (hits <= 2) {
+          res.statusCode = 500;
+          res.close();
+          return;
+        }
+        res.statusCode = HttpStatus.ok;
+        res.headers.contentLength = payload.length;
+        res.add(payload);
+        res.close();
+      });
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        autoRetryIndefinitely: true,
+        maxRetries: 0,
+        stallTimeout: const Duration(milliseconds: 200),
+      );
+      addTearDown(dl.dispose);
+      dl.upsert(
+        DlTask(
+          id: 'nopaused',
+          url: Uri.parse('http://127.0.0.1:${server.port}/pkg.bin'),
+          sha256: sha256.convert(payload).toString(),
+          totalBytes: payload.length,
+        ),
+      );
+      var sawPaused = false;
+      final sub = dl.changes.listen((t) {
+        if (t.state == DlState.paused) sawPaused = true;
+      });
+      addTearDown(sub.cancel);
+      await dl.start('nopaused');
+      await _waitFor(dl, 'nopaused', (x) => x.state == DlState.done,
+          timeout: const Duration(seconds: 20));
+      expect(sawPaused, isFalse,
+          reason: '系统失败全程不能进 paused——UI 绝不能闪出「继续」按钮');
+    });
+
+    test('系统失败（500）后自动重来，最终完成，不停在继续态', () async {
+      final payload = _randomBytes(8 * 1024);
+      var hits = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        hits++;
+        final res = req.response;
+        if (hits <= 2) {
+          // 前两次 500（retryable），之后恢复正常。
+          res.statusCode = 500;
+          res.close();
+          return;
+        }
+        res.statusCode = HttpStatus.ok;
+        res.headers.contentLength = payload.length;
+        res.add(payload);
+        res.close();
+      });
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        autoRetryIndefinitely: true,
+        maxRetries: 0, // 单轮内不重试，失败立刻归位 → 交给自动重排
+        stallTimeout: const Duration(milliseconds: 200),
+      );
+      addTearDown(dl.dispose);
+      dl.upsert(
+        DlTask(
+          id: 'retry',
+          url: Uri.parse('http://127.0.0.1:${server.port}/pkg.bin'),
+          sha256: sha256.convert(payload).toString(),
+          totalBytes: payload.length,
+        ),
+      );
+      await dl.start('retry');
+
+      // 关键：不是停在 paused，而是最终 done；且请求了 3 次以上（自动重来发生）。
+      final done = await _waitFor(
+        dl,
+        'retry',
+        (x) => x.state == DlState.done,
+        timeout: const Duration(seconds: 20),
+      );
+      expect(done.state, DlState.done);
+      expect(hits, greaterThanOrEqualTo(3),
+          reason: '系统失败必须自动重排新一轮，不能停在「继续」等人点');
+      expect(await dl.fileFor('retry').exists(), isTrue);
+    });
+
+    test('用户主动暂停后，自动重试绝不再把任务拉起', () async {
+      final payload = _randomBytes(8 * 1024);
+      var hits = 0;
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      server.listen((req) {
+        hits++;
+        final res = req.response;
+        if (hits == 1) {
+          res.statusCode = 500; // 第一次失败 → 触发一次自动重试排队
+          res.close();
+          return;
+        }
+        // 之后挂住不回包：任务停在 downloading，用户可从容按暂停。
+        // （不 close response，靠 tearDown 关服务器）
+      });
+      addTearDown(() async => server.close(force: true));
+
+      final dl = ModelDownloader(
+        rootDir: tmp,
+        autoRetryIndefinitely: true,
+        maxRetries: 0,
+        stallTimeout: const Duration(seconds: 10), // 留足窗口给用户按暂停
+      );
+      addTearDown(dl.dispose);
+      dl.upsert(
+        DlTask(
+          id: 'paused',
+          url: Uri.parse('http://127.0.0.1:${server.port}/pkg.bin'),
+          sha256: sha256.convert(payload).toString(),
+          totalBytes: payload.length,
+        ),
+      );
+      await dl.start('paused');
+      // 等自动重来后任务回到 downloading，用户在这一刻按暂停。
+      await _waitFor(
+        dl,
+        'paused',
+        (x) => x.state == DlState.downloading && !x.pausedByUser,
+        timeout: const Duration(seconds: 10),
+      );
+      // 轮询直到能真正暂停（可能又失败归位一帧，但很快会重来）。
+      var didPause = false;
+      for (var i = 0; i < 40 && !didPause; i++) {
+        if (dl.task('paused')!.state == DlState.downloading) {
+          dl.pause('paused');
+          didPause = dl.task('paused')!.pausedByUser;
+        }
+        if (!didPause) await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+      expect(didPause, isTrue, reason: 'downloading 时用户应能按暂停');
+      final hitsAtPause = hits;
+      // 等超过自动重试退避（1~2s），确认没有新的请求、状态仍是用户暂停。
+      await Future<void>.delayed(const Duration(milliseconds: 1800));
+      final t = dl.task('paused')!;
+      expect(t.state, DlState.paused, reason: '用户主动暂停必须保持暂停');
+      expect(t.pausedByUser, isTrue);
+      // pause 时可能有一次请求已在飞行中（hitsAtPause=0 时尤其），允许这 1 次尾部；
+      // 关键是不会有第 2 次之后的持续重下。
+      expect(hits, lessThanOrEqualTo(hitsAtPause + 1),
+          reason: "用户按停后绝不能持续自动重下（Q-3'，避免移动数据偷跑）");
+    });
+  });
 }
 
 /// 多文件包测试服务：`/pkg/manifest.json` + `/pkg/<path>`，支持 Range。

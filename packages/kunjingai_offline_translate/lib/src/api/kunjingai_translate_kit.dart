@@ -152,6 +152,10 @@ class KunjingAiTranslateKit {
         rootDir: modelsDir,
         noticeSink: state.pkgNoticeSink,
         bgTransfer: bgTransfer,
+        // 用户 2026-12-14 明确要求：系统失败（断网/校验/僵死等）绝不停在
+        // 「暂停」等人点继续，退避后无限自动重试直到下完。用户主动暂停
+        // 仍是唯一例外（pausedByUser，引擎内部已隔离）。
+        autoRetryIndefinitely: true,
       );
 
       // iOS 发音人清单：**启动就探一次**，别等用户点喇叭。
