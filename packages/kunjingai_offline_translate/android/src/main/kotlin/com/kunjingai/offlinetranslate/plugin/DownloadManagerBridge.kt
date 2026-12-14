@@ -94,6 +94,32 @@ object DownloadManagerBridge {
             .apply()
     }
 
+    /**
+     * `KEY_MAP` 的读改写互斥。
+     *
+     * **这是 2026-12-14「TTS 卡校验中」的第二根因**：`finish()` 在 io 线程摘掉一条
+     * 映射后落盘，而 `snapshot()` 用的是**它自己开局那一份副本**，末尾无条件
+     * `saveMap(ctx, map)` —— 旧副本把刚删掉的条目写回来，于是
+     * `asr_encoder` / `vocab` / `mt` 那几条每 3 秒复活一次，日志连续刷
+     * 「任务消失」60 多轮。表被写脏之后，幽灵判定又会去删 tmp，把正在搬运的
+     * 文件一起删掉，形成「越修越坏」的死循环。
+     */
+    private val mapLock = Any()
+
+    /**
+     * 原子摘除一条映射：`load → remove → save` 全程持锁。
+     *
+     * 所有「删除」都必须走这里，禁止 `loadMap` + `saveMap` 手写两步 ——
+     * 两步之间任何一次并发写都会被旧副本覆盖。
+     */
+    private fun removeFromMap(ctx: Context, nid: String) {
+        synchronized(mapLock) {
+            val m = loadMap(ctx)
+            if (m.remove(nid) == null) return
+            saveMap(ctx, m)
+        }
+    }
+
     /** nid 里有 `|` 和 `/`，不能直接当文件名。 */
     private fun tmpName(nid: String): String {
         val d = MessageDigest.getInstance("MD5").digest(nid.toByteArray())
@@ -201,6 +227,11 @@ object DownloadManagerBridge {
     ): Map<String, Any> {
         val manager = dm(ctx) ?: return mapOf("accepted" to 0, "skipped" to 0)
         val map = loadMap(ctx)
+        // 只记「本次真动过的条目」，末尾按增量合并回磁盘。
+        // 直接 `saveMap(ctx, map)` 是拿开局副本整体覆盖 —— 循环期间若别的任务
+        // 已完成并被 [finish] 摘掉，会被这条旧副本复活（12-14 的刷屏就是这个）。
+        val added = mutableMapOf<String, Long>()
+        val removed = mutableListOf<String>()
         var accepted = 0
         var skipped = 0
         for (f in files) {
@@ -238,6 +269,7 @@ object DownloadManagerBridge {
                 // 旧任务确实失败了 / 系统里已经没了：清掉再投。
                 runCatching { manager.remove(oldId) }
                 map.remove(nid)
+                removed.add(nid)
             }
 
             val tmp = tmpFile(ctx, nid)
@@ -291,6 +323,7 @@ object DownloadManagerBridge {
             runCatching {
                 val id = manager.enqueue(req)
                 map[nid] = id
+                added[nid] = id
                 accepted++
             }.onFailure {
                 DiagLog.write(ctx, "[dm] enqueue 失败 $nid：$it", false)
@@ -302,7 +335,14 @@ object DownloadManagerBridge {
                 )
             }
         }
-        saveMap(ctx, map)
+        // 增量合并：先摘掉本次作废的旧 id，再写入本次新投递的 id。
+        // 其它 nid 一律以磁盘上的现状为准，绝不回写开局副本。
+        synchronized(mapLock) {
+            val cur = loadMap(ctx)
+            for (nid in removed) cur.remove(nid)
+            cur.putAll(added)
+            saveMap(ctx, cur)
+        }
         DiagLog.write(ctx, "[dm] 投递 $accepted 个、跳过 $skipped 个", false)
         return mapOf("accepted" to accepted, "skipped" to skipped)
     }
@@ -463,6 +503,10 @@ object DownloadManagerBridge {
 
         val tasks = mutableListOf<Map<String, Any>>()
         val seen = mutableSetOf<Long>()
+        // 本轮要清账的 nid。查询结束后逐条走 [removeFromMap]（持锁），
+        // 不再在本函数末尾拿开局副本整体 `saveMap` —— 那会把并发 [finish]
+        // 刚摘掉的条目写回来（12-14「任务消失」刷屏的根因之一）。
+        val cleared = mutableListOf<String>()
         runCatching {
             manager.query(DownloadManager.Query().setFilterById(*map.values.toLongArray()))
                 .use { c ->
@@ -493,6 +537,7 @@ object DownloadManagerBridge {
                                     )
                                     runCatching { manager.remove(id) }
                                     map.remove(nid)
+                                    cleared.add(nid)
                                     prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
                                 } else {
                                     // 关键：别报 done。dest 还不存在，Dart 一 stat 就会判失败。
@@ -514,6 +559,7 @@ object DownloadManagerBridge {
                                 )
                                 runCatching { manager.remove(id) }
                                 map.remove(nid)
+                                cleared.add(nid)
                                 prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
                             }
                             // PENDING / RUNNING / PAUSED（等网或等重试）对 Dart 都是「还在跑」。
@@ -527,7 +573,7 @@ object DownloadManagerBridge {
                         }
                     }
                 }
-            saveMap(ctx, map)
+            for (nid in cleared) removeFromMap(ctx, nid)
         }.onFailure {
             DiagLog.write(ctx, "[dm] snapshot 查询失败：$it", false)
             return mapOf("nativeTasks" to tasks)
@@ -538,9 +584,13 @@ object DownloadManagerBridge {
         // 先收集再删，别在遍历 map 的同时改它。
         val ghosts = map.filter { it.value !in seen }.keys.toList()
         for (nid in ghosts) {
+            // 正在搬运的不算幽灵：`finish` 已经把系统条目 remove 掉了，查询自然
+            // 查不到，这期间删 tmp 就是把人家正拷着的那份删掉（154 MB 白下）。
+            if ((map[nid] ?: -1L) in moving) continue
             runCatching { tmpFile(ctx, nid).delete() }
             prefs(ctx).edit().remove("$KEY_DEST:$nid").apply()
             map.remove(nid)
+            removeFromMap(ctx, nid)
             tasks.add(
                 mapOf(
                     "id" to nid, "done" to 0, "total" to 0,
@@ -548,7 +598,6 @@ object DownloadManagerBridge {
                 )
             )
         }
-        if (ghosts.isNotEmpty()) saveMap(ctx, map)
 
         // 冷启动对账的唯一证据链：报了几条、其中几条是「下完待搬」。
         DiagLog.write(
@@ -701,9 +750,10 @@ object DownloadManagerBridge {
                     part.delete()
                 }
 
-                val map = loadMap(ctx)
-                map.remove(nid)
-                saveMap(ctx, map)
+                // 原子摘除。**不再 `loadMap` + `saveMap` 两步走**：
+                // 两步之间 `enqueue` 可能刚写进新任务，旧副本会把它们抹掉。
+                removeFromMap(ctx, nid)
+                moveFail.remove(downloadId)
                 prefs(ctx).edit()
                     .remove("$KEY_DEST:$nid")
                     .remove("$KEY_OFF:$nid")
@@ -779,6 +829,16 @@ object DownloadManagerBridge {
     /** 每个 nid 连续「查不到」的次数。见 [ensureTicker] 里的消失判定。 */
     private val missing = mutableMapOf<String, Int>()
 
+    /**
+     * 每个 downloadId「系统说下完了、搬运却失败」的次数。
+     *
+     * ticker 兜底搬运不能变成每秒重试：坏掉的 tmp 会一直失败，1 秒一条
+     * 「搬运失败」事件刷给 Dart，比卡住更难查。超过 [MOVE_FAIL_LIMIT] 次就
+     * 清账并把任务交回 Dart 重排（重新投递会走完整下载，能自愈）。
+     */
+    private val moveFail = mutableMapOf<Long, Int>()
+    private const val MOVE_FAIL_LIMIT = 3
+
     fun ensureTicker(ctx: Context, onEvent: (Map<String, Any>) -> Unit) {
         if (ticker != null) return
         val app = ctx.applicationContext
@@ -806,12 +866,57 @@ object DownloadManagerBridge {
                                 val status = c.getInt(
                                     c.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
                                 )
-                                // 终态交给广播 / snapshot：那里要做搬运，这里只管进度。
-                                if (status == DownloadManager.STATUS_SUCCESSFUL ||
-                                    status == DownloadManager.STATUS_FAILED
-                                ) {
+                                // **完成状态必须由 ticker 自己兜底搬运。**
+                                // 2026-12-14 实测（K80 · TTS 430 MB）：完成广播
+                                // `onComplete` 在后台被 ROM/Doze 吞掉，`snapshot` 又
+                                // 只在冷启动 / 回前台调一次，而 Dart 侧「进度停滞→主动
+                                // 对账」的前提是**进度还没满格** —— 一旦按事件口径满格，
+                                // 它就再也不会要快照了。三者叠加 →
+                                // `onnx/vector_estimator.onnx.xz`（227 MB，清单 52.8%）
+                                // 永远躺在系统目录里搬不出来，界面卡在「校验中」。
+                                // 原来这里对 SUCCESSFUL 直接 `continue`，正好漏了这一格。
+                                if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                    // 正在搬（copy 227 MB 要几秒）就跳过，别重复触发，
+                                    // 也别把它算进「搬运失败」次数。
+                                    if (id in moving) continue
+                                    val fails = (moveFail[id] ?: 0)
+                                    if (fails >= MOVE_FAIL_LIMIT) {
+                                        // 连续失败：清账、把系统条目删掉，
+                                        // 让 Dart 收到 failed 后重新排一轮完整下载。
+                                        moveFail.remove(id)
+                                        lastPushed.remove(nid)
+                                        runCatching { manager.remove(id) }
+                                        runCatching { tmpFile(app, nid).delete() }
+                                        runCatching { segFile(app, nid).delete() }
+                                        prefs(app).edit()
+                                            .remove("$KEY_DEST:$nid")
+                                            .remove("$KEY_OFF:$nid")
+                                            .remove("$KEY_EXPECT:$nid")
+                                            .apply()
+                                        removeFromMap(app, nid)
+                                        DiagLog.write(
+                                            app,
+                                            "[dm] 放弃搬运 $nid（连续 $fails 次失败）",
+                                            false,
+                                        )
+                                        onEvent(
+                                            mapOf(
+                                                "id" to nid, "done" to 0, "total" to 0,
+                                                "state" to "failed", "error" to "dm_move",
+                                            ),
+                                        )
+                                    } else {
+                                        moveFail[id] = fails + 1
+                                        DiagLog.write(
+                                            app,
+                                            "[dm] ticker 兜底搬运 $nid（第 ${fails + 1} 次）",
+                                            false,
+                                        )
+                                        finish(app, manager, id, nid, onEvent)
+                                    }
                                     continue
                                 }
+                                if (status == DownloadManager.STATUS_FAILED) continue
                                 val done = c.getLong(
                                     c.getColumnIndexOrThrow(
                                         DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR
@@ -838,16 +943,26 @@ object DownloadManagerBridge {
                 // 我们的映射还在、系统里一条都没有，界面就永远停在 12%、
                 // 按钮还是「暂停」—— 用户看到的就是「卡住」。原来只有 snapshot
                 // 做幽灵检测，而 snapshot 只在冷启动 / 回前台调一次。
-                // 连查 3 次（约 3 秒）都没有才判，避免刚投递那一瞬间误伤。
+                // 连查 5 次（约 5 秒）都没有才判，避免刚投递 / 正在搬运那一瞬间误伤。
                 for (nid in map.keys.toList()) {
                     val did = map[nid] ?: continue
                     if (did in seen) {
                         missing.remove(nid)
                         continue
                     }
+                    // **正在搬运的不算「消失」**：`finish` 一开始就把系统条目
+                    // `manager.remove` 掉了，这期间查询必然查不到它。放在这里
+                    // 判死会去删 tmp —— 而 tmp 正是 `finish` 正在拷的那一份
+                    // （12-12 实测：暂停后 40 ms 仍判了一次失败，205 MB 前缀当场没了）。
+                    if (did in moving) {
+                        missing.remove(nid)
+                        continue
+                    }
                     val n = (missing[nid] ?: 0) + 1
                     missing[nid] = n
-                    if (n < 3) continue
+                    // 5 秒宽限（原 3 秒）：一次搬运 + 一次查询就可能占满 3 个 tick，
+                    // 太紧会把「正在收尾」误判成幽灵。宽限只延后判死，不放过真幽灵。
+                    if (n < 5) continue
                     missing.remove(nid)
                     lastPushed.remove(nid)
                     map.remove(nid)
@@ -859,6 +974,9 @@ object DownloadManagerBridge {
                         .remove("$KEY_OFF:$nid")
                         .remove("$KEY_EXPECT:$nid")
                         .apply()
+                    // 持锁原子摘除；原来只在「表全空」时 `saveMap`，删了等于没删，
+                    // 下一个 tick 又把它从旧副本里读回来，于是每 3 秒报一次「任务消失」。
+                    removeFromMap(app, nid)
                     DiagLog.write(app, "[dm] 任务消失 $nid（连续 $n 次查不到）", false)
                     onEvent(
                         mapOf(
@@ -867,7 +985,6 @@ object DownloadManagerBridge {
                         ),
                     )
                 }
-                if (map.isEmpty()) saveMap(app, map)
                 // `this` 就是本 Runnable：`val r = object : Runnable` 的初始化器里
                 // 看不到 `r` 自己（Kotlin 不允许自引用），写 `r` 会编译不过。
                 ticker = this
@@ -884,5 +1001,6 @@ object DownloadManagerBridge {
         ticker = null
         lastPushed.clear()
         missing.clear()
+        moveFail.clear()
     }
 }

@@ -404,6 +404,13 @@ class ModelDownloader {
   /// 若每个包的 watcher 各调一次，同一秒会连打 N 次 MethodChannel。
   bool _stagnationReconciling = false;
 
+  /// 「满格但内容不全」时主动对账的限频表（按包 id）。
+  ///
+  /// 缺文件会让 `intact` 一直为 false，若每次都直接 `reconcileNative()`
+  /// 就变成每秒一次通道往返。8 秒一次足够覆盖「ticker 兜底搬运要几秒」
+  /// 这个自愈窗口，又不会把坏包拖成事件风暴。
+  final Map<String, DateTime> _shortReconcileAt = <String, DateTime>{};
+
   /// 收尾看门狗的代次（按包 id）。每次 `start()` 递增，旧 watcher 自己退场。
   ///
   /// K80 真机 diag.log 出现过同一时刻两条 `收尾超时` 日志：上一轮 watcher
@@ -832,6 +839,30 @@ class ModelDownloader {
     return true;
   }
 
+  /// 满格却没过内容校验时，用一句话说清「缺哪个文件」。
+  ///
+  /// 只给日志用：2026-12-14 的现场是「19 个文件搬了 18 个」，而日志里
+  /// 一个字都没留，只能靠手数 `完成搬运` 的行数才找出 `vector_estimator`。
+  /// 最多列 3 个，避免 19 个文件全缺时把日志撑爆。
+  Future<String> _missingBrief(DlTask t) async {
+    if (!t.isMultiFile) {
+      final f = fileFor(t.id);
+      final len = await f.exists() ? await f.length() : -1;
+      return '单文件 ${t.id}（落盘 $len / 清单 ${t.totalBytes}）';
+    }
+    final out = <String>[];
+    for (final f in t.files) {
+      final ff = fileOf(t.id, f.path);
+      if (!await ff.exists()) {
+        out.add('${f.path}(缺)');
+      } else if (await ff.length() != f.size) {
+        out.add('${f.path}(${await ff.length()}/${f.size})');
+      }
+      if (out.length >= 3) break;
+    }
+    return out.isEmpty ? '字节数够但内容不符（SHA）' : out.join('、');
+  }
+
   /// `.part` 已经和清单一样大时，验 SHA 并原子落盘，不再走网络。
   ///
   /// 这是「暂停→继续」在 K80 上的必由之路：原生 `bgPause` 拷出的 `.keep`
@@ -1200,11 +1231,31 @@ class ModelDownloader {
           '[dl] 100% 即时结算 ${t.id}：磁盘 $onDisk/${t.totalBytes}',
         ));
         await _completeMulti(t, t.totalBytes);
-      } else if (correctIfShort) {
-        // 磁盘真值没到：把进度修正回真实字节再归位，否则假的
-        // receivedBytes=total 会让下一轮又停在上「100% 校验中」。
-        t.receivedBytes = onDisk;
-        await _settleFailed(t, 'stall');
+      } else {
+        // **不再静默 return。** 2026-12-14 K80 · TTS 实测：19 个文件只搬到 18 个，
+        // `onnx/vector_estimator.onnx.xz`（227 MB，清单 52.8%）永远留在系统下载目录。
+        // 原来这里 `intact=false` 就直接跳出 try，一行日志都不打 —— 界面停在
+        // 「430 MB / 430 MB 校验中」，现场只能导出 DiagLog 才看出少的是哪个文件。
+        final brief = await _missingBrief(t);
+        unawaited(diagLog(
+          '[dl] 满格但内容不全 ${t.id}：磁盘 $onDisk/${t.totalBytes}，缺 $brief',
+        ));
+        if (correctIfShort) {
+          // 磁盘真值没到：把进度修正回真实字节再归位，否则假的
+          // receivedBytes=total 会让下一轮又停在上「100% 校验中」。
+          t.receivedBytes = onDisk;
+          await _settleFailed(t, 'stall');
+        } else {
+          // 还有自愈机会：原生可能只是「还没搬完」（ticker 兜底搬运要几秒）。
+          // 主动要一次快照 —— snapshot 里对待搬的任务会重新触发 finish。
+          // 限频（8 s 一次）：坏文件会一直 intact=false，不限频就是每秒一次通道往返。
+          final now = DateTime.now();
+          final last = _shortReconcileAt[t.id];
+          if (last == null || now.difference(last) >= const Duration(seconds: 8)) {
+            _shortReconcileAt[t.id] = now;
+            unawaited(reconcileNative());
+          }
+        }
       }
     } finally {
       _fullSettling.remove(t.id);
