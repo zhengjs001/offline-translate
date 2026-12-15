@@ -227,22 +227,58 @@ class Qwen3MtEngine {
     }
   }
 
+  /// prefill 每块 token 上限。
+  ///
+  /// 单次回传 logits 的体量 = 块长 × 151936 × 4 B：32 token 只有 19.4 MB。
+  /// 整段一次 prefill 时源文本超过约 110 token（≈ 88 个汉字）logits 就超过
+  /// 64 MB，Android 侧 `StandardMessageCodec` 的 `ByteArrayOutputStream` 要
+  /// 翻倍申请 128 MB（Java 堆上限 256 MB）→ OOM 闪退（12-15 实测，Legend）。
+  /// 所以 prefill 必须切块，且只有最后 1 个 token 单独一步回传 logits。
+  @visibleForTesting
+  static const int prefillChunkTokens = 32;
+
+  /// 预填充块区间：覆盖 `[0, n-1)`，最后 1 个 token 留给单独一步取 logits。
+  @visibleForTesting
+  static List<(int, int)> prefillRanges(int n, {int chunk = prefillChunkTokens}) {
+    final out = <(int, int)>[];
+    if (n <= 1 || chunk <= 0) return out;
+    for (var i = 0; i < n - 1; i += chunk) {
+      out.add((i, math.min(i + chunk, n - 1)));
+    }
+    return out;
+  }
+
   /// 跑一次完整生成，返回**原始**解码文本（未清洗，含结尾引号）。
   Future<String> _generate(String prompt, int limit) async {
     final Map<String, OrtValue> past = {};
     try {
       final ids = (_tok!).encode(prompt);
       if (ids.isEmpty) return '';
-      var out = await _run(ids, past);
-      await _release(past.values);
-      var next = await _argmaxLast(out.logits, ids.length);
+      // **prefill 必须分块，中间块的 logits 不取回**（见 [prefillChunkTokens]）：
+      // 中间块只要把 KV 往前推，logits 算出来直接 dispose；最后 1 个 token
+      // 单独跑一次，回传的 logits 只有 [1,1,151936]（0.6 MB）。
+      var curLen = 0;
+      for (final (a, b) in prefillRanges(ids.length)) {
+        final prev = Map<String, OrtValue>.of(past);
+        final step = await _run(ids.sublist(a, b), prev, pastLen: curLen);
+        await _release(prev.values);
+        await step.logits.dispose();
+        past
+          ..clear()
+          ..addAll(step.present);
+        curLen = b;
+      }
+      final prev = Map<String, OrtValue>.of(past);
+      var out = await _run([ids.last], prev, pastLen: curLen);
+      await _release(prev.values);
+      var next = await _argmaxLast(out.logits, 1);
       await out.logits.dispose();
       past
         ..clear()
         ..addAll(out.present);
+      curLen++;
 
       final produced = <int>[];
-      var curLen = ids.length;
       for (var step = 0; step < limit; step++) {
         if (next == _imEnd) break;
         produced.add(next);

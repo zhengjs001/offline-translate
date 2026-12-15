@@ -1,0 +1,183 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:kunjingai_offline_translate/src/engine/asr/onnx_asr_engine.dart';
+
+/// 上下文 prompt 接力（12-14 第一档 ④）。
+///
+/// 问题：`防御 / 翻译`、人名、专名这类同音字，只看这 2~6 秒的音频永远在几个
+/// 候选之间摇摆，而「上一句刚说过什么」是免费的强约束。
+///
+/// 这里守四条：
+/// 1. 历史 token 插在 assistant 头之后、`language X` **之前**（Whisper 的
+///    `<|startofprev|>` 槽位）；
+/// 2. 只有强制语种时才插 —— 否则会把「先吐 header」这条结构打乱；
+/// 3. 最多 20 个 token，取**末尾**（要的是刚说完的半句）；
+/// 4. 模型原样复读时按 id 前缀摘掉，错一个就整段保留。
+void main() {
+  const languageId = OnnxAsrEngine.debugLanguageId;
+  const asrTextId = OnnxAsrEngine.debugAsrTextId;
+
+  group('拼进 prompt 的位置', () {
+    test('历史 token 落在 assistant 头之后、language 之前', () {
+      final ids = OnnxAsrEngine.debugPromptIds(
+        srcLang: 'zh',
+        contextIds: const [101, 202],
+      );
+      final at = ids.indexOf(languageId);
+      expect(at, greaterThan(2));
+      // 紧挨着 language 的两个位置就是历史 token，顺序不能反。
+      expect(ids.sublist(at - 2, at), const [101, 202]);
+      // 尾部仍是 `language X<asr_text>`，强制语种的机制一点没变。
+      expect(ids.sublist(at), const [languageId, 8453, asrTextId]);
+    });
+
+    test('没给上下文时序列与原来逐字节一致（回归）', () {
+      expect(
+        OnnxAsrEngine.debugPromptIds(srcLang: 'zh'),
+        OnnxAsrEngine.debugPromptIds(srcLang: 'zh', contextIds: const []),
+      );
+    });
+
+    test('空上下文等价于不接力', () {
+      final plain = OnnxAsrEngine.debugPromptIds(srcLang: 'en');
+      final empty =
+          OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const []);
+      expect(empty, plain);
+    });
+
+    test('语种没强制（表里没有的 code）时一律不插上下文', () {
+      // 这条路 prompt 结束在 assistant 头，模型要先自己吐 `language Y<asr_text>`。
+      // 插了上下文它会直接接着正文写，整段被当正文 → 屏幕上复读上一句。
+      expect(
+        OnnxAsrEngine.debugPromptIds(srcLang: 'xx', contextIds: const [7, 8]),
+        OnnxAsrEngine.debugPromptIds(srcLang: 'xx'),
+      );
+    });
+  });
+
+  group('实例侧：开关 / 强制语种 / 截断', () {
+    test('默认开启，且只对强制语种生效', () {
+      final engine = OnnxAsrEngine();
+      addTearDown(engine.resetContext);
+      engine.setContext(const [1, 2, 3]);
+      expect(engine.contextTokens, 3);
+      expect(engine.debugContextForPrompt(srcLang: 'zh'), const [1, 2, 3]);
+      // 认不出的语种 → 不接力（forced == false）
+      expect(engine.debugContextForPrompt(srcLang: 'xx'), isEmpty);
+    });
+
+    test('最多 20 个 token，取末尾（要的是刚说完的半句）', () {
+      final engine = OnnxAsrEngine();
+      addTearDown(engine.resetContext);
+      engine.setContext(List<int>.generate(35, (i) => i));
+      final used = engine.debugContextForPrompt(srcLang: 'zh');
+      expect(used.length, OnnxAsrEngine.maxContextTokens);
+      expect(used.first, 15); // 35 - 20，前面 15 个被丢掉
+      expect(used.last, 34);
+    });
+
+    test('开关关掉后即使有历史也不进 prompt', () {
+      final engine = OnnxAsrEngine();
+      addTearDown(engine.resetContext);
+      engine.setContext(const [4, 5]);
+      final was = OnnxAsrEngine.contextPromptEnabled;
+      OnnxAsrEngine.contextPromptEnabled = false;
+      addTearDown(() => OnnxAsrEngine.contextPromptEnabled = was);
+      expect(engine.debugContextForPrompt(srcLang: 'zh'), isEmpty);
+    });
+
+    test('resetContext 清空 —— 新会话不能继承上一场的话题', () {
+      final engine = OnnxAsrEngine();
+      engine.setContext(const [9, 9, 9]);
+      engine.resetContext();
+      expect(engine.contextTokens, 0);
+      expect(engine.debugContextForPrompt(srcLang: 'zh'), isEmpty);
+    });
+
+    test('setContext 覆盖而不是追加（只接力最近一句）', () {
+      final engine = OnnxAsrEngine();
+      addTearDown(engine.resetContext);
+      engine.setContext(const [1, 2]);
+      engine.setContext(const [3]);
+      expect(engine.contextTokens, 1);
+      expect(engine.debugContextForPrompt(srcLang: 'zh'), const [3]);
+    });
+  });
+
+  group('复读摘除', () {
+    test('原样复读 → 摘掉前缀', () {
+      const ctx = [11, 22, 33];
+      expect(
+        OnnxAsrEngine.debugStripContextPrefix(const [11, 22, 33, 44, 55], ctx),
+        const [44, 55],
+      );
+    });
+
+    test('错一个 token 就整段保留 —— 用户真的重复自己的话不能被吃掉', () {
+      const ctx = [11, 22, 33];
+      expect(
+        OnnxAsrEngine.debugStripContextPrefix(const [11, 22, 99, 44], ctx),
+        const [11, 22, 99, 44],
+      );
+    });
+
+    test('生成结果比上下文还短时不摘（还没成型，别提前裁）', () {
+      const ctx = [11, 22, 33];
+      expect(
+        OnnxAsrEngine.debugStripContextPrefix(const [11, 22], ctx),
+        const [11, 22],
+      );
+    });
+
+    test('没有上下文时不摘任何东西', () {
+      expect(
+        OnnxAsrEngine.debugStripContextPrefix(const [1, 2, 3], const []),
+        const [1, 2, 3],
+      );
+    });
+  });
+
+  group('短尾段不接上下文（12-15 A01 漏「碰面」）', () {
+    test('0.5s 尾段不接上下文，避免复读摘除吞掉句尾词', () {
+      expect(OnnxAsrEngine.useContextForSegment(8000), isFalse);
+    });
+
+    test('1s 及以上的正常段照常接上下文', () {
+      expect(OnnxAsrEngine.useContextForSegment(16000), isTrue);
+      expect(OnnxAsrEngine.useContextForSegment(43000), isTrue);
+    });
+  });
+
+  group('正文 token 边界', () {
+    test('强制语种：<asr_text> 之前的内容跳过', () {
+      expect(
+        OnnxAsrEngine.debugBodyIdsOf(const [151704, 70, 71], forced: true),
+        const [70, 71],
+      );
+    });
+
+    test('没强制语种：模型自己吐的 language Y 不算正文', () {
+      // 否则「language Thai」会被当成上下文存进去，下一句先验直接串语种。
+      expect(
+        OnnxAsrEngine.debugBodyIdsOf(
+          const [11528, 26392, 151704, 70],
+          forced: false,
+        ),
+        const [70],
+      );
+    });
+
+    test('退化输出（没有 <asr_text> 标记）时不给上下文', () {
+      expect(
+        OnnxAsrEngine.debugBodyIdsOf(const [70, 71], forced: false),
+        isEmpty,
+      );
+    });
+
+    test('结束符与 language 控制 token 不进上下文', () {
+      expect(
+        OnnxAsrEngine.debugBodyIdsOf(const [151704, 70, 11528, 151645], forced: true),
+        const [70],
+      );
+    });
+  });
+}

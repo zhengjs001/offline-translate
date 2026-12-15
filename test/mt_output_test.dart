@@ -93,4 +93,43 @@ void main() {
       expect(Qwen3MtEngine.looksLikeLeak('', '好'), isFalse);
     });
   });
+
+  // 12-15：整段 prefill 回传 [1,S,151936] logits，S>≈110 时 Android 侧
+  // ByteArrayOutputStream 翻倍申请 128MB 撑爆 256MB Java 堆 → OOM 闪退。
+  // 方案是分块喂（每块 ≤ prefillChunkTokens）、最后 1 个 token 单独出 logits。
+  group('prefillRanges', () {
+    test('单 token / 空输入不分块（全部交给最后一步）', () {
+      expect(Qwen3MtEngine.prefillRanges(0), isEmpty);
+      expect(Qwen3MtEngine.prefillRanges(1), isEmpty);
+      expect(Qwen3MtEngine.prefillRanges(2), [(0, 1)]);
+    });
+
+    test('块首尾相接覆盖 [0, n-1)，最后 1 个 token 不进块', () {
+      for (final n in [3, 32, 33, 35, 118, 551]) {
+        final ranges = Qwen3MtEngine.prefillRanges(n);
+        expect(ranges.first.$1, 0, reason: 'n=$n 必须从 0 开始');
+        expect(ranges.last.$2, n - 1, reason: 'n=$n 必须正好覆盖到倒数第 2 个');
+        for (var i = 0; i < ranges.length; i++) {
+          final (a, b) = ranges[i];
+          expect(b, greaterThan(a), reason: 'n=$n 不允许空块');
+          expect(b - a, lessThanOrEqualTo(Qwen3MtEngine.prefillChunkTokens),
+              reason: 'n=$n 单块不得超过上限（回传体量约束）');
+          if (i > 0) expect(a, ranges[i - 1].$2, reason: 'n=$n 块间不许有缝');
+        }
+      }
+    });
+
+    test('块数是 ceil((n-1)/chunk)，118 token 时 4 块', () {
+      expect(Qwen3MtEngine.prefillRanges(118).length, 4);
+      expect(Qwen3MtEngine.prefillRanges(118),
+          [(0, 32), (32, 64), (64, 96), (96, 117)]);
+    });
+
+    test('单块 logits 回传体量远低于 64MB 翻倍线', () {
+      const bytesPerToken = 151936 * 4; // float32 × 词表
+      const chunkBytes = Qwen3MtEngine.prefillChunkTokens * bytesPerToken;
+      expect(chunkBytes, lessThan(64 * 1024 * 1024));
+      expect(chunkBytes, 32 * 607744); // 19.4 MB
+    });
+  });
 }

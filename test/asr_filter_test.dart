@@ -173,6 +173,71 @@ void main() {
     });
   });
 
+  group('C 语速判据：长噪声段整类放行的漏洞（12-14）', () {
+    // 真机现场（K80 6119）：`2.8s → "嗯。"`、`6.0s → "嗯。"` 都被翻译并播报了。
+    // 原判据要求 `ms < shortSegmentMs` 才查词表，噪声攒够 1.2 s 就全放行。
+    test('2.8s 只吐「嗯。」必须丢', () {
+      final why = gate.reject(speechLike(2800), '嗯。');
+      expect(why, contains('text:filler'));
+    });
+
+    test('6.0s 只吐「嗯。」必须丢（打满 VAD 硬切上限的那一类）', () {
+      expect(gate.reject(speechLike(6000), '嗯。'), contains('text:filler'));
+    });
+
+    test('1.2s 的「嗯」也要丢 —— 正好卡在旧门槛上，语速 0.83 字/秒', () {
+      // ms == 1200 时旧判据 `ms < 1200` 已经放行，靠语速这条接住。
+      expect(gate.reject(speechLike(1200), '嗯'), contains('text:filler'));
+    });
+
+    test('「嗯，我觉得可以」在 2s 里保留 —— 语速正常，不能误杀', () {
+      // 原判据「宁留勿丢」的初衷：那是句子的开头被切在语气词后面。
+      expect(gate.reject(speechLike(2000), '嗯，我觉得可以'), isNull);
+    });
+
+    test('真实应答「好的」在长段里也不丢', () {
+      expect(gate.reject(speechLike(3000), '好的'), isNull);
+    });
+  });
+
+  group('C 长噪声段的极短词幻觉（12-15 F02）', () {
+    test('6s 平坦噪声吐「开。会。」必须丢', () {
+      final why = gate.reject(steady(0.05, ms: 6000), '开。会。');
+      expect(why, contains('text:slow-flat'));
+    });
+
+    test('正常语速的两字应答不误杀', () {
+      expect(gate.reject(speechLike(1000), '好的'), isNull);
+    });
+
+    test('6s 里只吐一个两字词，即便音频不平坦也按语速判幻觉', () {
+      expect(gate.reject(speechLike(6000), '开会'), contains('text:slow-flat'));
+    });
+  });
+
+  group('D 整句幻觉串不再受段长限制（12-14）', () {
+    // 原判据是 `ms < shortSegmentMs && fillerPhrases.contains(...)`，等于
+    // 「段一长就整类放行」。段越长、模型越有空间编，正好放反了方向。
+    test('3.2s 的 "Thanks for watching." 必须丢', () {
+      final why = gate.reject(speechLike(3200), 'Thanks for watching.');
+      expect(why, contains('text:phrase'));
+    });
+
+    test('6.0s 的 "thanks for watching" 也要丢（打满硬切上限）', () {
+      expect(
+        gate.reject(speechLike(6000), 'thanks for watching'),
+        contains('text:phrase'),
+      );
+    });
+
+    test('句子中间出现 thanks 不算幻觉 —— 只认整句全等', () {
+      expect(
+        gate.reject(speechLike(3000), 'thanks, let us start the meeting'),
+        isNull,
+      );
+    });
+  });
+
   group('边界', () {
     test('空文本', () {
       expect(gate.reject(speechLike(800), ''), 'text:empty');

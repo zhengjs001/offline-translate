@@ -31,6 +31,24 @@ void main() {
       const lax = MicHealth(silenceLimit: Duration(seconds: 8));
       expect(lax.isDead(t0, t0.add(const Duration(seconds: 5))), isFalse);
     });
+
+    test('临时收紧到 1.5 秒：播报刚结束的那几秒能更早发现断流', () {
+      // 12-14 真机现场：播报结束后约 6.6 s 断流，按 3 s 阈值拖到 9.7 s 才重建，
+      // 中间那 3 秒用户说的话全丢。窗口内传 1.5 s 就能提前一轮发现。
+      const fast = Duration(milliseconds: 1500);
+      expect(
+        health.isDead(t0, t0.add(const Duration(milliseconds: 1400)), limit: fast),
+        isFalse, // 正常语音是 20~100 ms 一块，1.4 s 没数据还不该动
+      );
+      expect(
+        health.isDead(t0, t0.add(const Duration(milliseconds: 1500)), limit: fast),
+        isTrue,
+      );
+    });
+
+    test('不给 limit 时仍走默认 3 秒 —— 收紧必须显式传入', () {
+      expect(health.isDead(t0, t0.add(const Duration(milliseconds: 1500))), isFalse);
+    });
   });
 
   group('advanced（resume 之后时间戳有没有前进）', () {

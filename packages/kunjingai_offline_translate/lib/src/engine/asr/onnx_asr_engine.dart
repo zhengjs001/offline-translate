@@ -120,6 +120,58 @@ class OnnxAsrEngine {
   bool _loaded = false;
   bool _busy = false;
 
+  // ── 上下文接力（12-14）────────────────────────────────────────────────
+  //
+  // 一句话的识别结果里，模型对同音字/专名的判断是**孤立**的：这一段的音频只
+  // 有 2~6 秒，`防御 / 翻译`、人名、地名这几个候选在当前音频里都说得通。而会议
+  // 场景真正强得多的信号是「上一句刚说了什么」，代价却几乎为零。
+
+  /// 是否启用上下文接力。发布默认开；`--dart-define=ASR_NO_CONTEXT=true` 可整段关掉。
+  ///
+  /// 为什么给开关：它会改变 prompt 长度和模型的输出分布，是**唯一一处会让
+  /// 「同一段音频识别出不同结果」的改动**。真机上一旦发现某类句子变差（复读、
+  /// 串语种），第一件事就是关掉它再复测，而不是去怀疑别的改动 —— 有这个开关，
+  /// 二分排查才做得下去。
+  static bool contextPromptEnabled =
+      !const bool.fromEnvironment('ASR_NO_CONTEXT');
+
+  /// 最多带上一句的多少个 token。
+  ///
+  /// 取 20：中文一句 8~15 个字大约就是 10~20 个 token，够把用词和主题带过去；
+  /// 再多就是白拉长 prefill（每个 token 都要查一次嵌入表），而长段上下文对
+  /// 「这一句里某个字听不清」没有更多帮助。
+  static const int maxContextTokens = 20;
+
+  /// 上一次**被采纳**的识别结果的正文 token，由调用方通过 [setContext] 写入。
+  final List<int> _contextIds = [];
+
+  /// 当前 prompt 里会带多少个历史 token（测试与日志用）。
+  int get contextTokens => _contextIds.length;
+
+  /// 记下「上一句的正文 token」，供下一次 [transcribe] 拼进 prompt。
+  ///
+  /// **为什么是 token 而不是文本**：`vocab.json` 只够解码、编不了码（见
+  /// `bpe_decoder.dart` / `qwen_tokenizer.dart` 的注释），把上一句的文本重新
+  /// 编码回 token id 这条路走不通。但**生成那串文本的 id 本来就在手里**
+  /// （[AsrResult.bodyIds]），原样存下来即可，不需要分词器。
+  ///
+  /// **由调用方决定存不存**，不在这里自动记：被 [AsrGate] 判死的段（噪声幻觉
+  /// 吐出的「嗯」「Thanks for watching」）一旦进了上下文，下一句只会更像幻觉 ——
+  /// 而引擎层看不到闸门的结论，只能由调用方在「这句真的上屏了」之后才写。
+  void setContext(List<int> bodyIds) {
+    _contextIds
+      ..clear()
+      ..addAll(bodyIds);
+  }
+
+  /// 清空上下文：新会话开始、离开语音页、切换语种方向时都要调。
+  ///
+  /// 不清的后果是**跨会话串味**：上一场会议最后一句的主题会变成下一场第一句的
+  /// 先验，而两场之间可能隔了几小时、甚至是完全不同的语言。
+  void resetContext() {
+    if (_contextIds.isNotEmpty) _contextIds.clear();
+  }
+
   /// 打开后把各阶段耗时打到 logcat（真机定位慢在哪一段用，发布不开）。
   ///
   /// 用编译期开关而不是写死 true/false：`--dart-define=ASR_VERBOSE=true` 打开，
@@ -280,15 +332,45 @@ class OnnxAsrEngine {
   /// assistant 前缀尾部**：模型的下一个 token 就是正文的第一个 token，它连
   /// 「先猜语言」这一步都没有机会做。这是唯一能保证「说泰语也一定出英语」的位置 ——
   /// 只要 `language X` 还是模型自己生成的，就有猜错的可能。
-  static List<int> _promptFor(int? langToken) {
+  ///
+  /// [contextIds] 是**上一句的正文 token**（12-14 加的上下文接力）：插在
+  /// assistant 头之后、`language X` 之前，等价于 Whisper 的 `<|startofprev|>`
+  /// 槽位 —— 模型在这串 token 之后预测 `<asr_text>` 后面的第一个字，上一句的
+  /// 用词就变成了一次软先验。为什么有用：`防御 / 翻译`、人名、专名这类同音字，
+  /// 只靠这一段的音频永远在几个候选之间摇摆，而「上一句刚说过什么」是免费的
+  /// 强约束。
+  ///
+  /// **只在强制语种时插**：语种没强制的路径（表里没有的 code）prompt 结尾是
+  /// assistant 头，模型要先自己吐 `language Y<asr_text>`。这时插上下文会把
+  /// 「该先吐 header」这条结构打乱，模型很可能直接接着正文往下写 → 整段被
+  /// 当成正文，屏幕上出现上一句的复读。
+  static List<int> _promptFor(int? langToken, {List<int>? contextIds}) {
     if (langToken == null) return _promptIds;
-    return [..._promptIds, _language, langToken, _asrText];
+    final ctx = contextIds == null || contextIds.isEmpty
+        ? const <int>[]
+        : contextIds;
+    return [..._promptIds, ...ctx, _language, langToken, _asrText];
   }
 
   /// 仅供测试：核对强制语种时拼出来的 prompt 序列。
   @visibleForTesting
-  static List<int> debugPromptIds({String? srcLang}) =>
-      _promptFor(languageTokenOf(srcLang));
+  static List<int> debugPromptIds({String? srcLang, List<int>? contextIds}) =>
+      _promptFor(languageTokenOf(srcLang), contextIds: contextIds);
+
+  /// 仅供测试：复读前缀摘除（逐 token 全等才算复读）。
+  @visibleForTesting
+  static List<int> debugStripContextPrefix(List<int> outIds, List<int> ctx) =>
+      _stripContextPrefix(outIds, ctx);
+
+  /// 仅供测试：正文 token 的边界（要与 `_bodyText` 完全一致）。
+  @visibleForTesting
+  static List<int> debugBodyIdsOf(List<int> ids, {required bool forced}) =>
+      _bodyIdsOf(ids, forced: forced);
+
+  /// 仅供测试：实例侧「本次实际会带多少历史 token」的判据（含开关与截断）。
+  @visibleForTesting
+  List<int> debugContextForPrompt({String? srcLang}) =>
+      _contextForPrompt(languageTokenOf(srcLang) != null);
 
   /// 仅供测试：`language` / `<asr_text>` 两个控制 token 的 id。
   @visibleForTesting
@@ -365,6 +447,48 @@ class OnnxAsrEngine {
     return AsrResult(text: texts.join(), tokens: tokens, elapsed: all.elapsed);
   }
 
+  /// 段内峰值归一化：把这一段音频的峰值拉到 [targetPeak]，**只放大、不压缩**。
+  ///
+  /// 为什么需要（12-14）：`_transcribeCore` 原来把原始 PCM 直接送 mel，全程
+  /// 没有任何增益。而听译的主场景是「手机放桌上录对方、自己戴耳机听译文」，
+  /// 录音走**机身麦或线麦**而不是耳机麦（见 `rec_config.dart` 的 A2DP 策略）。
+  /// 真机日志实测语音帧峰值中位只有 **0.090 / 0.041**（约 −21 / −28 dBFS），
+  /// 弱读音节在 mel 上几乎贴着底噪，模型只能靠语言先验猜 —— 表现就是吞字。
+  ///
+  /// 三条边界，都是刻意的：
+  ///   * **只放大不压缩**：`peak >= targetPeak` 原样返回。压缩会削波、引入
+  ///     非线性失真，对量化过的 int4 decoder 只会更糟。
+  ///   * **`peak < floorPeak` 原样返回**：纯底噪段放大只会更容易骗过闸门，
+  ///     让静音段产出更多「嗯」。
+  ///   * **增益上限 [maxGain]**（默认 +20 dB）：信噪比已经不够的段，再拉只会
+  ///     把噪声一起抬起来。
+  ///
+  /// ⚠️ **只能作用在「送 mel 的段」上，绝不能回灌 VAD 输入**：VAD 的阈值是
+  /// 自适应噪声底攒出来的，喂归一化后的音频等于把「安静环境不许更灵敏」这条
+  /// 前提打乱（`vad.dart` 的 `thresholdFloor`）。
+  @visibleForTesting
+  static Float32List normalizePeakForAsr(
+    Float32List pcm, {
+    double targetPeak = 0.7, // −3 dBFS
+    double floorPeak = 0.01,
+    double maxGain = 10.0, // +20 dB
+  }) {
+    if (pcm.isEmpty) return pcm;
+    var peak = 0.0;
+    for (final v in pcm) {
+      final a = v.abs();
+      if (a > peak) peak = a;
+    }
+    if (peak < floorPeak || peak >= targetPeak) return pcm;
+    final gain = math.min(targetPeak / peak, maxGain);
+    if (gain <= 1.0) return pcm;
+    final out = Float32List(pcm.length);
+    for (var i = 0; i < pcm.length; i++) {
+      out[i] = pcm[i] * gain;
+    }
+    return out;
+  }
+
   /// 在 `[end-floor, end)` 里找能量最低的位置，作为切点。
   ///
   /// 找不到（整段都很响，比如连续讲话）就退化成硬切 —— 宁可劈词也不能超上限，
@@ -413,8 +537,21 @@ class OnnxAsrEngine {
         debugPrint('[ASR] 音频 ${secs.toStringAsFixed(2)}s (${pcm16k.length} 样本)');
       }
       // 1) mel → encoder
-      final mel = _dynEncoder ? null : _mel.compute(pcm16k);
-      final trimmed = _dynEncoder ? _mel.computeTrimmed(pcm16k) : null;
+      //
+      // 送 mel 之前先做段内峰值归一（12-14）：远场录音的弱读音节在原始幅度下
+      // 几乎贴着底噪，见 [normalizePeakForAsr] 的注释。这一步**只影响送进模型
+      // 的这一份副本**，`pcm16k` 本身不动 —— VAD 与 AsrGate 用的仍是原始能量。
+      final voicedPcm = normalizePeakForAsr(pcm16k);
+      if (verbose && !identical(voicedPcm, pcm16k)) {
+        var peak = 0.0;
+        for (final v in pcm16k) {
+          final a = v.abs();
+          if (a > peak) peak = a;
+        }
+        debugPrint('[ASR] 增益归一 peak ${peak.toStringAsFixed(3)} → ${(peak * math.min(0.7 / peak, 10.0)).toStringAsFixed(3)}');
+      }
+      final mel = _dynEncoder ? null : _mel.compute(voicedPcm);
+      final trimmed = _dynEncoder ? _mel.computeTrimmed(voicedPcm) : null;
       trace('mel');
       final frames = trimmed?.frames ?? WhisperMel.maxFrames;
       final melValue = await OrtValue.fromList(
@@ -433,7 +570,18 @@ class OnnxAsrEngine {
       trace('encoder');
 
       // 2) 拼 inputs_embeds：prompt 文本 token 查表，音频占位展开成 N 个向量
-      final promptIds = _promptFor(langToken);
+      //
+      // 12-15 A01：一句「…在二楼咖啡区碰面。」被 VAD 切成 2.7s + 0.5s，尾段
+      // 本来是「碰面」，却因为上下文接力把上一句 9tok 原样复读，被
+      // `_stripContextPrefix` 整段摘空 → 用户听到/看到的就是「碰面」丢了。
+      // 短尾段（<1s）不接上下文、也不做复读摘除 —— 那点音频里装不下整句复读。
+      final ctx = useContextForSegment(pcm16k.length)
+          ? _contextForPrompt(forced)
+          : const <int>[];
+      if (verbose && ctx.isNotEmpty) {
+        debugPrint('[ASR] 上下文接力 ${ctx.length}tok');
+      }
+      final promptIds = _promptFor(langToken, contextIds: ctx);
       final seq = <Float32List>[];
       for (final id in promptIds) {
         if (id == _audioPad) {
@@ -489,7 +637,8 @@ class OnnxAsrEngine {
           // 回调跑在推理循环里，抛异常会把整次识别炸掉（UI 正在 dispose 之类），
           // 所以吞掉——流式只是体验增强，不能反过来影响结果。
           try {
-            final partial = _bodyText(outIds, forced: forced);
+            final partial =
+                _bodyText(_stripContextPrefix(outIds, ctx), forced: forced);
             if (partial.isNotEmpty) onPartial(partial, outIds.length);
           } catch (_) {}
         }
@@ -513,18 +662,78 @@ class OnnxAsrEngine {
 
       trace('decode ${outIds.length}tok');
       // 5) 解析 `language X<asr_text>正文`，只取正文
-      final text = _bodyText(outIds, fallbackAll: true, forced: forced);
-      if (verbose) debugPrint('[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}');
+      //
+      // 先摘掉「模型把上一句原样复读了一遍」的前缀：上下文接力的唯一副作用就是
+      // 复读，而它一旦发生就是整句重复上屏 + 再播一次，比识别错一个字刺耳得多。
+      // 用 id 前缀比对而不是文本比对：不受标点、空白、大小写差异影响，也不需要分词。
+      final stripped = _stripContextPrefix(outIds, ctx);
+      final text = _bodyText(stripped, fallbackAll: true, forced: forced);
+      if (verbose) {
+        debugPrint('[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}'
+            '${stripped.length != outIds.length ? ' 复读 ${outIds.length - stripped.length}tok 已摘' : ''}');
+      }
 
       return AsrResult(
         text: text,
         tokens: outIds.length,
         elapsed: sw.elapsed,
+        bodyIds: _bodyIdsOf(stripped, forced: forced),
       );
     } finally {
       await _releaseValues(present.values);
       _busy = false;
     }
+  }
+
+  /// 短于 1 秒的尾段不接上下文：A01 实测 0.5s 尾段「碰面」被上一句 9tok
+  /// 复读后整段摘空，等于把句尾词吞掉。1s 以上的正常段不受影响。
+  static const double shortSegmentNoContextSeconds = 1.0;
+
+  static bool useContextForSegment(int pcm16kSamples) =>
+      pcm16kSamples / WhisperMel.sampleRate >= shortSegmentNoContextSeconds;
+
+  /// 本次真正要塞进 prompt 的历史 token（末尾截断到 [maxContextTokens]）。
+  ///
+  /// 取**末尾**而不是开头：接力要的是「刚说完的那半句」，不是「这一段的第一句」。
+  List<int> _contextForPrompt(bool forced) {
+    if (!contextPromptEnabled || !forced || _contextIds.isEmpty) {
+      return const <int>[];
+    }
+    if (_contextIds.length <= maxContextTokens) return _contextIds;
+    return _contextIds.sublist(_contextIds.length - maxContextTokens);
+  }
+
+  /// 模型把上下文的 id 原样复读出来时，把这段前缀摘掉。
+  ///
+  /// 只在**逐 token 全等**时才摘：错一个就整段保留，因为「开头碰巧同几个字」
+  /// 是很正常的（用户在重复自己的话），按文本松匹配摘前缀会真把用户说的字吃掉
+  /// —— 这类丢字的账在 12-09 已经付过一次（`stripRepeatedPrefix` 那 6 个字）。
+  static List<int> _stripContextPrefix(List<int> outIds, List<int> ctx) {
+    if (ctx.isEmpty || outIds.length < ctx.length) return outIds;
+    for (var i = 0; i < ctx.length; i++) {
+      if (outIds[i] != ctx[i]) return outIds;
+    }
+    return outIds.sublist(ctx.length);
+  }
+
+  /// 从生成结果里取出「正文 token id」，给下一次做 prompt 接力。
+  ///
+  /// 必须和 [_bodyText] 用**同一套** boundary：那边跳 `language X` / `<asr_text>`
+  /// 拿文本，这边也跳，否则存进去的 id 会带控制符号，复读比对永远不命中。
+  static List<int> _bodyIdsOf(List<int> ids, {required bool forced}) {
+    final start = ids.indexOf(_asrText);
+    final List<int> body;
+    if (forced) {
+      body = start < 0 ? ids : ids.sublist(start + 1);
+    } else {
+      // 没强制语种时 `<asr_text>` 之前是模型自己吐的 `language Y`，整段都不是正文。
+      // 标记根本没出现（退化输出）就当作没有正文 —— 拿控制 token 当上下文有害无益。
+      body = start < 0 ? const <int>[] : ids.sublist(start + 1);
+    }
+    return [
+      for (final id in body)
+        if (id != _imEnd && id != _language) id,
+    ];
   }
 
   /// 从 token 序列里取出正文：跳过 `language X` 与 `<asr_text>` 标记。
@@ -585,7 +794,20 @@ class AsrResult {
   final int tokens;
   final Duration elapsed;
 
-  const AsrResult({required this.text, required this.tokens, required this.elapsed});
+  /// 正文部分的 token id（已去掉 `language X`、`<asr_text>`、结束符）。
+  ///
+  /// 唯一用途：给下一次识别做 prompt 接力（[OnnxAsrEngine.setContext]）。
+  /// **也是唯一能拿到「上一段文本的 token 序列」的地方** —— `vocab.json` 只够
+  /// 解码、编不了码，想把上一段文本重新编码回 token 是走不通的；而生成它的那串
+  /// id 本来就在手里，原样留着就是零成本。
+  final List<int> bodyIds;
+
+  const AsrResult({
+    required this.text,
+    required this.tokens,
+    required this.elapsed,
+    this.bodyIds = const <int>[],
+  });
 
   bool get isEmpty => text.isEmpty;
 }

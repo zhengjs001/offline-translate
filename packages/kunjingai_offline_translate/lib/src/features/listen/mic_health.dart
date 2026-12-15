@@ -25,9 +25,15 @@ class MicHealth {
   ///
   /// [lastPcmAt] 为空表示还没收到过第一块数据：刚开流的一瞬间正是这个状态，
   /// 不能当成死流，否则每次开始录音都会立刻触发一次没必要的重建。
-  bool isDead(DateTime? lastPcmAt, DateTime now) {
+  ///
+  /// [limit] 可以临时收紧判据（12-14）：播报结束后的几秒是**最可能被掐掉输入**
+  /// 的窗口（音频路由要从播报切回录音），那时还按 3 秒判死，用户已经白丢一句
+  /// 话的开头。播报刚结束就传 1.5 秒，把这个窗口的恢复延迟压回去。
+  /// 调用方负责只在安全窗口里传它 —— 长 [silenceLimit] 兜的是「系统调度抖动」，
+  /// 而解码占住主 isolate 那种情况由 [stalled] 单独处理，不靠这个放宽。
+  bool isDead(DateTime? lastPcmAt, DateTime now, {Duration? limit}) {
     if (lastPcmAt == null) return false;
-    return now.difference(lastPcmAt) >= silenceLimit;
+    return now.difference(lastPcmAt) >= (limit ?? silenceLimit);
   }
 
   /// 探测窗口里时间戳有没有前进。

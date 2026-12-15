@@ -68,6 +68,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 气泡 id 自增源。不用列表下标：气泡会被裁剪，下标会跟着变。
   int _nextBubbleId = 1;
 
+  /// 复读/重读兜底（12-15）：短时间内同一句再次识别出来时不再上屏。
+  /// 只记最近上屏的文本，不碰上下文；新会话 / 离开页面时清空。
+  final AsrEchoGuard _echoGuard = AsrEchoGuard();
+
   /// 流式识别的中间结果。解码是 0.28s/token，一句话 5s+，等全部解完空白太久；
   /// 边解边上屏，第一个字约 1.5s 就能看到。处理完会清掉，正式结果进 [_bubbles]。
   String? _partial;
@@ -169,6 +173,27 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 看门狗在播报期间不判死（否则每句都白重建一次），但必须把这件事实记下来 ——
   /// 用户说的「边听译文边说话，话丢了」就是它。每条播报只记一次，别刷屏。
   bool _ttsSilentLogged = false;
+
+  /// 播报结束后的「快速判死」窗口（12-14）。
+  ///
+  /// 12-14 的真机现场（K80 6119）把这个窗口的必要性讲清楚了：
+  /// `16:47:27` 播报结束 → `16:47:31.9` 还有音频（上次音频 20ms 前）→ 约
+  /// `16:47:33.9` 流断 → `16:47:36.9` 才被看门狗发现，`重建麦 #1 reason=silent`。
+  /// 也就是说断流**既不在播报中、也不紧贴播报**，而是播报后几秒内随机发生；
+  /// 拖 3 秒才判死的代价，就是用户这几秒里说的话全丢。
+  ///
+  /// 所以播报一结束就开一个 [fastWindow] 的窗口，窗口内的判死阈值收到
+  /// [fastSilenceLimit]（1.5 s）。**只收紧「多久没数据」，不动 3 次重建预算** ——
+  /// 窗口内误判一次就白重建一条好流，代价远大于收益。
+  DateTime? _fastWatchUntil;
+
+  /// 快速窗口的长度：覆盖「播报结束 + 音频路由切回」那几秒，够发现断流，
+  /// 又短到来不及把正常的长解码抖动误判成死流。
+  static const Duration fastWindow = Duration(seconds: 5);
+
+  /// 窗口内的判死阈值。取 1.5 s：PCM 是 20~100 ms 一块地推，1.5 s 没一块
+  /// 已经远超调度抖动；而看门狗是 1 s 一跳，实际发现延迟落在 1.5~2.5 s。
+  static const Duration fastSilenceLimit = Duration(milliseconds: 1500);
 
   /// 正在重建流 —— 看门狗和「继续」可能同时发现流死了，别重复重建。
   bool _micRebuilding = false;
@@ -458,6 +483,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 播报期间**不再**每跳刷新 [_lastPcmAt]（那会掩盖输入到底有没有被掐掉），
     // 结束时重新起算：真哑了交给下面这次探测去发现，它比看门狗快 2~3 秒。
     _lastPcmAt = DateTime.now();
+    // 同时开一段快速判死窗口：真机断流多发生在播报后几秒（见 [_fastWatchUntil]），
+    // 那时还按 3 秒判死，用户已经白丢一句话的开头。
+    _fastWatchUntil = DateTime.now().add(fastWindow);
     if (!_micWanted || _recState != 'recording' || _micRebuilding) return;
     unawaited(_healAfterTts());
   }
@@ -736,7 +764,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         return;
       }
       _segments.clear();
-      _queued = 0;
+        _queued = 0;
       _vad.reset();
       _vad.onSegment = _enqueueSegment;
       // 新会话：允许重新自动救流（上一场用掉的重建次数不算到这一场）。
@@ -746,7 +774,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       _instantRestarts = 0;
       _silentWindows = 0;
       _warnedNoInput = false;
-
+      // 新会话：上一场的最后一句不能成为这一场的先验（可能隔了几小时、
+      // 甚至换了语种方向）。上下文接力只在本场录音内有效。
+      _asr.resetContext();
+      _echoGuard.reset();
       // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
       //
       // 失败要重试一次再降级。iOS 上 startStream 抛错的头号原因是上一路录音
@@ -808,6 +839,23 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   /// VAD 收出一句：入队，交给串行 worker 识别。
   void _enqueueSegment(Float32List seg, bool continued) {
+    // 12-15 A01：一句「…咖啡厅碰面。」被现场声学切成 2.7s + 0.5s，0.5s 尾段
+    // 太短，"碰面" 被听成 "正面"。只要尾段是软切续段（开头叠着上一段）且
+    // 不足 1 秒、上一段还在队列里 -> 直接拼回上一段，让 ASR 一次看完整句。
+    final ms = seg.length * 1000 ~/ 16000;
+    if (continued && ms < 1000 && _segments.isNotEmpty) {
+      final prev = _segments.last;
+      final merged = Float32List(prev.pcm.length + seg.length);
+      merged.setRange(0, prev.pcm.length, prev.pcm);
+      merged.setRange(prev.pcm.length, merged.length, seg);
+      _segments.last = (pcm: merged, continued: prev.continued);
+      unawaited(diagLog('listen: 并短尾 ${(seg.length / 16000).toStringAsFixed(1)}s '
+          '→ 上一段 ${(merged.length / 16000).toStringAsFixed(1)}s'));
+      _queued = _segments.length;
+      if (mounted) setState(() {});
+      _pump();
+      return;
+    }
     _segments.add((pcm: seg, continued: continued));
     _dropBacklog();
     _queued = _segments.length;
@@ -853,6 +901,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
 
   Future<void> _workerLoop() async {
     while (_segments.isNotEmpty) {
+      // 等一小会儿再出队：软切产生的短尾段（<1s）会在这段时间里被
+      // `_enqueueSegment` 拼回当前段，避免 0.5s 尾词被 ASR 听成近音字。
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (_segments.isEmpty) break;
       final seg = _segments.removeAt(0);
       if (mounted) {
         setState(() {
@@ -914,6 +966,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     String src;
     var tokens = 0;
     var asrMs = 0;
+    var bodyIds = const <int>[];
     try {
       final r = await _transcribeWithRetry(
         pcm,
@@ -929,6 +982,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       src = r.text;
       tokens = r.tokens;
       asrMs = r.elapsed.inMilliseconds;
+      bodyIds = r.bodyIds;
     } catch (e) {
       // 以前这里是空 catch，一句话凭空消失、连日志都没有。留痕才能区分
       // 「模型没听清」和「引擎真的报错了」。
@@ -975,6 +1029,17 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       debugPrint('[listen] 丢弃非语音段 $why ← "$src"');
       return;
     }
+    // **复读兜底（12-15 B3）**：上一句被切段打散（上下文只剩尾段）或两遍标点
+    // 不同（「：」vs「。」）时，引擎的逐 token 全等前缀摘除会失手，整句再上屏
+    // 一条。这里按去标点文本比对最近已上屏的几句，命中就丢（不改上下文）。
+    if (_echoGuard.isEcho(src)) {
+      unawaited(diagLog('listen: 丢 复读 "$src"'));
+      return;
+    }
+    // **过了闸门才进上下文**（12-14）。噪声幻觉吐出来的「嗯」「Thanks for
+    // watching」一旦成为下一句的先验，下一句只会更像幻觉 —— 引擎层看不到
+    // 闸门的结论，所以由这里在「这句真的要上屏了」之后才写。
+    _asr.setContext(bodyIds);
     // **识别一到就上屏，不等翻译。**
     //
     // 原来这里是「ASR → 翻译 → 一起上屏」，而语音页里 Qwen3 MT 和 ASR 是串行
@@ -1271,7 +1336,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         // 但「哑了多久」要记下来 —— 只有这个数字能证明输入是否真被播报掐掉。
         if (!_ttsSilentLogged) {
           final gap = now.difference(_lastPcmAt ?? now).inMilliseconds;
-          if (gap >= 1500) {
+          if (gap >= fastSilenceLimit.inMilliseconds) {
             _ttsSilentLogged = true;
             unawaited(diagLog('listen: 播报期间录音已静音 ${gap}ms'));
           }
@@ -1283,7 +1348,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         _lastPcmAt = now;
         return;
       }
-      if (!_micHealth.isDead(_lastPcmAt, now)) return;
+      // 播报刚结束的那几秒按 1.5 s 判死（见 [_fastWatchUntil]），其余时间仍是 3 s。
+      final fast = _fastWatchUntil != null && now.isBefore(_fastWatchUntil!);
+      if (!_micHealth.isDead(_lastPcmAt, now,
+          limit: fast ? fastSilenceLimit : null)) {
+        return;
+      }
       unawaited(_recoverMic('silent'));
     });
 
@@ -1324,6 +1394,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     _watchdog = null;
     _vadStat?.cancel();
     _vadStat = null;
+    // 快速窗口只在「本场录音还在跑」时有意义：停止/离开页面后必须清掉，
+    // 否则下次开新会话的第一跳会带着上一场的收紧阈值进来。
+    _fastWatchUntil = null;
   }
 
   /// 录音流没了：能救就救，救不动就明说断开。
@@ -1437,6 +1510,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 但不该动宿主的导航栈（见 `KunjingAiRouter.close()`）。
   Future<void> _teardown() async {
     if (_recState == 'recording') await _pauseRecording();
+    // 离开页面就断掉接力链：ASR 引擎是进程级单例，留着上下文等于让下一场
+    // （可能是完全不同的语种方向）接着上一场的话题猜字。
+    _asr.resetContext();
+    _echoGuard.reset();
   }
 
   /// 离开页面（左上角返回 / 系统返回键）。
