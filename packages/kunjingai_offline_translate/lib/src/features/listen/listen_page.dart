@@ -89,6 +89,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   ///   文本由 [TextUtils.stripRepeatedPrefix] 在识别后裁掉。
   /// 原来只有 12s 硬切：长句要等到第 12 秒才见到第一个字，再等 5~8s 识别完。
   final VadSegmenter _vad = VadSegmenter(
+    // 12-15 实测：把 hangover 提到 1500ms 后短句并成 6~10s 段，模型会提前
+    // 结束（24tok 左右就 <asr_text> 收尾），整段只吐开头一两句，CER 反而更差。
+    // 恢复细粒度切句；吞吐靠放宽队列 + 排空等待解决，不靠合并音频。
     softCutMs: 4500,
     maxSegmentMs: 6000,
     overlapMs: 200,
@@ -242,7 +245,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 为什么必须有：识别是 0.29s/token 的串行队列，说话却可以一直说。不设上限时
   /// 队列只进不出，延迟一路滚雪球 —— 用户看到的「实时翻译」其实是几十秒前的
   /// 自己，而且永远追不上。宁可跳段，也不让延迟发散。
-  static const ListenQueue _queue = ListenQueue();
+  // 连续语音兜底：从 2 句/8s 提到 8 句/40s，宁可多排几秒也不要静默丢句
+  // （丢句对准确率测试是致命的；真机连续说时 UX 上也宁可稍晚出字）。
+  static const ListenQueue _queue = ListenQueue(maxQueued: 20, maxSeconds: 120);
 
   /// 「已跳过一段」的提示只弹一次，否则连续说话会一直弹。
   bool _skipToastShown = false;
@@ -876,6 +881,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   void _dropBacklog() {
     final drop = _queue.dropCount([for (final s in _segments) s.pcm.length]);
     if (drop == 0) return;
+    // 1h 长测发现背压丢句是静默的：日志只有 切句 没有 出字，看起来像 ASR
+    // 漏识别。必须落日志，才能和真正的解码失败区分开。
+    unawaited(diagLog('listen: 跳段 $drop 排=${_segments.length - drop}'));
     _segments.removeRange(0, drop);
     if (!_skipToastShown && mounted) {
       _skipToastShown = true;
@@ -1056,6 +1064,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     _followEnd(force: true);
     unawaited(diagLog('listen: 出字 ${DateTime.now().difference(t0).inMilliseconds}ms '
         '"${src.length > 40 ? '${src.substring(0, 40)}…' : src}"'));
+    // 1h 长测准确性判分必须拿到完整文本：上面那行为了人眼扫日志只留 40 字，
+    // 自动化测试若拿它算 CER 会把「日志截断」误判成「ASR 丢字」。
+    unawaited(diagLog('listen: 全文 "$src"'));
 
     var mt = '';
     final t1 = DateTime.now();
