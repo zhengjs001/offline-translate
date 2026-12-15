@@ -68,6 +68,10 @@ void main() {
     });
 
     test('追加只发生在尾部，前 16 个 token 一个都不许变', () {
+      // 热词（中文）会改 system 段，这里只验证「语种 token 只追加在尾部」这条结构约定。
+      final was = OnnxAsrEngine.hotwordPromptEnabled;
+      OnnxAsrEngine.hotwordPromptEnabled = false;
+      addTearDown(() => OnnxAsrEngine.hotwordPromptEnabled = was);
       final base = OnnxAsrEngine.debugPromptIds();
       for (final code in ['en', 'zh', 'th', 'ja']) {
         final p = OnnxAsrEngine.debugPromptIds(srcLang: code);

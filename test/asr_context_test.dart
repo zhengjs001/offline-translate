@@ -54,6 +54,41 @@ void main() {
     });
   });
 
+  group('业务热词注入', () {
+    test('中文热词进 system 消息（官方 context 通道），英文不插', () {
+      final was = OnnxAsrEngine.hotwordPromptEnabled;
+      addTearDown(() => OnnxAsrEngine.hotwordPromptEnabled = was);
+      OnnxAsrEngine.hotwordPromptEnabled = false;
+      final zhOff = OnnxAsrEngine.debugPromptIds(srcLang: 'zh', contextIds: const [101, 202]);
+      final enOff = OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const [101, 202]);
+      OnnxAsrEngine.hotwordPromptEnabled = true;
+      final zhOn = OnnxAsrEngine.debugPromptIds(srcLang: 'zh', contextIds: const [101, 202]);
+      final enOn = OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const [101, 202]);
+      // 中文：空 system 段（5tok）换成带热词的 system 段（5+52tok）
+      expect(zhOn.length - zhOff.length, 52);
+      expect(enOn, enOff);
+      // 热词必须在 system 段里（第一个 <|im_end|> 之前），不能落在 assistant 前缀里：
+      // 8140 放在 `language X` 前面时模型会把词表当续写文本复读出来。
+      final systemEnd = zhOn.indexOf(151645); // <|im_end|>
+      expect(systemEnd, 3 + 52);
+      // 尾部仍是 上下文 + language X + <asr_text>
+      final at = zhOn.indexOf(languageId);
+      expect(zhOn.sublist(at - 2, at), const [101, 202]);
+      expect(zhOn.sublist(at), const [languageId, 8453, asrTextId]);
+    });
+
+    test('模型复读热词表时整句判为复读（≥6 个热词）', () {
+      expect(
+        OnnxAsrEngine.debugIsHotwordEcho(
+            '热词：译了么、同声听译、面对面、翻译、会议、文字、拍照、鼎合丰、坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。'),
+        isTrue,
+      );
+      expect(OnnxAsrEngine.debugIsHotwordEcho('我们下午两点在二楼咖啡厅碰面。'), isFalse);
+      // 正常句子里零星出现一两个热词不算
+      expect(OnnxAsrEngine.debugIsHotwordEcho('翻译这个会议的文字记录'), isFalse);
+    });
+  });
+
   group('实例侧：开关 / 强制语种 / 截断', () {
     test('默认开启，且只对强制语种生效', () {
       final engine = OnnxAsrEngine();

@@ -42,6 +42,10 @@ class OnnxAsrEngine {
   /// 固定 prompt：system 空 + user 里一个音频占位 + assistant 起始。
   /// 与 Qwen3-ASR 的 chat_template 展开结果逐 token 对齐（system=8948,
   /// user=872, assistant=77091, \n=198）。
+  static const int _system = 8948;
+  static const int _user = 872;
+  static const int _assistant = 77091;
+  static const int _nl = 198;
   static const List<int> _promptIds = [
     _imStart, 8948, 198, _imEnd, 198,
     _imStart, 872, 198, _audioStart, _audioPad, _audioEnd, _imEnd, 198,
@@ -344,13 +348,74 @@ class OnnxAsrEngine {
   /// assistant 头，模型要先自己吐 `language Y<asr_text>`。这时插上下文会把
   /// 「该先吐 header」这条结构打乱，模型很可能直接接着正文往下写 → 整段被
   /// 当成正文，屏幕上出现上一句的复读。
+  /// 12-15 业务热词（Qwen 分词器预编码，只对中文强制语种生效）。
+  ///
+  /// 原文：热词：译了么、同声听译、面对面、翻译、会议、文字、拍照、鼎合丰、
+  /// 坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。
+  /// 不运行时编码：ASR 资源包只有 vocab.json（只能解码），没有 tokenizer.json；
+  /// 这 52 个 id 离线算好后固定写入，零启动开销。改词表需重新生成。
+  static const List<int> _hotwordIds = <int>[
+    99259, 99689, 5122, 102610, 34187, 81596, 5373, 40916, 70074, 49187,
+    102610, 5373, 110991, 5373, 105395, 5373, 99903, 5373, 87335, 5373,
+    106349, 5373, 104737, 39762, 99638, 5373, 102954, 105926, 5373, 104737,
+    118114, 5373, 11622, 99479, 5373, 71025, 99350, 5373, 32, 12457, 40,
+    5373, 15469, 5373, 104307, 5373, 101119, 5373, 104811, 5373, 104105,
+    1773,
+  ];
+
+  /// 热词注入开关（A/B 用；发布默认开）。
+  static bool hotwordPromptEnabled =
+      !const bool.fromEnvironment('ASR_NO_HOTWORD');
+
+  static const int _zhToken = 8453;
+
+  /// 热词原文（与 [_hotwordIds] 一致，用于复读兜底检测）。
+  static const List<String> _hotwordWords = <String>[
+    '译了么', '同声听译', '面对面', '翻译', '会议', '文字', '拍照',
+    '鼎合丰', '坤靖', '鼎峥', '用维', '雅乐', 'AWEI', 'AI',
+    '天气', '深圳', '中文', '英语',
+  ];
+
   static List<int> _promptFor(int? langToken, {List<int>? contextIds}) {
     if (langToken == null) return _promptIds;
     final ctx = contextIds == null || contextIds.isEmpty
         ? const <int>[]
         : contextIds;
-    return [..._promptIds, ...ctx, _language, langToken, _asrText];
+    final hot = (hotwordPromptEnabled && langToken == _zhToken)
+        ? _hotwordIds
+        : const <int>[];
+    if (hot.isEmpty) {
+      return [..._promptIds, ...ctx, _language, langToken, _asrText];
+    }
+    // 热词走 system 消息（Qwen3-ASR 官方的 context 通道），**不能**放在 assistant
+    // 前缀里：8140 实测放在 `language X` 前面时（紧挨 `<asr_text>`），模型会把
+    // 「热词：译了么、…」当成上文续写，157 句里有 2 个短段直接把整张词表当识别
+    // 结果吐出来（52tok / 6.4s，还白烧推理时间）。放 system 后输出从干净的
+    // `language Chinese<asr_text>` 开始，更没有可续写的文本。
+    return [
+      _imStart, _system, _nl,
+      ...hot,
+      _imEnd, _nl,
+      _imStart, _user, _nl, _audioStart, _audioPad, _audioEnd, _imEnd, _nl,
+      _imStart, _assistant, _nl,
+      ...ctx, _language, langToken, _asrText,
+    ];
   }
+
+  /// 热词 prompt 复读兜底：一句里出现 ≥6 个热词（正常说话不可能一口气报出
+  /// 6 个产品词），说明模型又在吐提示词，整句丢弃而不是上屏。
+  static bool isHotwordEcho(String text) {
+    if (text.isEmpty) return false;
+    var hit = 0;
+    for (final w in _hotwordWords) {
+      if (text.contains(w)) hit++;
+    }
+    return hit >= 6;
+  }
+
+  /// 仅供测试：热词复读兜底判据。
+  @visibleForTesting
+  static bool debugIsHotwordEcho(String text) => isHotwordEcho(text);
 
   /// 仅供测试：核对强制语种时拼出来的 prompt 序列。
   @visibleForTesting
@@ -667,17 +732,21 @@ class OnnxAsrEngine {
       // 复读，而它一旦发生就是整句重复上屏 + 再播一次，比识别错一个字刺耳得多。
       // 用 id 前缀比对而不是文本比对：不受标点、空白、大小写差异影响，也不需要分词。
       final stripped = _stripContextPrefix(outIds, ctx);
-      final text = _bodyText(stripped, fallbackAll: true, forced: forced);
+      final rawText = _bodyText(stripped, fallbackAll: true, forced: forced);
+      final echo = isHotwordEcho(rawText);
+      final text = echo ? '' : rawText;
       if (verbose) {
         debugPrint('[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}'
-            '${stripped.length != outIds.length ? ' 复读 ${outIds.length - stripped.length}tok 已摘' : ''}');
+            '${stripped.length != outIds.length ? ' 复读 ${outIds.length - stripped.length}tok 已摘' : ''}'
+            '${echo ? ' 热词复读已丢弃' : ''}');
       }
 
       return AsrResult(
         text: text,
         tokens: outIds.length,
         elapsed: sw.elapsed,
-        bodyIds: _bodyIdsOf(stripped, forced: forced),
+        // 复读的整句不能进上下文接力：下一段会接着把词表续写下去。
+        bodyIds: echo ? const <int>[] : _bodyIdsOf(stripped, forced: forced),
       );
     } finally {
       await _releaseValues(present.values);
