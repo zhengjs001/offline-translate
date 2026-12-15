@@ -247,7 +247,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 自己，而且永远追不上。宁可跳段，也不让延迟发散。
   // 连续语音兜底：从 2 句/8s 提到 8 句/40s，宁可多排几秒也不要静默丢句
   // （丢句对准确率测试是致命的；真机连续说时 UX 上也宁可稍晚出字）。
-  static const ListenQueue _queue = ListenQueue(maxQueued: 20, maxSeconds: 120);
+  static const ListenQueue _queue = ListenQueue(maxQueued: 200, maxSeconds: 1200);
 
   /// 「已跳过一段」的提示只弹一次，否则连续说话会一直弹。
   bool _skipToastShown = false;
