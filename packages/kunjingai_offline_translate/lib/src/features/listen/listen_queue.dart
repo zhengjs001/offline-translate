@@ -8,8 +8,8 @@
 /// 插件、ASR 会话和一堆平台通道，widget 测试跑不起来。
 class ListenQueue {
   const ListenQueue({
-    this.maxQueued = 2,
-    this.maxSeconds = 8,
+    this.maxQueued = 3,
+    this.maxSeconds = 10,
     this.sampleRate = 16000,
   });
 

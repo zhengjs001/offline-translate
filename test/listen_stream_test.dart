@@ -116,10 +116,10 @@ void main() {
       expect(q.dropCount(const []), 0);
     });
 
-    test('默认参数：2 句 / 8 秒', () {
+    test('默认参数：3 句 / 10 秒', () {
       const d = ListenQueue();
-      expect(d.maxQueued, 2);
-      expect(d.maxSeconds, 8);
+      expect(d.maxQueued, 3);
+      expect(d.maxSeconds, 10);
       expect(d.sampleRate, 16000);
     });
   });

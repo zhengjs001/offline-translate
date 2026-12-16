@@ -217,6 +217,19 @@ void main() {
       );
     });
 
+    test('P2 领域词典补录', () {
+      expect(
+        OnnxAsrEngine.debugCorrectText('你去地点暑时一迪斯出现了。'),
+        '你去地检署时伊迪丝出现了。',
+      );
+      expect(OnnxAsrEngine.debugCorrectText('心柔诚。'), '星游城。');
+      expect(
+        OnnxAsrEngine.debugCorrectText('应该能火出华伦。'),
+        '应该能抹除刮痕。',
+      );
+      expect(OnnxAsrEngine.debugCorrectText('地检署。'), '地检署。');
+    });
+
     test('不误伤：只替换整词，不做单字/子串替换', () {
       const cases = <String>[
         '这段文字的译文已经出来了',

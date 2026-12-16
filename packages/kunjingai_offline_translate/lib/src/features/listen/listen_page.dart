@@ -868,9 +868,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   void _enqueueSegment(Float32List seg, bool continued) {
     // 12-15 A01：一句「…咖啡厅碰面。」被现场声学切成 2.7s + 0.5s，0.5s 尾段
     // 太短，"碰面" 被听成 "正面"。只要尾段是软切续段（开头叠着上一段）且
-    // 不足 1 秒、上一段还在队列里 -> 直接拼回上一段，让 ASR 一次看完整句。
+    // 不足 1.2 秒（12-16 从 1s 放宽）、上一段还在队列里 -> 拼回上一段。
     final ms = seg.length * 1000 ~/ 16000;
-    if (continued && ms < 1000 && _segments.isNotEmpty) {
+    if (continued && ms < 1200 && _segments.isNotEmpty) {
       final prev = _segments.last;
       final merged = Float32List(prev.pcm.length + seg.length);
       merged.setRange(0, prev.pcm.length, prev.pcm);
