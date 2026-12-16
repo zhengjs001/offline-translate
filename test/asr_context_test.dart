@@ -84,12 +84,27 @@ void main() {
     test('模型复读热词表时整句判为复读（≥6 个热词）', () {
       expect(
         OnnxAsrEngine.debugIsHotwordEcho(
-            '热词：译了么、同声听译、面对面、翻译、会议、文字、拍照、鼎合丰、坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。'),
+            '热词：译了么、同传听译、面对面、翻译、会议、文字、拍照、鼎合丰、坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。'),
         isTrue,
       );
       expect(OnnxAsrEngine.debugIsHotwordEcho('我们下午两点在二楼咖啡厅碰面。'), isFalse);
       // 正常句子里零星出现一两个热词不算
       expect(OnnxAsrEngine.debugIsHotwordEcho('翻译这个会议的文字记录'), isFalse);
+      // 截短的复读（连续 3 个词表词）也要拦住
+      expect(OnnxAsrEngine.debugIsHotwordEcho('译了么、同传听译、面对面'), isTrue);
+    });
+
+    test('流式 partial 复读：刚露头两个热词就压住（09:20 屏幕出现词表 bug）', () {
+      // 复读截断常见的形状（一句里连续多个热词/带「热词：」前缀/带语气词）
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('热词：译了么'), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('译了么、同传听译'), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('呃，同传听译，面对面，翻译'), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('呃，同传听译'), isTrue);
+      // 正常说话（热词被「的/和」等隔开或只出现一个）不能误伤
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('我在用译了么的同传听译功能'), isFalse);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('坤靖和鼎合丰下周在深圳开会'), isFalse);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('今天深圳天气不错'), isFalse);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('你的热词是什么？'), isFalse);
     });
   });
 

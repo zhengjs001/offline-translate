@@ -438,7 +438,7 @@ class OnnxAsrEngine {
   /// 当成正文，屏幕上出现上一句的复读。
   /// 业务热词（Qwen 分词器预编码，只对中文强制语种生效）。
   ///
-  /// 原文：热词：译了么、同声听译、面对面、翻译、会议、文字、拍照、鼎合丰、
+  /// 原文：热词：译了么、同传听译、面对面、翻译、会议、文字、拍照、鼎合丰、
   /// 坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。
   ///
   /// 12-16 实测 prompt 侧改词表容易招来复读/漏句（8144 追加说明句被整句复读，
@@ -516,7 +516,7 @@ class OnnxAsrEngine {
 
   /// 热词原文（与 [_hotwordIds] 一致，用于复读兜底检测）。
   static const List<String> _hotwordWords = <String>[
-    '译了么', '同声听译', '面对面', '翻译', '会议', '文字', '拍照',
+    '译了么', '同传听译', '面对面', '翻译', '会议', '文字', '拍照',
     '鼎合丰', '坤靖', '鼎峥', '用维', '雅乐', 'AWEI', 'AI',
     '天气', '深圳', '中文', '英语',
   ];
@@ -548,19 +548,75 @@ class OnnxAsrEngine {
   }
 
   /// 热词 prompt 复读兜底：一句里出现 ≥6 个热词（正常说话不可能一口气报出
-  /// 6 个产品词），说明模型又在吐提示词，整句丢弃而不是上屏。
+  /// 6 个产品词）或连续 ≥3 个热词原样连写（截短的复读），整句丢弃而不是上屏。
   static bool isHotwordEcho(String text) {
     if (text.isEmpty) return false;
     var hit = 0;
     for (final w in _hotwordWords) {
       if (text.contains(w)) hit++;
     }
-    return hit >= 6;
+    if (hit >= 6) return true;
+    return _containsHotwordChain(_hotwordNorm(text), 3);
+  }
+
+  /// 复读的**流式**判据（09:20 截图 bug：用户没说热词，屏幕上却出现
+  /// 「译了么、同传听译、面对面、…」）。
+  ///
+  /// 模型在静音/短噪声段会拿 system context 续写词表，逐 token 的 `onPartial`
+  /// 会先把词表打到屏幕上（6 秒解码期间一直显示），直到最终 `isHotwordEcho`
+  /// 把整句丢空——字已经让人看见了。所以 partial 要在刚吐出来时就认出来并清屏。
+  ///
+  /// 判据比整句版严：normalize 后出现**相邻两个热词**原样连写（按词表顺序），
+  /// 或开头是「热词」+词表词。正常一句里只出现一个热词不算；「翻译会议记录」
+  /// 这类会暂时不出流式，但最终 <6 词仍正常上屏。
+  static bool isHotwordEchoPartial(String text) {
+    final n = _hotwordNorm(text);
+    if (n.isEmpty) return false;
+    if (n.startsWith('热词') &&
+        (n.length == 2 ||
+            _hotwordWords.any((w) => n.contains(_hotwordNorm(w))))) {
+      return true;
+    }
+    if (_containsHotwordChain(n, 2)) return true;
+    // 复读开头常带一个语气词（「呃，同传听译」「嗯，译了么」）：整段几乎只有一个
+    // 热词（前面最多 2 个字）时也先按复读压住，等更多字再判也不迟。
+    for (final w in _hotwordWords) {
+      final nw = _hotwordNorm(w);
+      if (nw.isNotEmpty && n.contains(nw) && n.length <= nw.length + 2) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static String _hotwordNorm(String s) {
+    final b = StringBuffer();
+    for (final r in s.toLowerCase().runes) {
+      final ok = (r >= 0x30 && r <= 0x39) ||
+          (r >= 0x61 && r <= 0x7a) ||
+          (r >= 0x4e00 && r <= 0x9fff);
+      if (ok) b.writeCharCode(r);
+    }
+    return b.toString();
+  }
+
+  static bool _containsHotwordChain(String normText, int minWords) {
+    for (var i = 0; i + minWords <= _hotwordWords.length; i++) {
+      final chain = _hotwordWords
+          .sublist(i, i + minWords)
+          .map(_hotwordNorm)
+          .join();
+      if (normText.contains(chain)) return true;
+    }
+    return false;
   }
 
   /// 仅供测试：热词复读兜底判据。
   @visibleForTesting
   static bool debugIsHotwordEcho(String text) => isHotwordEcho(text);
+  @visibleForTesting
+  static bool debugIsHotwordEchoPartial(String text) =>
+      isHotwordEchoPartial(text);
 
   /// 仅供测试：核对强制语种时拼出来的 prompt 序列。
   @visibleForTesting
@@ -854,7 +910,13 @@ class OnnxAsrEngine {
           try {
             final partial =
                 _bodyText(_stripContextPrefix(outIds, ctx), forced: forced);
-            if (partial.isNotEmpty) onPartial(partial, outIds.length);
+            // 复读词表时不能流式上屏：空串回传让 UI 退回「识别中…」，最终整句
+            // 会被 isHotwordEcho 丢弃；否则 6 秒解码期间用户会看到没说过的词表。
+            if (isHotwordEcho(partial) || isHotwordEchoPartial(partial)) {
+              onPartial('', outIds.length);
+            } else if (partial.isNotEmpty) {
+              onPartial(partial, outIds.length);
+            }
           } catch (_) {}
         }
 
