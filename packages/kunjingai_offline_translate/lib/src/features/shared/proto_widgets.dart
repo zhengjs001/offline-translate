@@ -306,7 +306,7 @@ class _LangPill extends StatelessWidget {
   }
 }
 
-/// 原型 .bubble：同声听译原文/译文气泡 + 喇叭。
+/// 原型 .bubble：同传听译原文/译文气泡 + 喇叭。
 ///
 /// 喇叭有两态：空闲是扬声器图标、可点；**播报中换成跳动波形且不可点**
 /// （播放时再点等于重复播报，用户明确要求此时不响应）。
@@ -588,11 +588,14 @@ class PkgProgress extends StatelessWidget {
   final String pctText;
   /// 「264 MB / 512 MB」这类体积文案；由调用方按真实字节或原型桩值算好。
   final String sizeText;
+  /// 下载中实时网速（如「1.2 MB/s」）；null 时不占位（暂停 / 校验 / 完成态）。
+  final String? speedText;
   const PkgProgress({
     super.key,
     required this.progress,
     required this.pctText,
     required this.sizeText,
+    this.speedText,
   });
 
   @override
@@ -618,6 +621,10 @@ class PkgProgress extends StatelessWidget {
         Row(
           children: [
             Text(sizeText, style: TextStyle(fontSize: 10.5, color: p.t3)),
+            if (speedText != null) ...[
+              const SizedBox(width: 6),
+              Text('· $speedText', style: TextStyle(fontSize: 10.5, color: p.t3)),
+            ],
             const SizedBox(width: 10), // 原型 .pkg-meta gap:10px
             const Spacer(), // 原型 .pkg-pct margin-left:auto
             Text(pctText, style: TextStyle(fontSize: 10.5, color: p.t2)),
@@ -631,7 +638,7 @@ class PkgProgress extends StatelessWidget {
 /// 原型 .toast：底部提示。
 ///
 /// [bottom] 是距屏幕底部的距离。默认 110 适合底部没有控件遮挡的页面；
-/// 自带底部操作条的页面（同声听译的录音条高 196）必须传更大的值，否则提示
+/// 自带底部操作条的页面（同传听译的录音条高 196）必须传更大的值，否则提示
 /// 会正好压在用户正在按的按钮上。
 void showProtoToast(BuildContext context, String message, {double bottom = 110}) {
   final overlay = Overlay.of(context);

@@ -168,7 +168,7 @@ void main() {
       // 不手动 dispose：OfflineTranslateApp 卸载时会 dispose 同一个 state。
       await pumpPhone(tester, state);
 
-      await tester.tap(find.text('同声听译').first);
+      await tester.tap(find.text('同传听译').first);
       await tester.pumpAndSettle();
       await tester.tap(find.text('中文').first);
       await tester.pumpAndSettle();

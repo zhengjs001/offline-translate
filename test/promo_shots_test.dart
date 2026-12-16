@@ -17,7 +17,7 @@ import 'package:kunjingai_offline_translate/src/core/promo_shots.dart';
 /// 输出的 PNG 落在 `../.shots/promo_*.png`（1290×2792），再由
 /// `.tmp_shots/make_store_shots_v4.py` 拼成各国商店要求的尺寸。
 ///
-/// 为什么要走测试渲染而不是真机截屏：同声听译 / 面对面必须先连蓝牙外设 + 下好
+/// 为什么要走测试渲染而不是真机截屏：同传听译 / 面对面必须先连蓝牙外设 + 下好
 /// ASR/TTS 包才进得去，真机上只能截到空态。这里把门控与示例对话由
 /// `lib/core/promo_shots.dart` 的编译期开关放行，用同一套 Widget 渲染，
 /// 像素与真机一致（同一引擎、同一字体）。

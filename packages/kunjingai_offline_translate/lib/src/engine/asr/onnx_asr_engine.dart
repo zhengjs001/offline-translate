@@ -48,9 +48,22 @@ class OnnxAsrEngine {
   static const int _assistant = 77091;
   static const int _nl = 198;
   static const List<int> _promptIds = [
-    _imStart, 8948, 198, _imEnd, 198,
-    _imStart, 872, 198, _audioStart, _audioPad, _audioEnd, _imEnd, 198,
-    _imStart, 77091, 198,
+    _imStart,
+    8948,
+    198,
+    _imEnd,
+    198,
+    _imStart,
+    872,
+    198,
+    _audioStart,
+    _audioPad,
+    _audioEnd,
+    _imEnd,
+    198,
+    _imStart,
+    77091,
+    198,
   ];
 
   /// 强制语种表：界面语种 code → `language` 之后那一个 token 的 id。
@@ -124,6 +137,7 @@ class OnnxAsrEngine {
 
   /// 当前 decoder 会话是否带 `bias` 输入（热词 logit 加权图）。
   bool _biasDecoder = false;
+
   /// bias 向量缓存：key=0 全零，key=(热词下标<<4)|前缀长度 表示该步给下一个 token 加权。
   /// OrtValue 跨步复用，闭会话时统一释放。
   final Map<int, OrtValue> _biasCache = <int, OrtValue>{};
@@ -143,8 +157,9 @@ class OnnxAsrEngine {
   /// 「同一段音频识别出不同结果」的改动**。真机上一旦发现某类句子变差（复读、
   /// 串语种），第一件事就是关掉它再复测，而不是去怀疑别的改动 —— 有这个开关，
   /// 二分排查才做得下去。
-  static bool contextPromptEnabled =
-      !const bool.fromEnvironment('ASR_NO_CONTEXT');
+  static bool contextPromptEnabled = !const bool.fromEnvironment(
+    'ASR_NO_CONTEXT',
+  );
 
   /// 最多带上一句的多少个 token。
   ///
@@ -218,14 +233,19 @@ class OnnxAsrEngine {
     // 12-08 语音页「越用越崩」对得上这个形状：单份 ASR 稳态 1061 MB，
     // 崩溃前是 1736 MB（≈ 1061 + 漏掉的 675），加载耗时也从 6.6 s 涨到 16.6 s。
     if (_encoderReady || _decoderReady) {
-      await diagLog('asr: 清理半途加载的会话 enc=$_encoderReady dec=$_decoderReady',
-          sync: true);
+      await diagLog(
+        'asr: 清理半途加载的会话 enc=$_encoderReady dec=$_decoderReady',
+        sync: true,
+      );
       await _closeSessions();
     }
     _ort = OnnxRuntime();
     final opts = () {
       if (intraOpThreads == null && providers == null) return null;
-      return OrtSessionOptions(intraOpNumThreads: intraOpThreads, providers: providers);
+      return OrtSessionOptions(
+        intraOpNumThreads: intraOpThreads,
+        providers: providers,
+      );
     }();
     final sw = Stopwatch()..start();
     // 动态长度版优先：mel 只算真实帧数，30s 音频的 encoder 从 16.7s 掉到个位数。
@@ -235,8 +255,9 @@ class OnnxAsrEngine {
     trace?.call('probe', sw.elapsedMilliseconds);
     sw.reset();
     _encoder = await _ort.createSession(
-        _dynEncoder ? dynPath : '$modelDir/asr_encoder_fixed_int8.onnx',
-        options: opts);
+      _dynEncoder ? dynPath : '$modelDir/asr_encoder_fixed_int8.onnx',
+      options: opts,
+    );
     _encoderReady = true;
     trace?.call('encoder', sw.elapsedMilliseconds);
     sw.reset();
@@ -254,7 +275,10 @@ class OnnxAsrEngine {
       }
     }
     if (!_biasDecoder) {
-      _decoder = await _ort.createSession('$modelDir/asr_decoder_int8.onnx', options: opts);
+      _decoder = await _ort.createSession(
+        '$modelDir/asr_decoder_int8.onnx',
+        options: opts,
+      );
     }
     _decoderReady = true;
     trace?.call('decoder', sw.elapsedMilliseconds);
@@ -301,7 +325,10 @@ class OnnxAsrEngine {
         return dest.path;
       }
       final data = await rootBundle.load(_biasDecoderAsset);
-      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final bytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
       await dest.writeAsBytes(bytes, flush: true);
       return dest.path;
     } catch (_) {
@@ -400,7 +427,8 @@ class OnnxAsrEngine {
     final pcm = Float32List(n);
     for (var i = 0; i < n; i++) {
       final t = i / 16000.0;
-      pcm[i] = 0.02 * math.sin(2 * math.pi * 440 * t) +
+      pcm[i] =
+          0.02 * math.sin(2 * math.pi * 440 * t) +
           0.01 * math.sin(2 * math.pi * 1200 * t);
     }
     return pcm;
@@ -449,11 +477,57 @@ class OnnxAsrEngine {
   /// 这 52 个 id 离线算好后固定写入，零启动开销。改词表需重新生成（分词器用
   /// `tool/dev_source/real/mt/qwen3-0.6b-int8/1.0.0/tokenizer.json`）。
   static const List<int> _hotwordIds = <int>[
-    99259, 99689, 5122, 102610, 34187, 81596, 5373, 40916, 70074, 49187,
-    102610, 5373, 110991, 5373, 105395, 5373, 99903, 5373, 87335, 5373,
-    106349, 5373, 104737, 39762, 99638, 5373, 102954, 105926, 5373, 104737,
-    118114, 5373, 11622, 99479, 5373, 71025, 99350, 5373, 32, 12457, 40,
-    5373, 15469, 5373, 104307, 5373, 101119, 5373, 104811, 5373, 104105,
+    99259,
+    99689,
+    5122,
+    102610,
+    34187,
+    81596,
+    5373,
+    40916,
+    70074,
+    49187,
+    102610,
+    5373,
+    110991,
+    5373,
+    105395,
+    5373,
+    99903,
+    5373,
+    87335,
+    5373,
+    106349,
+    5373,
+    104737,
+    39762,
+    99638,
+    5373,
+    102954,
+    105926,
+    5373,
+    104737,
+    118114,
+    5373,
+    11622,
+    99479,
+    5373,
+    71025,
+    99350,
+    5373,
+    32,
+    12457,
+    40,
+    5373,
+    15469,
+    5373,
+    104307,
+    5373,
+    101119,
+    5373,
+    104811,
+    5373,
+    104105,
     1773,
   ];
 
@@ -477,8 +551,9 @@ class OnnxAsrEngine {
 
   /// 加权开关（A/B 用；默认开）。
   /// 关掉时不加载 bias 图、不喂 bias 输入，走原版 decoder。
-  static const bool hotwordBiasEnabled =
-      !bool.fromEnvironment('ASR_NO_HOTWORD_BIAS');
+  static const bool hotwordBiasEnabled = !bool.fromEnvironment(
+    'ASR_NO_HOTWORD_BIAS',
+  );
 
   /// 当前已生成 token 末尾命中某加权热词的前缀 → 下一步应抬高的 token id；
   /// 没命中返回 -1。只匹配长度 1..len-1 的前缀（首 token 靠正常解码，不全局抬）。
@@ -503,22 +578,43 @@ class OnnxAsrEngine {
   @visibleForTesting
   static int debugHotwordBiasNext(List<int> outIds) => hotwordBiasNext(outIds);
   @visibleForTesting
-  static const List<int> debugWeightedHotwordTokens = <int>[104737, 39762, 99638];
+  static const List<int> debugWeightedHotwordTokens = <int>[
+    104737,
+    39762,
+    99638,
+  ];
 
   static const String _biasDecoderAsset =
       'packages/kunjingai_offline_translate/assets/asr_bias/asr_decoder_bias_int8.onnx';
 
   /// 热词注入开关（A/B 用；发布默认开）。
-  static bool hotwordPromptEnabled =
-      !const bool.fromEnvironment('ASR_NO_HOTWORD');
+  static bool hotwordPromptEnabled = !const bool.fromEnvironment(
+    'ASR_NO_HOTWORD',
+  );
 
   static const int _zhToken = 8453;
 
   /// 热词原文（与 [_hotwordIds] 一致，用于复读兜底检测）。
   static const List<String> _hotwordWords = <String>[
-    '译了么', '同传听译', '面对面', '翻译', '会议', '文字', '拍照',
-    '鼎合丰', '坤靖', '鼎峥', '用维', '雅乐', 'AWEI', 'AI',
-    '天气', '深圳', '中文', '英语',
+    '译了么',
+    '同传听译',
+    '面对面',
+    '翻译',
+    '会议',
+    '文字',
+    '拍照',
+    '鼎合丰',
+    '坤靖',
+    '鼎峥',
+    '用维',
+    '雅乐',
+    'AWEI',
+    'AI',
+    '天气',
+    '深圳',
+    '中文',
+    '英语',
+    '方案',
   ];
 
   static List<int> _promptFor(int? langToken, {List<int>? contextIds}) {
@@ -538,12 +634,27 @@ class OnnxAsrEngine {
     // 结果吐出来（52tok / 6.4s，还白烧推理时间）。放 system 后输出从干净的
     // `language Chinese<asr_text>` 开始，更没有可续写的文本。
     return [
-      _imStart, _system, _nl,
+      _imStart,
+      _system,
+      _nl,
       ...hot,
-      _imEnd, _nl,
-      _imStart, _user, _nl, _audioStart, _audioPad, _audioEnd, _imEnd, _nl,
-      _imStart, _assistant, _nl,
-      ...ctx, _language, langToken, _asrText,
+      _imEnd,
+      _nl,
+      _imStart,
+      _user,
+      _nl,
+      _audioStart,
+      _audioPad,
+      _audioEnd,
+      _imEnd,
+      _nl,
+      _imStart,
+      _assistant,
+      _nl,
+      ...ctx,
+      _language,
+      langToken,
+      _asrText,
     ];
   }
 
@@ -572,6 +683,11 @@ class OnnxAsrEngine {
   static bool isHotwordEchoPartial(String text) {
     final n = _hotwordNorm(text);
     if (n.isEmpty) return false;
+    // 12-16（用户反馈「热词会一闪出现后马上消失」）：复读是**逐 token 往外吐**的
+    // （译 → 译了 → 译了么 → 译了么、同传…），旧判据要等一个完整热词/相邻两词
+    // 才命中，中间那一拍（半个热词、两个热词之间的残字）会先被 onPartial 打到
+    // 屏幕上。按「整串是否像热词表前缀」从第一个字就压住，终止判据交给整句。
+    if (_looksLikeHotwordListPrefix(n)) return true;
     if (n.startsWith('热词') &&
         (n.length == 2 ||
             _hotwordWords.any((w) => n.contains(_hotwordNorm(w))))) {
@@ -589,10 +705,63 @@ class OnnxAsrEngine {
     return false;
   }
 
+  /// 整串是否像「热词表复读」的前缀：可拆成若干个完整热词 + 结尾半个热词
+  /// （允许开头最多 2 个语气词/「热词」二字）。正常句子说到词表以外的字就放行。
+  static bool _looksLikeHotwordListPrefix(String n) {
+    // 「热」/「热词」开头是词表复读最典型的起手式；「热词是什么？」这类正常句
+    // 只损失流式 partial，整句判定（isHotwordEcho）仍会正常上屏。
+    if ('热词'.startsWith(n) || n.startsWith('热词')) return true;
+    const fillers = {
+      '呃',
+      '嗯',
+      '啊',
+      '哦',
+      '哎',
+      '唉',
+      '诶',
+      '欸',
+      '唔',
+      '额',
+      '噢',
+      '喔',
+    };
+    for (var skip = 0; skip <= 2 && skip < n.length; skip++) {
+      // 只允许跳过开头的语气词（「呃，同传听译」）；不能随便丢字，否则「今天」
+      // 丢掉「今」后剩「天」= 天气 的前缀，正常句子的 partial 会被压住。
+      if (skip > 0 && !fillers.contains(n[skip - 1])) break;
+      final s = n.substring(skip);
+      if (s.isEmpty) continue;
+      var i = 0;
+      var consumed = 0;
+      while (i < s.length) {
+        String? hit;
+        for (final w in _hotwordWords) {
+          final nw = _hotwordNorm(w);
+          if (nw.isNotEmpty && s.startsWith(nw, i)) {
+            if (hit == null || nw.length > hit.length) hit = nw;
+          }
+        }
+        if (hit == null) break;
+        i += hit.length;
+        consumed++;
+      }
+      if (consumed > 0 && i == s.length) return true; // 只由完整热词组成
+      final tail = s.substring(i);
+      if (tail.isEmpty) continue;
+      // 结尾是某个热词的前缀：正在拼下一个词，先压住
+      for (final w in _hotwordWords) {
+        final nw = _hotwordNorm(w);
+        if (nw.length > tail.length && nw.startsWith(tail)) return true;
+      }
+    }
+    return false;
+  }
+
   static String _hotwordNorm(String s) {
     final b = StringBuffer();
     for (final r in s.toLowerCase().runes) {
-      final ok = (r >= 0x30 && r <= 0x39) ||
+      final ok =
+          (r >= 0x30 && r <= 0x39) ||
           (r >= 0x61 && r <= 0x7a) ||
           (r >= 0x4e00 && r <= 0x9fff);
       if (ok) b.writeCharCode(r);
@@ -627,6 +796,21 @@ class OnnxAsrEngine {
   @visibleForTesting
   static List<int> debugStripContextPrefix(List<int> outIds, List<int> ctx) =>
       _stripContextPrefix(outIds, ctx);
+
+  /// 12-16：输出整段与上下文逐 token 全等 —— 必须不带上下文重解一次，才能区分
+  /// 「用户真的重复说了同一句」（音频里确实有）和「模型凭 prior 复读」。
+  static bool _isFullContextRepeat(List<int> outIds, List<int> ctx) {
+    if (ctx.isEmpty || outIds.length != ctx.length) return false;
+    for (var i = 0; i < ctx.length; i++) {
+      if (outIds[i] != ctx[i]) return false;
+    }
+    return true;
+  }
+
+  /// 仅供测试：上下文全等重解判据。
+  @visibleForTesting
+  static bool debugIsFullContextRepeat(List<int> outIds, List<int> ctx) =>
+      _isFullContextRepeat(outIds, ctx);
 
   /// 仅供测试：正文 token 的边界（要与 `_bodyText` 完全一致）。
   @visibleForTesting
@@ -681,8 +865,12 @@ class OnnxAsrEngine {
       return InferGate.instance.run(
         InferGate.asr,
         'asr',
-        () => _transcribeCore(pcm16k,
-            maxTokens: maxTokens, srcLang: srcLang, onPartial: onPartial),
+        () => _transcribeCore(
+          pcm16k,
+          maxTokens: maxTokens,
+          srcLang: srcLang,
+          onPartial: onPartial,
+        ),
       );
     }
     final all = Stopwatch()..start();
@@ -794,13 +982,15 @@ class OnnxAsrEngine {
     void trace(String tag) {
       if (verbose) debugPrint('[ASR] $tag ${sw.elapsedMilliseconds}ms');
     }
-    Map<String, OrtValue> present = {};
+
     try {
       // 音频长度是算「速度比」的分母：只有 token 数没有秒数，就判断不了
       // 「识别 1 秒语音要几秒」，也就没法回答「边说边识别跟不跟得上」。
       if (verbose) {
         final secs = pcm16k.length / WhisperMel.sampleRate;
-        debugPrint('[ASR] 音频 ${secs.toStringAsFixed(2)}s (${pcm16k.length} 样本)');
+        debugPrint(
+          '[ASR] 音频 ${secs.toStringAsFixed(2)}s (${pcm16k.length} 样本)',
+        );
       }
       // 1) mel → encoder
       //
@@ -814,14 +1004,19 @@ class OnnxAsrEngine {
           final a = v.abs();
           if (a > peak) peak = a;
         }
-        debugPrint('[ASR] 增益归一 peak ${peak.toStringAsFixed(3)} → ${(peak * math.min(0.7 / peak, 10.0)).toStringAsFixed(3)}');
+        debugPrint(
+          '[ASR] 增益归一 peak ${peak.toStringAsFixed(3)} → ${(peak * math.min(0.7 / peak, 10.0)).toStringAsFixed(3)}',
+        );
       }
       final mel = _dynEncoder ? null : _mel.compute(voicedPcm);
       final trimmed = _dynEncoder ? _mel.computeTrimmed(voicedPcm) : null;
       trace('mel');
       final frames = trimmed?.frames ?? WhisperMel.maxFrames;
-      final melValue = await OrtValue.fromList(
-          trimmed?.mel ?? mel!, [1, WhisperMel.nMels, frames]);
+      final melValue = await OrtValue.fromList(trimmed?.mel ?? mel!, [
+        1,
+        WhisperMel.nMels,
+        frames,
+      ]);
       final encOut = await _encoder.run({'mel': melValue});
       await melValue.dispose();
       // 动态图的输出是 [1,L,1024]（多一个 batch 维），fixed 图是 [390,1024]，
@@ -831,141 +1026,199 @@ class OnnxAsrEngine {
       await audioValue.dispose();
       final audioFlat = audioRaw is Float32List
           ? audioRaw
-          : Float32List.fromList(audioRaw.map((e) => (e as num).toDouble()).toList());
+          : Float32List.fromList(
+              audioRaw.map((e) => (e as num).toDouble()).toList(),
+            );
       final audioTokens = audioFlat.length ~/ 1024;
       trace('encoder');
 
-      // 2) 拼 inputs_embeds：prompt 文本 token 查表，音频占位展开成 N 个向量
+      // 2) 拼 inputs_embeds + prefill + 自回归，一次完整解码。
       //
       // 12-15 A01：一句「…在二楼咖啡区碰面。」被 VAD 切成 2.7s + 0.5s，尾段
       // 本来是「碰面」，却因为上下文接力把上一句 9tok 原样复读，被
       // `_stripContextPrefix` 整段摘空 → 用户听到/看到的就是「碰面」丢了。
       // 短尾段（<1s）不接上下文、也不做复读摘除 —— 那点音频里装不下整句复读。
+      //
+      // 12-16（用户 bug：同一句说两遍第二遍不识别）：真重复时模型输出与上一句
+      // 上下文**逐 token 全等**，与「模型自己复读上下文」在文本上无法区分；直接
+      // 摘前缀会把用户第二遍整句摘空（丢 空文本）。所以把解码包成函数：默认带
+      // 上下文解一次；只有「整段输出恰好等于上下文」时才不带上下文重解一次，
+      // 让音频本身定夺（见下方 12-16 注释）。
+      final zhForced = forced && langToken == _zhToken;
+
+      Future<({List<int> outIds, List<int> stripped})> decodeWith(
+        List<int> ctx,
+      ) async {
+        final promptIds = _promptFor(langToken, contextIds: ctx);
+        final seq = <Float32List>[];
+        for (final id in promptIds) {
+          if (id == _audioPad) {
+            for (var t = 0; t < audioTokens; t++) {
+              seq.add(
+                Float32List.sublistView(audioFlat, t * 1024, (t + 1) * 1024),
+              );
+            }
+          } else {
+            seq.add(await _embedding.lookup(id));
+          }
+        }
+        final s = seq.length;
+        final embeds = Float32List(s * 1024);
+        for (var i = 0; i < s; i++) {
+          embeds.setRange(i * 1024, (i + 1) * 1024, seq[i]);
+        }
+
+        // 3) 因果掩码 prefill
+        final mask = Float32List(s * s);
+        for (var i = 0; i < s; i++) {
+          for (var j = i + 1; j < s; j++) {
+            mask[i * s + j] = double.negativeInfinity;
+          }
+        }
+        final pos = Int64List(s);
+        for (var i = 0; i < s; i++) {
+          pos[i] = i;
+        }
+
+        var present = <String, OrtValue>{};
+        try {
+          for (var l = 0; l < _nLayers; l++) {
+            present['past_key_$l'] = await OrtValue.fromList(Float32List(0), [
+              1,
+              _nKvHeads,
+              0,
+              _headDim,
+            ]);
+            present['past_value_$l'] = await OrtValue.fromList(Float32List(0), [
+              1,
+              _nKvHeads,
+              0,
+              _headDim,
+            ]);
+          }
+          final prefill = <String, OrtValue>{
+            'inputs_embeds': await OrtValue.fromList(embeds, [1, s, 1024]),
+            'position_ids': await OrtValue.fromList(pos, [1, s]),
+            'attn_mask': await OrtValue.fromList(mask, [1, 1, s, s]),
+            ...present,
+          };
+          final prefillBias = _biasDecoder
+              ? await _biasFor(const <int>[], zhForced)
+              : null;
+          final prefillRun = <String, OrtValue>{...prefill};
+          if (prefillBias != null) prefillRun['bias'] = prefillBias;
+          var out = await _decoder.run(prefillRun);
+          await _releaseValues(prefill.values); // 输入喂完即可放，present 由 out 接管
+          var next = await _takeToken(out);
+          present = _presentOf(out);
+          trace('prefill s=$s');
+
+          // 4) 自回归
+          final outIds = <int>[];
+          var curLen = s;
+          for (var step = 0; step < maxTokens; step++) {
+            if (next == _imEnd) break;
+            outIds.add(next);
+
+            if (onPartial != null) {
+              // 回调跑在推理循环里，抛异常会把整次识别炸掉（UI 正在 dispose 之类），
+              // 所以吞掉——流式只是体验增强，不能反过来影响结果。
+              try {
+                final partial = _bodyText(
+                  _stripContextPrefix(outIds, ctx),
+                  forced: forced,
+                );
+                // 复读词表时不能流式上屏：空串回传让 UI 退回「识别中…」，最终整句
+                // 会被 isHotwordEcho 丢弃；否则 6 秒解码期间用户会看到没说过的词表。
+                if (isHotwordEcho(partial) || isHotwordEchoPartial(partial)) {
+                  onPartial('', outIds.length);
+                } else if (partial.isNotEmpty) {
+                  onPartial(partial, outIds.length);
+                }
+              } catch (_) {}
+            }
+
+            final e = await _embedding.lookup(next);
+            final p = Int64List(1)..[0] = curLen;
+            final feeds = <String, OrtValue>{
+              'inputs_embeds': await OrtValue.fromList(e, [1, 1, 1024]),
+              'position_ids': await OrtValue.fromList(p, [1, 1]),
+              'attn_mask': await OrtValue.fromList(Float32List(curLen + 1), [
+                1,
+                1,
+                1,
+                curLen + 1,
+              ]),
+            };
+            // 热词加权：bias 的 OrtValue 是缓存复用的，跑完不能跟着 feeds 一起释放。
+            final bias = _biasDecoder ? await _biasFor(outIds, zhForced) : null;
+            if (bias != null) feeds['bias'] = bias;
+            final prev = present;
+            out = await _decoder.run({...feeds, ...prev});
+            // 上一轮 KV 已被本次推理读走，立刻释放：每步 92MB，攒两轮就爆。
+            await _releaseValues(prev.values);
+            if (bias != null) feeds.remove('bias');
+            await _releaseValues(feeds.values);
+            next = await _takeToken(out);
+            present = _presentOf(out);
+            curLen++;
+          }
+
+          trace('decode ${outIds.length}tok');
+          return (outIds: outIds, stripped: _stripContextPrefix(outIds, ctx));
+        } finally {
+          await _releaseValues(present.values);
+        }
+      }
+
       final ctx = useContextForSegment(pcm16k.length)
           ? _contextForPrompt(forced)
           : const <int>[];
       if (verbose && ctx.isNotEmpty) {
         debugPrint('[ASR] 上下文接力 ${ctx.length}tok');
       }
-      final promptIds = _promptFor(langToken, contextIds: ctx);
-      final seq = <Float32List>[];
-      for (final id in promptIds) {
-        if (id == _audioPad) {
-          for (var t = 0; t < audioTokens; t++) {
-            seq.add(Float32List.sublistView(audioFlat, t * 1024, (t + 1) * 1024));
-          }
-        } else {
-          seq.add(await _embedding.lookup(id));
+      var res = await decodeWith(ctx);
+      if (verbose && res.stripped.length != res.outIds.length) {
+        debugPrint('[ASR] 复读 ${res.outIds.length - res.stripped.length}tok 已摘');
+      }
+      if (_isFullContextRepeat(res.outIds, ctx)) {
+        // 输出整段 == 上一句上下文：两种可能——模型凭 prior 复读了上下文，或者
+        // 用户真的把同一句话又说了一遍。**不带上下文再解一次，让音频定夺**：
+        // 真重复 → 干净的解码同样会得到这句话；只是模型复读 → 拿掉 prior 就没了。
+        trace('ctx 全等，无上下文重解');
+        final raw = await decodeWith(const <int>[]);
+        if (raw.stripped.isNotEmpty) {
+          res = raw;
+        } else if (verbose) {
+          debugPrint('[ASR] 无上下文重解为空 → 判为模型复读上下文，丢弃');
         }
       }
-      final s = seq.length;
-      final embeds = Float32List(s * 1024);
-      for (var i = 0; i < s; i++) {
-        embeds.setRange(i * 1024, (i + 1) * 1024, seq[i]);
-      }
 
-      // 3) 因果掩码 prefill
-      final mask = Float32List(s * s);
-      for (var i = 0; i < s; i++) {
-        for (var j = i + 1; j < s; j++) {
-          mask[i * s + j] = double.negativeInfinity;
-        }
-      }
-      final pos = Int64List(s);
-      for (var i = 0; i < s; i++) {
-        pos[i] = i;
-      }
-
-      for (var l = 0; l < _nLayers; l++) {
-        present['past_key_$l'] = await OrtValue.fromList(Float32List(0), [1, _nKvHeads, 0, _headDim]);
-        present['past_value_$l'] = await OrtValue.fromList(Float32List(0), [1, _nKvHeads, 0, _headDim]);
-      }
-      final prefill = <String, OrtValue>{
-        'inputs_embeds': await OrtValue.fromList(embeds, [1, s, 1024]),
-        'position_ids': await OrtValue.fromList(pos, [1, s]),
-        'attn_mask': await OrtValue.fromList(mask, [1, 1, s, s]),
-        ...present,
-      };
-      final zhForced = forced && langToken == _zhToken;
-      final prefillBias =
-          _biasDecoder ? await _biasFor(const <int>[], zhForced) : null;
-      final prefillRun = <String, OrtValue>{...prefill};
-      if (prefillBias != null) prefillRun['bias'] = prefillBias;
-      var out = await _decoder.run(prefillRun);
-      await _releaseValues(prefill.values); // 输入喂完即可放，present 由 out 接管
-      var next = await _takeToken(out);
-      present = _presentOf(out);
-      trace('prefill s=$s');
-
-      // 4) 自回归
-      final outIds = <int>[];
-      var curLen = s;
-      for (var step = 0; step < maxTokens; step++) {
-        if (next == _imEnd) break;
-        outIds.add(next);
-
-        if (onPartial != null) {
-          // 回调跑在推理循环里，抛异常会把整次识别炸掉（UI 正在 dispose 之类），
-          // 所以吞掉——流式只是体验增强，不能反过来影响结果。
-          try {
-            final partial =
-                _bodyText(_stripContextPrefix(outIds, ctx), forced: forced);
-            // 复读词表时不能流式上屏：空串回传让 UI 退回「识别中…」，最终整句
-            // 会被 isHotwordEcho 丢弃；否则 6 秒解码期间用户会看到没说过的词表。
-            if (isHotwordEcho(partial) || isHotwordEchoPartial(partial)) {
-              onPartial('', outIds.length);
-            } else if (partial.isNotEmpty) {
-              onPartial(partial, outIds.length);
-            }
-          } catch (_) {}
-        }
-
-        final e = await _embedding.lookup(next);
-        final p = Int64List(1)..[0] = curLen;
-        final feeds = <String, OrtValue>{
-          'inputs_embeds': await OrtValue.fromList(e, [1, 1, 1024]),
-          'position_ids': await OrtValue.fromList(p, [1, 1]),
-          'attn_mask': await OrtValue.fromList(Float32List(curLen + 1), [1, 1, 1, curLen + 1]),
-        };
-        // 热词加权：bias 的 OrtValue 是缓存复用的，跑完不能跟着 feeds 一起释放。
-        final bias = _biasDecoder ? await _biasFor(outIds, zhForced) : null;
-        if (bias != null) feeds['bias'] = bias;
-        final prev = present;
-        out = await _decoder.run({...feeds, ...prev});
-        // 上一轮 KV 已被本次推理读走，立刻释放：每步 92MB，攒两轮就爆。
-        await _releaseValues(prev.values);
-        if (bias != null) feeds.remove('bias');
-        await _releaseValues(feeds.values);
-        next = await _takeToken(out);
-        present = _presentOf(out);
-        curLen++;
-      }
-
-      trace('decode ${outIds.length}tok');
       // 5) 解析 `language X<asr_text>正文`，只取正文
-      //
-      // 先摘掉「模型把上一句原样复读了一遍」的前缀：上下文接力的唯一副作用就是
-      // 复读，而它一旦发生就是整句重复上屏 + 再播一次，比识别错一个字刺耳得多。
-      // 用 id 前缀比对而不是文本比对：不受标点、空白、大小写差异影响，也不需要分词。
-      final stripped = _stripContextPrefix(outIds, ctx);
-      final rawText = _bodyText(stripped, fallbackAll: true, forced: forced);
+      final rawText = _bodyText(
+        res.stripped,
+        fallbackAll: true,
+        forced: forced,
+      );
       final echo = isHotwordEcho(rawText);
       final text = echo ? '' : rawText;
       if (verbose) {
-        debugPrint('[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}'
-            '${stripped.length != outIds.length ? ' 复读 ${outIds.length - stripped.length}tok 已摘' : ''}'
-            '${echo ? ' 热词复读已丢弃' : ''}');
+        debugPrint(
+          '[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}'
+          '${echo ? ' 热词复读已丢弃' : ''}',
+        );
       }
 
       return AsrResult(
         text: text,
-        tokens: outIds.length,
+        tokens: res.outIds.length,
         elapsed: sw.elapsed,
         // 复读的整句不能进上下文接力：下一段会接着把词表续写下去。
-        bodyIds: echo ? const <int>[] : _bodyIdsOf(stripped, forced: forced),
+        bodyIds: echo
+            ? const <int>[]
+            : _bodyIdsOf(res.stripped, forced: forced),
       );
     } finally {
-      await _releaseValues(present.values);
       _busy = false;
     }
   }
@@ -1031,7 +1284,11 @@ class OnnxAsrEngine {
   /// token 就是正文，直接整段解码即可。仍留一道 `indexOf(_asrText)` 的兜底：
   /// 万一模型自己又吐了一遍 `language Y<asr_text>`，也能把前缀切掉而不是把
   /// 「language Thai」念到屏幕上。
-  String _bodyText(List<int> outIds, {bool fallbackAll = false, bool forced = false}) {
+  String _bodyText(
+    List<int> outIds, {
+    bool fallbackAll = false,
+    bool forced = false,
+  }) {
     final start = outIds.indexOf(_asrText);
     if (forced) {
       final body = start < 0 ? outIds : outIds.sublist(start + 1);
@@ -1042,7 +1299,9 @@ class OnnxAsrEngine {
           ? _bpe.decode(outIds, skip: {_imEnd, _language}).trim()
           : '';
     }
-    return _bpe.decode(outIds.sublist(start + 1), skip: {_imEnd, _language}).trim();
+    return _bpe
+        .decode(outIds.sublist(start + 1), skip: {_imEnd, _language})
+        .trim();
   }
 
   /// 取本次推理的贪心 token。图里 ArgMax 已算好，回传的只有一个 int64。

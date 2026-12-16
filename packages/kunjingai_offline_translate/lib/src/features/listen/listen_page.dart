@@ -61,16 +61,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   bool _saving = false;
   int _seconds = 0;
   Timer? _timer;
+
   /// 上屏的对话。`id` 是这条气泡的身份 —— 播报状态按它匹配，不按译文文本：
   /// 同一句连着出现两条时，按文本比会让两条同时变成波形、同时被禁点。
   final List<({int id, String src, String mt})> _bubbles = [];
 
   /// 气泡 id 自增源。不用列表下标：气泡会被裁剪，下标会跟着变。
   int _nextBubbleId = 1;
-
-  /// 复读/重读兜底（12-15）：短时间内同一句再次识别出来时不再上屏。
-  /// 只记最近上屏的文本，不碰上下文；新会话 / 离开页面时清空。
-  final AsrEchoGuard _echoGuard = AsrEchoGuard();
 
   /// 流式识别的中间结果。解码是 0.28s/token，一句话 5s+，等全部解完空白太久；
   /// 边解边上屏，第一个字约 1.5s 就能看到。处理完会清掉，正式结果进 [_bubbles]。
@@ -247,7 +244,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 自己，而且永远追不上。宁可跳段，也不让延迟发散。
   // 连续语音兜底：从 2 句/8s 提到 8 句/40s，宁可多排几秒也不要静默丢句
   // （丢句对准确率测试是致命的；真机连续说时 UX 上也宁可稍晚出字）。
-  static const ListenQueue _queue = ListenQueue(maxQueued: 200, maxSeconds: 1200);
+  static const ListenQueue _queue = ListenQueue(
+    maxQueued: 200,
+    maxSeconds: 1200,
+  );
 
   /// 「已跳过一段」的提示只弹一次，否则连续说话会一直弹。
   bool _skipToastShown = false;
@@ -265,7 +265,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// （1.05 GB），再叠 Qwen3 int4 的约 542 MB 会明显推高 jetsam 风险。
   /// 详见 [AppState.voiceTranslatorEngine]。语种也因此恒为 ASR 的 28 种。
   TranslatorEngine? _mtRef;
-  TranslatorEngine get _mt => _mtRef ??= AppScope.of(context).voiceTranslatorEngine;
+  TranslatorEngine get _mt =>
+      _mtRef ??= AppScope.of(context).voiceTranslatorEngine;
   late final PipelineA _pipeline = PipelineA(_mt);
 
   /// 本页已经提示过「缺语言包」的语种。
@@ -355,7 +356,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       _ => null,
     };
     if (key == null) return;
-    final primary = lang.contains('-') ? lang.split('-').first : lang.toLowerCase();
+    final primary = lang.contains('-')
+        ? lang.split('-').first
+        : lang.toLowerCase();
     if (!_speakWarnedLangs.add(primary)) return;
     _toast(context.t(key));
   }
@@ -417,8 +420,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         final at = _disposedAt;
         _wasRecording = false;
         if (at == null || DateTime.now().difference(at) > _resumeWindow) return;
-        unawaited(diagLog('listen: 页面闪断后自动恢复录音 '
-            '(${DateTime.now().difference(at).inMilliseconds}ms)'));
+        unawaited(
+          diagLog(
+            'listen: 页面闪断后自动恢复录音 '
+            '(${DateTime.now().difference(at).inMilliseconds}ms)',
+          ),
+        );
         unawaited(_startRecording(quiet: true));
       });
     }
@@ -428,11 +435,14 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 内存不够时 `warmUp` 自己会跳过，首句播报晚 1~3 秒而已。
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
-      unawaited(_warmUpTranslate().then((_) async {
-        if (!mounted) return;
-        await TtsService.instance.warmUp(
-            lang: AppScope.of(context).langPair(AppRoutes.listen).$2);
-      }));
+      unawaited(
+        _warmUpTranslate().then((_) async {
+          if (!mounted) return;
+          await TtsService.instance.warmUp(
+            lang: AppScope.of(context).langPair(AppRoutes.listen).$2,
+          );
+        }),
+      );
     });
     // 共享的 ASR 实例可能在别的页面被预热/加载失败，状态变了这里要重绘
     // （底部提示行、按钮可用性都依赖它）。
@@ -533,7 +543,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// 已存过就不再重复写一条。
   bool _saved = false;
 
-  /// 存真实气泡到历史：一句一行，记录详情按同声听译的气泡样式还原。
+  /// 存真实气泡到历史：一句一行，记录详情按同传听译的气泡样式还原。
   Future<void> _saveToHistory() async {
     if (_saved) return;
     _saved = true;
@@ -559,19 +569,20 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     final now = DateTime.now();
     String two(int v) => v.toString().padLeft(2, '0');
     final hhmm = '${two(now.hour)}:${two(now.minute)}';
-    state.addHistory(HistoryEntry(
-      type: '同声听译',
-      summary: '同声听译 · ${Languages.label(pair.$1, isEn: isEn)}→${Languages.label(pair.$2, isEn: isEn)}',
-      meta: '${_bubbles.length} 句 · $hhmm',
-      src: _bubbles.first.src,
-      mt: _bubbles.first.mt,
-      key: 'listen-${now.millisecondsSinceEpoch}',
-      srcLang: pair.$1,
-      tgtLang: pair.$2,
-      lines: [
-        for (final b in _bubbles) HistoryLine(src: b.src, mt: b.mt),
-      ],
-    ));
+    state.addHistory(
+      HistoryEntry(
+        type: '同传听译',
+        summary:
+            '同传听译 · ${Languages.label(pair.$1, isEn: isEn)}→${Languages.label(pair.$2, isEn: isEn)}',
+        meta: '${_bubbles.length} 句 · $hhmm',
+        src: _bubbles.first.src,
+        mt: _bubbles.first.mt,
+        key: 'listen-${now.millisecondsSinceEpoch}',
+        srcLang: pair.$1,
+        tgtLang: pair.$2,
+        lines: [for (final b in _bubbles) HistoryLine(src: b.src, mt: b.mt)],
+      ),
+    );
   }
 
   /// 气泡列表的滚动控制器：保证「最新的一句」始终在屏幕上。
@@ -590,11 +601,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       if (!mounted || !_scroll.hasClients) return;
       final target = _scroll.position.maxScrollExtent;
       if ((target - _scroll.position.pixels).abs() < 4) return;
-      unawaited(_scroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 180),
-        curve: Curves.easeOut,
-      ));
+      unawaited(
+        _scroll.animateTo(
+          target,
+          duration: const Duration(milliseconds: 180),
+          curve: Curves.easeOut,
+        ),
+      );
     });
   }
 
@@ -673,7 +686,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     try {
       if (!await _mt.isModelDownloaded(pair.$2)) return;
       // 内容无所谓，目的是让引擎把 translator 建起来；结果直接丢弃。
-      await _pipeline.translateText('你好', sourceLang: pair.$1, targetLang: pair.$2);
+      await _pipeline.translateText(
+        '你好',
+        sourceLang: pair.$1,
+        targetLang: pair.$2,
+      );
     } catch (_) {
       // 预热失败不影响功能：真到翻译时还会再试一次。
     }
@@ -692,7 +709,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       textOnlyCodes: Languages.voiceTextOnly,
     );
     if (picked != null && mounted) {
-      state.setLang(AppRoutes.listen, src: isSrc ? picked.code : null, tgt: isSrc ? null : picked.code);
+      state.setLang(
+        AppRoutes.listen,
+        src: isSrc ? picked.code : null,
+        tgt: isSrc ? null : picked.code,
+      );
     }
   }
 
@@ -738,8 +759,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     if (!_asrReady) {
       // 开麦被拦是「说了话没反应」的第一大类成因，必须能事后对账 ——
       // 用户只会说「点了麦不说话」，日志里得有这一行才能排除它。
-      unawaited(diagLog('listen: 开麦被拦 ASR 未就绪 '
-          'issue=${AsrService.instance.issue} loading=${AsrService.instance.loading}'));
+      unawaited(
+        diagLog(
+          'listen: 开麦被拦 ASR 未就绪 '
+          'issue=${AsrService.instance.issue} loading=${AsrService.instance.loading}',
+        ),
+      );
       if (!quiet) _toast(context.t(_asrHintKey));
       if (!_asrLoading) _warmUpAsr();
       return;
@@ -769,7 +794,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         return;
       }
       _segments.clear();
-        _queued = 0;
+      _queued = 0;
       _vad.reset();
       _vad.onSegment = _enqueueSegment;
       // 新会话：允许重新自动救流（上一场用掉的重建次数不算到这一场）。
@@ -782,7 +807,6 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       // 新会话：上一场的最后一句不能成为这一场的先验（可能隔了几小时、
       // 甚至换了语种方向）。上下文接力只在本场录音内有效。
       _asr.resetContext();
-      _echoGuard.reset();
       // 优先走实时 PCM 流：VAD 要跟得上说话，只有流能拿到「边录边到」的样本。
       //
       // 失败要重试一次再降级。iOS 上 startStream 抛错的头号原因是上一路录音
@@ -813,11 +837,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         unawaited(diagLog('listen: 降级为文件模式（流式两次都失败）$firstErr'));
         _pcmSub = null;
         final tmp = await getTemporaryDirectory();
-        final path = '${tmp.path}/listen_${DateTime.now().millisecondsSinceEpoch}.wav';
-        await _rec.start(
-          kSpeechFileRecordConfig,
-          path: path,
-        );
+        final path =
+            '${tmp.path}/listen_${DateTime.now().millisecondsSinceEpoch}.wav';
+        await _rec.start(kSpeechFileRecordConfig, path: path);
         _recPath = path;
         // 必须让用户知道：这条路径没有 VAD，界面照样显示「在录」，但要等他点
         // 暂停才整段识别。不提示的话这就是纯的「怎么一个字都不出」。
@@ -854,8 +876,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       merged.setRange(0, prev.pcm.length, prev.pcm);
       merged.setRange(prev.pcm.length, merged.length, seg);
       _segments.last = (pcm: merged, continued: prev.continued);
-      unawaited(diagLog('listen: 并短尾 ${(seg.length / 16000).toStringAsFixed(1)}s '
-          '→ 上一段 ${(merged.length / 16000).toStringAsFixed(1)}s'));
+      unawaited(
+        diagLog(
+          'listen: 并短尾 ${(seg.length / 16000).toStringAsFixed(1)}s '
+          '→ 上一段 ${(merged.length / 16000).toStringAsFixed(1)}s',
+        ),
+      );
       _queued = _segments.length;
       if (mounted) setState(() {});
       _pump();
@@ -869,8 +895,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 播报期间哑掉（切句本身就晚了）、或者译文把上屏堵住（切句正常、出字晚）。
     // 日志自带时间戳，对着 `tts:` / `listen: 出字` 一比就能分辨，不用再猜。
     // `叠=` 是去重放行标记，出字被裁时靠它分辨「切点重叠」还是「误裁」。
-    unawaited(diagLog('listen: 切句 ${(seg.length / 16000).toStringAsFixed(1)}s '
-        '排=$_queued 叠=${continued ? 1 : 0}'));
+    unawaited(
+      diagLog(
+        'listen: 切句 ${(seg.length / 16000).toStringAsFixed(1)}s '
+        '排=$_queued 叠=${continued ? 1 : 0}',
+      ),
+    );
     _pump();
   }
 
@@ -937,7 +967,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   }) async {
     for (var attempt = 1; ; attempt++) {
       try {
-        return await _asr.transcribe(pcm, srcLang: srcLang, onPartial: onPartial);
+        return await _asr.transcribe(
+          pcm,
+          srcLang: srcLang,
+          onPartial: onPartial,
+        );
       } catch (e) {
         if (attempt >= 2) rethrow;
         debugPrint('[listen] asr 第 $attempt 次失败，重试：$e');
@@ -966,8 +1000,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     //    然后又消失」。
     final audioWhy = AsrGate.instance.rejectAudio(pcm);
     if (audioWhy != null) {
-      unawaited(diagLog('listen: 丢 解码前 '
-          '${(pcm.length / 16000).toStringAsFixed(1)}s $audioWhy'));
+      unawaited(
+        diagLog(
+          'listen: 丢 解码前 '
+          '${(pcm.length / 16000).toStringAsFixed(1)}s $audioWhy',
+        ),
+      );
       return;
     }
     final t0 = DateTime.now();
@@ -1001,13 +1039,21 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // **每一段都留一行，不管后面是否被丢弃。** 连续说话时最伤人的是「说了
     // 半天没字、日志里也一片空白」—— 缺口正是靠这行补上的：段长、token 数、
     // 解码耗时三个数一对，就能分清是「模型没出字」还是「我们把它丢了」。
-    unawaited(diagLog('listen: 识别 ${asrMs}ms '
+    unawaited(
+      diagLog(
+        'listen: 识别 ${asrMs}ms '
         '${(pcm.length / 16000).toStringAsFixed(1)}s ${tokens}tok '
-        '"${src.length > 24 ? '${src.substring(0, 24)}…' : src}"'));
+        '"${src.length > 24 ? '${src.substring(0, 24)}…' : src}"',
+      ),
+    );
     if (!mounted) return;
     if (src.isEmpty) {
-      unawaited(diagLog('listen: 丢 空文本 '
-          '${(pcm.length / 16000).toStringAsFixed(1)}s ${tokens}tok'));
+      unawaited(
+        diagLog(
+          'listen: 丢 空文本 '
+          '${(pcm.length / 16000).toStringAsFixed(1)}s ${tokens}tok',
+        ),
+      );
       return;
     }
     // 软切/硬切点上有 200ms 重叠音频，切点那个字会被识别两遍（上一句结尾 +
@@ -1024,8 +1070,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         ? TextUtils.stripRepeatedPrefix(prev, src, maxLen: 3)
         : src;
     if (trimmed.isEmpty) {
-      unawaited(diagLog('listen: 丢 全重复 '
-          '"${src.length > 24 ? '${src.substring(0, 24)}…' : src}"'));
+      unawaited(
+        diagLog(
+          'listen: 丢 全重复 '
+          '"${src.length > 24 ? '${src.substring(0, 24)}…' : src}"',
+        ),
+      );
       return;
     }
     src = trimmed;
@@ -1037,13 +1087,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       debugPrint('[listen] 丢弃非语音段 $why ← "$src"');
       return;
     }
-    // **复读兜底（12-15 B3）**：上一句被切段打散（上下文只剩尾段）或两遍标点
-    // 不同（「：」vs「。」）时，引擎的逐 token 全等前缀摘除会失手，整句再上屏
-    // 一条。这里按去标点文本比对最近已上屏的几句，命中就丢（不改上下文）。
-    if (_echoGuard.isEcho(src)) {
-      unawaited(diagLog('listen: 丢 复读 "$src"'));
-      return;
-    }
+    // 12-16：删掉了原来的文本级复读去重（AsrEchoGuard）——用户真的把同一句说
+    // 两遍时，第二遍会被当复读整句吞掉。真重复 vs 模型复读上下文现在由引擎按
+    // 「不带上下文再解一次」区分（onnx_asr_engine._transcribeCore）。
     // **过了闸门才进上下文**（12-14）。噪声幻觉吐出来的「嗯」「Thanks for
     // watching」一旦成为下一句的先验，下一句只会更像幻觉 —— 引擎层看不到
     // 闸门的结论，所以由这里在「这句真的要上屏了」之后才写。
@@ -1062,8 +1108,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     });
     // 新记录必须露出来：即使用户正在往上翻，这一句也要给到眼前。
     _followEnd(force: true);
-    unawaited(diagLog('listen: 出字 ${DateTime.now().difference(t0).inMilliseconds}ms '
-        '"${src.length > 40 ? '${src.substring(0, 40)}…' : src}"'));
+    unawaited(
+      diagLog(
+        'listen: 出字 ${DateTime.now().difference(t0).inMilliseconds}ms '
+        '"${src.length > 40 ? '${src.substring(0, 40)}…' : src}"',
+      ),
+    );
     // 1h 长测准确性判分必须拿到完整文本：上面那行为了人眼扫日志只留 40 字，
     // 自动化测试若拿它算 CER 会把「日志截断」误判成「ASR 丢字」。
     unawaited(diagLog('listen: 全文 "$src"'));
@@ -1102,8 +1152,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         _bubbles.add((id: id, src: src, mt: text));
       }
     });
-    unawaited(diagLog('listen: 译文 ${DateTime.now().difference(t1).inMilliseconds}ms '
-        '总 ${DateTime.now().difference(t0).inMilliseconds}ms'));
+    unawaited(
+      diagLog(
+        'listen: 译文 ${DateTime.now().difference(t1).inMilliseconds}ms '
+        '总 ${DateTime.now().difference(t0).inMilliseconds}ms',
+      ),
+    );
     _autoSpeak(text, pair.$2, id);
   }
 
@@ -1247,8 +1301,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         // 音频真的回来了：撑过 [MicHealth.forgetAfter] 就把重建次数清零。
         // 这是「用着用着突然停了」的核心修复 —— 没有衰减，三次抖动就终身用完。
         if (_micHealth.shouldForget(_micRebuilds, _lastRebuildAt, now)) {
-          debugPrint('[listen] 录音流稳定 '
-              '${MicHealth.forgetAfter.inSeconds}s，重建次数清零');
+          debugPrint(
+            '[listen] 录音流稳定 '
+            '${MicHealth.forgetAfter.inSeconds}s，重建次数清零',
+          );
           _micRebuilds = 0;
           _lastRebuildAt = null;
         }
@@ -1276,8 +1332,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
           // 结束」说明音频会话是真坏了，再免费重开只是原地打转。
           final free = _instantRestarts < maxInstantRestarts;
           _instantRestarts++;
-          unawaited(diagLog('listen: 流刚开就结束 ${aliveMs}ms，'
-              '${free ? '立即重开' : '连续 $maxInstantRestarts 次，改走重建'}'));
+          unawaited(
+            diagLog(
+              'listen: 流刚开就结束 ${aliveMs}ms，'
+              '${free ? '立即重开' : '连续 $maxInstantRestarts 次，改走重建'}',
+            ),
+          );
           unawaited(_recoverMic('done-fast', free: free));
           return;
         }
@@ -1330,8 +1390,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
   /// [ListenRecordBar.totalHeight] 是 196，而 [showProtoToast] 默认的 bottom 110
   /// 正好落在录音条内部，把「暂停 / 继续」两个字盖住 —— 用户正在看的按钮被挡，
   /// 比不提示更糟。这里固定抬高到录音条之上。
-  void _toast(String message) =>
-      showProtoToast(context, message, bottom: ListenRecordBar.totalHeight + 16);
+  void _toast(String message) => showProtoToast(
+    context,
+    message,
+    bottom: ListenRecordBar.totalHeight + 16,
+  );
 
   void _startWatchdog() {
     _watchdog?.cancel();
@@ -1361,8 +1424,11 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       }
       // 播报刚结束的那几秒按 1.5 s 判死（见 [_fastWatchUntil]），其余时间仍是 3 s。
       final fast = _fastWatchUntil != null && now.isBefore(_fastWatchUntil!);
-      if (!_micHealth.isDead(_lastPcmAt, now,
-          limit: fast ? fastSilenceLimit : null)) {
+      if (!_micHealth.isDead(
+        _lastPcmAt,
+        now,
+        limit: fast ? fastSilenceLimit : null,
+      )) {
         return;
       }
       unawaited(_recoverMic('silent'));
@@ -1375,12 +1441,18 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       if (!mounted || !_micWanted) return;
       final s = _vad.stats;
       final last = _lastPcmAt;
-      final gapMs = last == null ? -1 : DateTime.now().difference(last).inMilliseconds;
-      unawaited(diagLog('vad: 10s 帧=${s.frames} 峰值=${s.peak.toStringAsFixed(3)} '
+      final gapMs = last == null
+          ? -1
+          : DateTime.now().difference(last).inMilliseconds;
+      unawaited(
+        diagLog(
+          'vad: 10s 帧=${s.frames} 峰值=${s.peak.toStringAsFixed(3)} '
           '阈值=${s.threshold.toStringAsFixed(3)} 噪声=${s.noise.toStringAsFixed(3)} '
           '语音帧=${s.voicedFrames} 切句=${s.segments} 弃=${s.dropped} '
           '弃最长=${s.droppedMs}ms '
-          '上次音频=${gapMs < 0 ? '无' : '${gapMs}ms 前'}'));
+          '上次音频=${gapMs < 0 ? '无' : '${gapMs}ms 前'}',
+        ),
+      );
       // 「有帧但全静音」：正常说话峰值 ≥ 0.02，环境静音只有 0.003~0.006，
       // 0.01 这条线两头都不会踩。连续两个窗口（约 20 秒）都这样才算，
       // 免得把「刚开麦还没说话」误判成故障。
@@ -1388,8 +1460,12 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         _silentWindows++;
         if (_silentWindows >= 2 && !_warnedNoInput) {
           _warnedNoInput = true;
-          unawaited(diagLog('listen: 连续 ${_silentWindows * 10}s 无音频输入 '
-              '峰值=${s.peak.toStringAsFixed(4)} 帧=${s.frames} → 提示用户'));
+          unawaited(
+            diagLog(
+              'listen: 连续 ${_silentWindows * 10}s 无音频输入 '
+              '峰值=${s.peak.toStringAsFixed(4)} 帧=${s.frames} → 提示用户',
+            ),
+          );
           if (mounted) _toast(context.t('listen.noAudioInput'));
         }
       } else {
@@ -1425,7 +1501,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     if (!free && !_micHealth.canRebuild(_micRebuilds)) {
       // 连续救不回来：停止假装在录，让用户自己决定要不要继续。
       debugPrint('[listen] mic lost after $_micRebuilds rebuilds ($reason)');
-      unawaited(diagLog('listen: 麦放弃 reason=$reason 已重建=$_micRebuilds → 退到「已暂停」'));
+      unawaited(
+        diagLog('listen: 麦放弃 reason=$reason 已重建=$_micRebuilds → 退到「已暂停」'),
+      );
       _micWanted = false;
       _stopWatchdog();
       unawaited(_pcmSub?.cancel());
@@ -1449,9 +1527,13 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       _lastRebuildAt = DateTime.now();
     }
     debugPrint('[listen] mic recover #$_micRebuilds ($reason) free=$free');
-    unawaited(diagLog(free
-        ? 'listen: 立即重开 reason=$reason'
-        : 'listen: 重建麦 #$_micRebuilds reason=$reason'));
+    unawaited(
+      diagLog(
+        free
+            ? 'listen: 立即重开 reason=$reason'
+            : 'listen: 重建麦 #$_micRebuilds reason=$reason',
+      ),
+    );
     try {
       unawaited(_pcmSub?.cancel());
       _pcmSub = null;
@@ -1524,7 +1606,6 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 离开页面就断掉接力链：ASR 引擎是进程级单例，留着上下文等于让下一场
     // （可能是完全不同的语种方向）接着上一场的话题猜字。
     _asr.resetContext();
-    _echoGuard.reset();
   }
 
   /// 离开页面（左上角返回 / 系统返回键）。
@@ -1602,7 +1683,8 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       },
       child: Scaffold(
         // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
-        body: SafeArea(top: false,
+        body: SafeArea(
+          top: false,
           child: Column(
             children: [
               ProtoTopNav(
@@ -1613,108 +1695,122 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
                 // 离开前先停麦克风，再让 AppNav 去弹保存确认。
                 onBack: _leavePage,
               ),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
-                child: Column(
-                  children: [
-                    AnimatedBuilder(
-                      animation: AppScope.of(context),
-                      builder: (context, _) {
-                        final pair = AppScope.of(context).langPair(AppRoutes.listen);
-                        return LangBar(
-                          src: _langName(pair.$1),
-                          tgt: _langName(pair.$2),
-                          swappable: false,
-                          onTapSrc: () => _pickLang(true),
-                          onTapTgt: () => _pickLang(false),
-                          onSwap: () =>
-                              AppScope.of(context).swapLangs(AppRoutes.listen),
-                        );
-                      },
-                    ),
-                    Expanded(
-                      child: _bubbles.isEmpty && _partial == null
-                          // 原型 .bub-wrap(margin-top 16) + .empty-tip(padding 48/20)：贴顶不居中
-                          ? Padding(
-                              padding: const EdgeInsets.fromLTRB(20, 64, 20, 0),
-                              child: Align(
-                                alignment: Alignment.topCenter,
-                                child: Text(
-                                  context.t('listen.empty'),
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 13, color: p.t3),
+              Expanded(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: Tokens.bodyPadH,
+                  ),
+                  child: Column(
+                    children: [
+                      AnimatedBuilder(
+                        animation: AppScope.of(context),
+                        builder: (context, _) {
+                          final pair = AppScope.of(context)
+                              .langPair(AppRoutes.listen);
+                          return LangBar(
+                            src: _langName(pair.$1),
+                            tgt: _langName(pair.$2),
+                            swappable: false,
+                            onTapSrc: () => _pickLang(true),
+                            onTapTgt: () => _pickLang(false),
+                            onSwap: () =>
+                                AppScope.of(context)
+                                    .swapLangs(AppRoutes.listen),
+                          );
+                        },
+                      ),
+                      Expanded(
+                        child: _bubbles.isEmpty && _partial == null
+                            // 原型 .bub-wrap(margin-top 16) + .empty-tip(padding 48/20)：贴顶不居中
+                            ? Padding(
+                                padding: const EdgeInsets.fromLTRB(
+                                  20,
+                                  64,
+                                  20,
+                                  0,
                                 ),
-                              ),
-                            )
-                          : ListView.separated(
-                              controller: _scroll,
-                              // 处理中把流式中间结果当成最后一条临时气泡。
-                              itemCount: _bubbles.length + (_partial == null ? 0 : 1),
-                              separatorBuilder: (_, _) => const SizedBox(height: 14),
-                              itemBuilder: (_, i) {
-                                if (i >= _bubbles.length) {
-                                  // 这一句还在识别：`_partial` 是空串（占位），字要
-                                  // 1~2 秒才流出来。直接画空串就是一张空白卡片，
-                                  // 所以这里换成「识别中…」的弱色占位，并去掉喇叭。
-                                  final text = _partial!.trim();
-                                  final waiting = text.isEmpty;
+                                child: Align(
+                                  alignment: Alignment.topCenter,
+                                  child: Text(
+                                    context.t('listen.empty'),
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(fontSize: 13, color: p.t3),
+                                  ),
+                                ),
+                              )
+                            : ListView.separated(
+                                controller: _scroll,
+                                // 处理中把流式中间结果当成最后一条临时气泡。
+                                itemCount:
+                                    _bubbles.length +
+                                    (_partial == null ? 0 : 1),
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 14),
+                                itemBuilder: (_, i) {
+                                  if (i >= _bubbles.length) {
+                                    // 这一句还在识别：`_partial` 是空串（占位），字要
+                                    // 1~2 秒才流出来。直接画空串就是一张空白卡片，
+                                    // 所以这里换成「识别中…」的弱色占位，并去掉喇叭。
+                                    final text = _partial!.trim();
+                                    final waiting = text.isEmpty;
+                                    return ChatBubble(
+                                      src: waiting
+                                          ? context.t('listen.recognizing')
+                                          : _partial!,
+                                      // 译文还没出来：留空由原型占位样式兜住，
+                                      // 不要写「…」——那会被念成一句话。
+                                      mt: '',
+                                      muted: waiting,
+                                      onSpeak: null,
+                                    );
+                                  }
+                                  // 先取出这条：手势回调是延迟执行的，直接闭包
+                                  // `_bubbles[i]` 在列表被裁剪后会指向别的一条。
+                                  final b = _bubbles[i];
+                                  // 目标语是「仅文字」那 4 种时喇叭置灰，点击仍弹说明。
+                                  final tgtLang = AppScope.of(context)
+                                      .langPair(AppRoutes.listen)
+                                      .$2;
+                                  // 译文还在路上（先上屏的那一步）：没有可念的文本，
+                                  // 喇叭必须哑掉 —— 否则点下去是拿空串去合成。
+                                  final pending = b.mt.isEmpty;
                                   return ChatBubble(
-                                    src: waiting
-                                        ? context.t('listen.recognizing')
-                                        : _partial!,
-                                    // 译文还没出来：留空由原型占位样式兜住，
-                                    // 不要写「…」——那会被念成一句话。
-                                    mt: '',
-                                    muted: waiting,
-                                    onSpeak: null,
-                                  );
-                                }
-                                // 先取出这条：手势回调是延迟执行的，直接闭包
-                                // `_bubbles[i]` 在列表被裁剪后会指向别的一条。
-                                final b = _bubbles[i];
-                                // 目标语是「仅文字」那 4 种时喇叭置灰，点击仍弹说明。
-                                final tgtLang = AppScope.of(context).langPair(AppRoutes.listen).$2;
-                                // 译文还在路上（先上屏的那一步）：没有可念的文本，
-                                // 喇叭必须哑掉 —— 否则点下去是拿空串去合成。
-                                final pending = b.mt.isEmpty;
-                                return ChatBubble(
-                                  src: b.src,
-                                  mt: b.mt,
-                                  textOnly: !canSpeakLang(tgtLang),
-                                  // 按 id 匹配播报状态：同一句出现两条时，
-                                  // 只有真正在念的那条会变成波形。
-                                  speakTag: b.id,
-                                  onSpeak: pending
-                                      ? null
-                                      : () => speakText(
+                                    src: b.src,
+                                    mt: b.mt,
+                                    textOnly: !canSpeakLang(tgtLang),
+                                    // 按 id 匹配播报状态：同一句出现两条时，
+                                    // 只有真正在念的那条会变成波形。
+                                    speakTag: b.id,
+                                    onSpeak: pending
+                                        ? null
+                                        : () => speakText(
                                             context,
                                             b.mt,
                                             // 译文是目标语言，拉丁系靠这个提示才分得出 en/es/fr/it/pt。
                                             lang: tgtLang,
                                             tag: b.id,
                                           ),
-                                );
-                              },
-                            ),
-                    ),
-                    ListenRecordBar(
-                      state: _recState,
-                      seconds: _seconds,
-                      queued: _queued,
-                      idleLabelKey: _asrHintKey,
-                      saving: _saving,
-                      // 语音模型冷启动要几秒，静态话筒看不出在干活。
-                      loading: _asrLoading,
-                      onTap: _toggleRecording,
-                    ),
-                  ],
+                                  );
+                                },
+                              ),
+                      ),
+                      ListenRecordBar(
+                        state: _recState,
+                        seconds: _seconds,
+                        queued: _queued,
+                        idleLabelKey: _asrHintKey,
+                        saving: _saving,
+                        // 语音模型冷启动要几秒，静态话筒看不出在干活。
+                        loading: _asrLoading,
+                        onTap: _toggleRecording,
+                      ),
+                    ],
+                  ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -1729,5 +1825,4 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
       _ => 'listen.asrMissing',
     };
   }
-
 }

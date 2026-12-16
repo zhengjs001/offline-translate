@@ -31,7 +31,7 @@ void main() {
     // 一期默认未连接，首页设备卡走原型 #heroOff 态
     expect(find.text('添加设备'), findsOneWidget);
     expect(find.text('i96'), findsNothing);
-    expect(find.text('同声听译'), findsOneWidget);
+    expect(find.text('同传听译'), findsOneWidget);
     expect(find.text('面对面'), findsOneWidget);
     expect(find.text('文字翻译'), findsOneWidget);
     expect(find.text('拍照翻译'), findsOneWidget);
@@ -101,11 +101,11 @@ void main() {
     final state = AppState()..prepareReady();
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('同声听译').first);
+    await tester.tap(find.text('同传听译').first);
     await tester.pumpAndSettle();
 
     // ProtoTopNav 自带 52px padding；若再叠 SafeArea 40px，标题会被推到 ~100px。
-    final title = tester.renderObject<RenderParagraph>(find.text('同声听译').last);
+    final title = tester.renderObject<RenderParagraph>(find.text('同传听译').last);
     expect(title.localToGlobal(Offset.zero).dy, lessThan(70));
   });
 
@@ -266,11 +266,11 @@ void main() {
     );
   });
 
-  testWidgets('记录详情：同声听译按气泡渲染，语言对取自记录本身', (tester) async {
+  testWidgets('记录详情：同传听译按气泡渲染，语言对取自记录本身', (tester) async {
     final state = AppState()..prepareReady();
     state.addHistory(const HistoryEntry(
-      type: '同声听译',
-      summary: '同声听译 · 中文→English',
+      type: '同传听译',
+      summary: '同传听译 · 中文→English',
       meta: '3 句 · 09:05',
       src: '你现在在哪里？',
       mt: 'Where are you now?',
@@ -287,7 +287,7 @@ void main() {
 
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('同声听译 · 中文→English').first);
+    await tester.tap(find.text('同传听译 · 中文→English').first);
     await tester.pumpAndSettle();
 
     // 原型 renderHistoryDetail()：type==='listen' 走 bub-wrap + bubbleHTML，
@@ -299,7 +299,7 @@ void main() {
     expect(find.text('中文'), findsOneWidget);
     expect(find.text('English'), findsOneWidget);
     expect(find.text('09:05'), findsOneWidget);
-    // 单向类型（同声听译）的语种栏保持单箭头，别被面对面的双向箭头带跑。
+    // 单向类型（同传听译）的语种栏保持单箭头，别被面对面的双向箭头带跑。
     expect(
       find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'arrowR'),
       findsOneWidget,
@@ -390,7 +390,7 @@ void main() {
     expect(state.deviceConnected, isFalse, reason: '前置条件：确实没连设备');
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('同声听译').first);
+    await tester.tap(find.text('同传听译').first);
     await tester.pumpAndSettle();
 
     expect(find.text('设备未连接'), findsNothing, reason: '不该再弹设备门控窗');
@@ -417,7 +417,7 @@ void main() {
     final state = AppState()..prepareReady();
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('同声听译').first);
+    await tester.tap(find.text('同传听译').first);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
 
@@ -444,7 +444,7 @@ void main() {
     final state = AppState()..connectDevice();
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('同声听译').first);
+    await tester.tap(find.text('同传听译').first);
     await tester.pumpAndSettle();
     // 问题 C-2：语音页缺三个包时走「三包全缺」标题。
     expect(find.text('离线资源未下载'), findsOneWidget);

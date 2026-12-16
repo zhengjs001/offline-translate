@@ -3,7 +3,7 @@ Pod::Spec.new do |s|
   s.version          = '0.1.1'
   s.summary          = 'Kunjing AI offline translation SDK (ASR / TTS / MT).'
   s.description      = <<-DESC
-离线翻译 SDK：同声听译、面对面翻译、文字翻译、拍照翻译。
+离线翻译 SDK：同传听译、面对面翻译、文字翻译、拍照翻译。
 全部推理在端侧完成，不上传原文与译文。
                        DESC
   s.homepage         = 'https://github.com/zhengjs001/offline-translate'

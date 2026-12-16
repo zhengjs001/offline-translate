@@ -1,6 +1,6 @@
 /// 商店宣传图专用的**演示态开关**。
 ///
-/// 目的：同声听译 / 面对面这两个页面在真机上需要「蓝牙外设已连接 + ASR/TTS 包已下载」
+/// 目的：同传听译 / 面对面这两个页面在真机上需要「蓝牙外设已连接 + ASR/TTS 包已下载」
 /// 才进得去，而且进去后是空列表——直接截屏只能得到一句「暂无内容」，没法当商店图。
 /// 这里放一个编译期开关，把门控放行、给对话列表塞入示例句，用**真实 UI**渲染后截屏。
 ///
@@ -18,7 +18,7 @@ library;
 
 const bool kPromoShots = bool.fromEnvironment('PROMO_SHOTS');
 
-/// 同声听译演示对话：中 → 英，模拟一场展会问路。
+/// 同传听译演示对话：中 → 英，模拟一场展会问路。
 const List<({String src, String mt})> kPromoListenBubbles = [
   (src: '你好，很高兴认识你。', mt: 'Hello, nice to meet you.'),
   (src: '我们的展位在 3 号馆 B12。', mt: 'Our booth is at Hall 3, B12.'),

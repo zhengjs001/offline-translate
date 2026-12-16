@@ -11,7 +11,7 @@ import 'app_state.dart';
 import 'l10n/app_strings.dart';
 
 /// W4 统一导航守卫，1:1 复刻原型 go(id) 的校验顺序：
-///   1) 设备门控（仅同声听译 / 面对面）→ 拦截弹窗「去连接」
+///   1) 设备门控（仅同传听译 / 面对面）→ 拦截弹窗「去连接」
 ///   2) 资源门控（听译 / 面对面 / 拍照 / 文字）→ 拦截弹窗「去下载」
 ///   3) 未保存确认（从翻译页离开到非翻译页）→ 保存确认弹窗
 /// 一期状态源为桩，默认未连接 / 未下载。
@@ -497,8 +497,8 @@ class AppNav {
         ));
       case AppRoutes.listen:
         state.addHistory(HistoryEntry(
-          type: '同声听译',
-          summary: '同声听译 · 中文→English',
+          type: '同传听译',
+          summary: '同传听译 · 中文→English',
           meta: '3 句 · $now',
           src: '你好，很高兴认识你',
           mt: 'Hello, nice to meet you.',

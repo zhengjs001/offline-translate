@@ -37,18 +37,18 @@ void main() {
 
   testWidgets('底部 Tab / 六宫格切换后单帧即完成换屏，无滑动中间态', (tester) async {
     await pumpApp(tester);
-    expect(find.text('同声听译'), findsOneWidget);
+    expect(find.text('同传听译'), findsOneWidget);
 
     // 底部第二个 Tab：白噪音页
     await tester.tap(find.text('白噪音'));
     await tester.pump();
     expect(find.text('定时关闭'), findsOneWidget);
-    expect(find.text('同声听译'), findsNothing);
+    expect(find.text('同传听译'), findsNothing);
 
     // 回首页后由六宫格进入二级页（历史记录）
     await tester.tap(find.text('首页'));
     await tester.pump();
-    expect(find.text('同声听译'), findsOneWidget);
+    expect(find.text('同传听译'), findsOneWidget);
     await tester.tap(find.text('历史记录'));
     await tester.pump();
     expect(find.text('暂无翻译记录'), findsOneWidget);

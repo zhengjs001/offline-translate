@@ -5,7 +5,7 @@ import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
 import 'listen_controls.dart';
 
-/// 同声听译底部的控制条：计时行 + 大圆按钮 + 主文案 + 辅助提示。
+/// 同传听译底部的控制条：计时行 + 大圆按钮 + 主文案 + 辅助提示。
 ///
 /// 拆成独立 widget（而不是 State 里的一个方法）是为了能单测「按钮位置」：
 /// 三个状态下按钮必须钉在同一个坐标。之前的写法是「有内容才渲染」——

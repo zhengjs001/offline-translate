@@ -98,7 +98,7 @@ void main() {
     expectNoSameLangToast();
   });
 
-  testWidgets('同声听译：目标选成与源相同，自动换源且不提示', (tester) async {
+  testWidgets('同传听译：目标选成与源相同，自动换源且不提示', (tester) async {
     final state = AppState()..prepareReady();
     state.setLang(AppRoutes.listen, src: 'zh', tgt: 'en');
     await pumpReady(tester, state);

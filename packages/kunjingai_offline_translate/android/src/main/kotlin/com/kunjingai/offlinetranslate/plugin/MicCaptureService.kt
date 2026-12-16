@@ -206,7 +206,7 @@ class MicCaptureService : Service() {
             "同声传译",
             NotificationManager.IMPORTANCE_LOW, // LOW：不发声、不弹横幅，只占通知栏
         ).apply {
-            description = "同声听译时保持麦克风与识别在后台运行"
+            description = "同传听译时保持麦克风与识别在后台运行"
             setShowBadge(false)
             enableVibration(false)
             setSound(null, null)

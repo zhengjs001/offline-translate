@@ -12,7 +12,7 @@ import 'package:kunjingai_offline_translate/src/features/shared/proto_scaffold.d
 
 /// 资源页左上角返回箭头必须真的能退出去（build 27 真机反馈）。
 ///
-/// 症状：点「同声听译」→ 弹「离线资源未下载」→ 点「去下载」进资源包管理，
+/// 症状：点「同传听译」→ 弹「离线资源未下载」→ 点「去下载」进资源包管理，
 /// 左上角返回**点了毫无反应**，同页其它按钮（暂停 / 取消）都正常。
 ///
 /// 根因链（12-07 的 `3b91b44` 把返回从「跳首页」改成「出栈」，同一次改动里
@@ -72,7 +72,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(nav.canPop(), isFalse, reason: 'AppNav.replace 换掉同意页，首页仍是栈底');
 
-    await tester.tap(find.text('同声听译').first);
+    await tester.tap(find.text('同传听译').first);
     await tester.pumpAndSettle();
     // 门控按钮文案 2026-12-10 起统一为「去资源包」（15 号文档 Q5）
     await tester.tap(find.text('去资源包'));
@@ -85,7 +85,7 @@ void main() {
 
     await tapBack(tester);
     expect(find.byType(ResourcesPage), findsNothing, reason: '门控进入后返回是死键');
-    expect(find.text('同声听译'), findsWidgets, reason: '退出后应回到首页');
+    expect(find.text('同传听译'), findsWidgets, reason: '退出后应回到首页');
 
     await drain(tester, state);
   });
@@ -98,7 +98,7 @@ void main() {
     await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
     await tester.pumpAndSettle();
 
-    final nav = Navigator.of(tester.element(find.text('同声听译').first));
+    final nav = Navigator.of(tester.element(find.text('同传听译').first));
     nav.pushAndRemoveUntil(
       MaterialPageRoute<void>(builder: (_) => const ResourcesPage()),
       (route) => false,

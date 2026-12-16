@@ -27,7 +27,7 @@ void main() {
     addTearDown(state.dispose);
 
     state.addHistory(entry('text-1', '文字翻译'));
-    state.addHistory(entry('listen-2', '同声听译'));
+    state.addHistory(entry('listen-2', '同传听译'));
     expect(state.history.length, 2);
     expect(state.history.first.key, 'listen-2');
     expect(state.history.last.key, 'text-1');
@@ -37,11 +37,11 @@ void main() {
     final state = AppState();
     addTearDown(state.dispose);
 
-    for (final type in ['文字翻译', '同声听译', '面对面', '拍照翻译']) {
+    for (final type in ['文字翻译', '同传听译', '面对面', '拍照翻译']) {
       state.addHistory(entry('key-$type', type));
     }
     expect(state.history.length, 4);
-    expect(state.history.map((e) => e.type).toSet(), {'文字翻译', '同声听译', '面对面', '拍照翻译'});
+    expect(state.history.map((e) => e.type).toSet(), {'文字翻译', '同传听译', '面对面', '拍照翻译'});
     for (final e in state.history) {
       expect(e.src, '你好');
       expect(e.mt, 'Hello');

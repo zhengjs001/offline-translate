@@ -6,7 +6,7 @@ import 'package:kunjingai_offline_translate/src/engine/asr/onnx_asr_engine.dart'
 
 /// 首句冷启动预热。
 ///
-/// 背景（用户真机反馈）：进同声听译页，第一句识别明显慢，第二三句正常。
+/// 背景（用户真机反馈）：进同传听译页，第一句识别明显慢，第二三句正常。
 /// 根因是 ORT 首次 `run` 要额外付算子 kernel 初始化、内存池首次分配、
 /// 权重页首次触碰、CPU 升频这几笔，而 `ensureLoaded` 只建会话不跑图。
 /// 修法是加载完先喂一段假音频空跑一次。

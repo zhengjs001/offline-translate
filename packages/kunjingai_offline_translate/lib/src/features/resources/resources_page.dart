@@ -453,6 +453,10 @@ class _ResourcesPageState extends State<ResourcesPage> {
             progress: pct / 100,
             pctText: tail ? context.t('res.verifying') : '$pct%',
             sizeText: _sizeText(id),
+            // 只有真正在收字节的下载态才显示网速；暂停 / 收尾校验不显示。
+            speedText: status == PkgStatus.downloading && !tail
+                ? _state.downloadSpeedText(id)
+                : null,
           ),
           // 上次被强杀 / 崩溃 / 网络打断：进度不会自己往前，得说清「点了才会继续」。
           // 用户自己按的暂停不出这句 —— 他知道自己在干什么。

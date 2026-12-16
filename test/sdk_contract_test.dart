@@ -135,7 +135,7 @@ void main() {
       );
     });
 
-    testWidgets('资源包没装时点同声听译 → 弹「离线资源未下载」而不是白屏', (tester) async {
+    testWidgets('资源包没装时点同传听译 → 弹「离线资源未下载」而不是白屏', (tester) async {
       tester.view.physicalSize = const Size(390, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.reset);
@@ -147,7 +147,7 @@ void main() {
       );
       await tester.pump();
 
-      await tester.tap(find.text('同声听译'));
+      await tester.tap(find.text('同传听译'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
 
@@ -418,10 +418,10 @@ void main() {
       );
       await tester.pump();
 
-      // 同声听译：平台门控自 2026-12-07 起放行，门控位置下移到**资源门控** ——
+      // 同传听译：平台门控自 2026-12-07 起放行，门控位置下移到**资源门控** ——
       // 新 AppState 里 asr / tts 还是 idle，所以这里应当弹「去下载」，
       // 而不是以前那句「适配中」。
-      await tester.tap(find.text('同声听译'));
+      await tester.tap(find.text('同传听译'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 
@@ -656,7 +656,7 @@ void main() {
       );
       await tester.pump();
 
-      await tester.tap(find.text('同声听译'));
+      await tester.tap(find.text('同传听译'));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
 

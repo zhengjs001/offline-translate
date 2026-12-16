@@ -39,8 +39,10 @@ void main() {
 
     test('空上下文等价于不接力', () {
       final plain = OnnxAsrEngine.debugPromptIds(srcLang: 'en');
-      final empty =
-          OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const []);
+      final empty = OnnxAsrEngine.debugPromptIds(
+        srcLang: 'en',
+        contextIds: const [],
+      );
       expect(empty, plain);
     });
 
@@ -60,11 +62,20 @@ void main() {
       addTearDown(() => OnnxAsrEngine.hotwordPromptEnabled = was);
       OnnxAsrEngine.hotwordPromptEnabled = false;
       final zhOff = OnnxAsrEngine.debugPromptIds(srcLang: 'zh');
-      final enOff = OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const [101, 202]);
+      final enOff = OnnxAsrEngine.debugPromptIds(
+        srcLang: 'en',
+        contextIds: const [101, 202],
+      );
       OnnxAsrEngine.hotwordPromptEnabled = true;
       final zhNoCtx = OnnxAsrEngine.debugPromptIds(srcLang: 'zh');
-      final zhOn = OnnxAsrEngine.debugPromptIds(srcLang: 'zh', contextIds: const [101, 202]);
-      final enOn = OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const [101, 202]);
+      final zhOn = OnnxAsrEngine.debugPromptIds(
+        srcLang: 'zh',
+        contextIds: const [101, 202],
+      );
+      final enOn = OnnxAsrEngine.debugPromptIds(
+        srcLang: 'en',
+        contextIds: const [101, 202],
+      );
       // 中文：空 system 段（5tok）换成带热词的 system 段（5+热词tok）
       final hotCount = OnnxAsrEngine.debugHotwordTokenCount;
       expect(hotCount, 52); // 18 个热词（鼎合丰加权改走 decoder logit bias）
@@ -84,7 +95,8 @@ void main() {
     test('模型复读热词表时整句判为复读（≥6 个热词）', () {
       expect(
         OnnxAsrEngine.debugIsHotwordEcho(
-            '热词：译了么、同传听译、面对面、翻译、会议、文字、拍照、鼎合丰、坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。'),
+          '热词：译了么、同传听译、面对面、翻译、会议、文字、拍照、鼎合丰、坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。',
+        ),
         isTrue,
       );
       expect(OnnxAsrEngine.debugIsHotwordEcho('我们下午两点在二楼咖啡厅碰面。'), isFalse);
@@ -105,6 +117,38 @@ void main() {
       expect(OnnxAsrEngine.debugIsHotwordEchoPartial('坤靖和鼎合丰下周在深圳开会'), isFalse);
       expect(OnnxAsrEngine.debugIsHotwordEchoPartial('今天深圳天气不错'), isFalse);
       expect(OnnxAsrEngine.debugIsHotwordEchoPartial('你的热词是什么？'), isFalse);
+    });
+
+    test('词表逐字往外吐时从第一个字就压住，不闪屏（12-16 用户反馈）', () {
+      // 复读逐 token 露头：热 → 热词 → 译 → 译了 → 译了么 → 译了么、同传 → …
+      // 旧判据要等完整热词/相邻两词才命中，中间的半截词会先被打到屏幕上闪一下。
+      for (final t in [
+        '热',
+        '热词',
+        '热词译',
+        '译',
+        '译了',
+        '译了么',
+        '译了么、同传',
+        '译了么同传',
+        '同',
+        '呃同传',
+        '呃，同传听译',
+      ]) {
+        expect(
+          OnnxAsrEngine.debugIsHotwordEchoPartial(t),
+          isTrue,
+          reason: '应该压住: $t',
+        );
+      }
+      // 正常句子的 partial 一旦出现词表以外的字就立刻放行，不能整句被吞
+      for (final t in ['我', '今天', '会议要开始了', '翻译成英文', '译了么这个软件', '我看']) {
+        expect(
+          OnnxAsrEngine.debugIsHotwordEchoPartial(t),
+          isFalse,
+          reason: '不该误伤: $t',
+        );
+      }
     });
   });
 
@@ -196,16 +240,56 @@ void main() {
 
     test('生成结果比上下文还短时不摘（还没成型，别提前裁）', () {
       const ctx = [11, 22, 33];
-      expect(
-        OnnxAsrEngine.debugStripContextPrefix(const [11, 22], ctx),
-        const [11, 22],
-      );
+      expect(OnnxAsrEngine.debugStripContextPrefix(const [11, 22], ctx), const [
+        11,
+        22,
+      ]);
     });
 
     test('没有上下文时不摘任何东西', () {
       expect(
         OnnxAsrEngine.debugStripContextPrefix(const [1, 2, 3], const []),
         const [1, 2, 3],
+      );
+    });
+  });
+
+  group('上下文全等 → 无上下文重解（12-16 重复说同一句）', () {
+    test('输出与上下文逐 token 全等 = 需重解（真重复 vs 模型复读无法只靠文本区分）', () {
+      expect(
+        OnnxAsrEngine.debugIsFullContextRepeat(
+          const [11, 22, 33],
+          const [11, 22, 33],
+        ),
+        isTrue,
+      );
+    });
+
+    test('差一个 token / 长度不同 / 无上下文 → 不重解', () {
+      expect(
+        OnnxAsrEngine.debugIsFullContextRepeat(
+          const [11, 22, 99],
+          const [11, 22, 33],
+        ),
+        isFalse,
+      );
+      expect(
+        OnnxAsrEngine.debugIsFullContextRepeat(
+          const [11, 22],
+          const [11, 22, 33],
+        ),
+        isFalse,
+      );
+      expect(
+        OnnxAsrEngine.debugIsFullContextRepeat(
+          const [11, 22, 33, 44],
+          const [11, 22, 33],
+        ),
+        isFalse,
+      );
+      expect(
+        OnnxAsrEngine.debugIsFullContextRepeat(const [11], const []),
+        isFalse,
       );
     });
   });
@@ -232,10 +316,12 @@ void main() {
     test('没强制语种：模型自己吐的 language Y 不算正文', () {
       // 否则「language Thai」会被当成上下文存进去，下一句先验直接串语种。
       expect(
-        OnnxAsrEngine.debugBodyIdsOf(
-          const [11528, 26392, 151704, 70],
-          forced: false,
-        ),
+        OnnxAsrEngine.debugBodyIdsOf(const [
+          11528,
+          26392,
+          151704,
+          70,
+        ], forced: false),
         const [70],
       );
     });
@@ -249,7 +335,12 @@ void main() {
 
     test('结束符与 language 控制 token 不进上下文', () {
       expect(
-        OnnxAsrEngine.debugBodyIdsOf(const [151704, 70, 11528, 151645], forced: true),
+        OnnxAsrEngine.debugBodyIdsOf(const [
+          151704,
+          70,
+          11528,
+          151645,
+        ], forced: true),
         const [70],
       );
     });

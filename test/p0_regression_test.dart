@@ -47,7 +47,7 @@ void main() {
     expect(find.text('我的'), findsWidgets);
 
     // 六宫格
-    for (final label in ['同声听译', '面对面', '文字翻译', '拍照翻译', '资源包', '历史记录']) {
+    for (final label in ['同传听译', '面对面', '文字翻译', '拍照翻译', '资源包', '历史记录']) {
       expect(find.text(label), findsWidgets, reason: '缺少宫格 $label');
     }
 

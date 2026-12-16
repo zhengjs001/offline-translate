@@ -9,7 +9,7 @@ import 'package:offline_translate/core/bt_service.dart';
 
 /// 翻译页右上角的连接徽标必须跟着真实蓝牙状态走。
 ///
-/// 真实故障：耳机断开后，同声听译与面对面两张页面的右上角一直显示「已连接」。
+/// 真实故障：耳机断开后，同传听译与面对面两张页面的右上角一直显示「已连接」。
 /// 表面上像两个页面没刷新，实际断点在原生：`BtBridge` 用
 /// `RECEIVER_NOT_EXPORTED` 注册广播，而蓝牙广播来自 `com.android.bluetooth`
 /// （uid 1002 ≠ system 1000），AMS 直接跳过投递 —— 断开事件根本进不来。
@@ -79,7 +79,7 @@ void main() {
   }
 
   for (final c in [
-    (route: AppRoutes.listen, name: '同声听译'),
+    (route: AppRoutes.listen, name: '同传听译'),
     (route: AppRoutes.face, name: '面对面翻译'),
   ]) {
     testWidgets('${c.name}：蓝牙断开后右上角立刻变「未连接」', (tester) async {

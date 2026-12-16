@@ -19,7 +19,7 @@ void main() {
     await pumpApp(tester, state);
 
     // 中文基线
-    expect(find.text('同声听译'), findsOneWidget);
+    expect(find.text('同传听译'), findsOneWidget);
     expect(find.text('首页'), findsOneWidget);
 
     state.setAppLang(AppLang.en);
@@ -35,7 +35,7 @@ void main() {
     expect(find.text('Home'), findsOneWidget);
     expect(find.text('Noise'), findsOneWidget);
     expect(find.text('Me'), findsOneWidget);
-    expect(find.text('同声听译'), findsNothing);
+    expect(find.text('同传听译'), findsNothing);
     expect(find.text('首页'), findsNothing);
 
     // 切到底部第二个 Tab：白噪音页也应跟随界面语言
@@ -51,7 +51,7 @@ void main() {
     await tester.pumpAndSettle();
     state.setAppLang(AppLang.zh);
     await tester.pumpAndSettle();
-    expect(find.text('同声听译'), findsOneWidget);
+    expect(find.text('同传听译'), findsOneWidget);
     expect(find.text('首页'), findsOneWidget);
   });
 }

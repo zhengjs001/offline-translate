@@ -49,7 +49,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
     final entry = _entry;
     final src = entry?.src ?? '你好，很高兴认识你。';
     final mt = entry?.mt ?? 'Hello, nice to meet you.';
-    final source = HistoryPage.localizeHistory(entry?.type ?? '同声听译', context);
+    final source = HistoryPage.localizeHistory(entry?.type ?? '同传听译', context);
     final metaParts = HistoryPage.localizeHistory(entry?.meta ?? '3 句 · 12:30', context).split(' · ');
     // 原型 .detail-meta 用 it.count（纯数字），历史列表的 meta 是「3 句 / 3 sentences」。
     // 取数字部分，否则会显示成「句数 3 句」。
@@ -62,7 +62,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
     //   face   → `.face` 左右对话行
     //   camera → `camCompareHTML`，只有「拍照前 / 拍照后」两张大图，**不渲染双卡**
     //   text   → `.detail-card` 原文/译文双卡
-    // 之前四种类型全走双卡，同声听译和面对面的记录打开后跟原型差得很远。
+    // 之前四种类型全走双卡，同传听译和面对面的记录打开后跟原型差得很远。
     final isCamera = entry?.type == '拍照翻译';
     // 面对面是双向对话，语种栏用双箭头（其余类型单向）。
     final isFace = entry?.type == '面对面';
@@ -77,7 +77,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
     final Widget body;
     if (e != null && isCamera && hasShot) {
       body = _ShotCompare(entry: e, p: p);
-    } else if (e != null && e.type == '同声听译' && lines.isNotEmpty) {
+    } else if (e != null && e.type == '同传听译' && lines.isNotEmpty) {
       body = _BubbleList(lines: lines, srcLang: srcLang, tgtLang: tgtLang, p: p);
     } else if (e != null && e.type == '面对面' && lines.isNotEmpty) {
       body = _FaceList(lines: lines, srcLang: srcLang, tgtLang: tgtLang, p: p);
@@ -359,7 +359,7 @@ class _DetailCard extends StatelessWidget {
   }
 }
 
-/// 同声听译记录：逐条气泡，样式与听译页 `.bubble` 完全一致（原文上 / 译文下 / 右侧喇叭）。
+/// 同传听译记录：逐条气泡，样式与听译页 `.bubble` 完全一致（原文上 / 译文下 / 右侧喇叭）。
 ///
 /// 原型 `renderHistoryDetail()` 里 `it.type==='listen'` 走的就是 `bub-wrap`
 /// + `bubbleHTML()`，不是两张 `.detail-card`。间距按原型：
@@ -451,7 +451,7 @@ class _FaceList extends StatelessWidget {
     // 必须同时听 speaking 和 preparing 两个状态。
     //
     // 之前只挂了 speaking：点下去到出声之前（合成要几百毫秒到数秒）按钮完全
-    // 没反应，用户以为没点到、再点一次。同声听译/文字/面对面那几个页面都是
+    // 没反应，用户以为没点到、再点一次。同传听译/文字/面对面那几个页面都是
     // 两态合并监听的，只有这里漏了，观感就变成「点它不转圈」。
     return AnimatedBuilder(
       animation: Listenable.merge([

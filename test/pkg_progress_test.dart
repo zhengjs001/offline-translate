@@ -148,6 +148,79 @@ void main() {
     });
   });
 
+  group('下载速度（资源页 .pkg-meta 网速）', () {
+    test('formatSpeedText 按 B/s / KB/s / MB/s 分档', () {
+      expect(AppState.formatSpeedText(0), '0 B/s');
+      expect(AppState.formatSpeedText(512), '512 B/s');
+      expect(AppState.formatSpeedText(1024 * 320), '320 KB/s');
+      expect(AppState.formatSpeedText(1024 * 1024 * 1.24), '1.2 MB/s');
+      expect(AppState.formatSpeedText(-5), '0 B/s');
+    });
+
+    test('按 receivedBytes 增量估算，暂停 / 非下载态立即清空', () async {
+      final dir = Directory.systemTemp.createTempSync('yileme-speed-');
+      addTearDown(() {
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+      });
+      final dl = ModelDownloader(rootDir: dir);
+      final state = AppState();
+      addTearDown(state.dispose);
+      const mb = 1024 * 1024;
+      DlTask task(int done, DlState st) => DlTask(
+            id: 'asr',
+            url: Uri.parse('https://modelscope.cn/x'),
+            sha256: null,
+            totalBytes: 512 * mb,
+            receivedBytes: done,
+            state: st,
+          );
+
+      dl.upsert(task(0, DlState.idle));
+      await state.attachDownloader(dl, idMap: {'asr': 'asr'});
+
+      // 未开始下载：无速度可显示。
+      expect(state.downloadSpeedText('asr'), isNull);
+
+      state.debugApplyDownloadTask('asr', task(0, DlState.downloading));
+      await Future<void>.delayed(const Duration(milliseconds: 600));
+      state.debugApplyDownloadTask(
+          'asr', task(mb, DlState.downloading));
+      expect(state.downloadSpeedText('asr'), isNotNull);
+      expect(state.downloadSpeedText('asr'), endsWith('MB/s'));
+
+      // 暂停后立刻不显示（不能挂着上一轮的旧速度）。
+      state.debugApplyDownloadTask('asr', task(mb, DlState.paused));
+      expect(state.downloadSpeedText('asr'), isNull);
+
+      await dl.dispose();
+    });
+
+    testWidgets('PkgProgress 显示网速，位置在体积与百分比之间', (tester) async {
+      tester.view.physicalSize = const Size(390, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(MaterialApp(
+        theme: AppTheme.light,
+        home: Scaffold(
+          body: PkgProgress(
+            progress: 0.52,
+            pctText: '52%',
+            sizeText: '264 MB / 512 MB',
+            speedText: '1.2 MB/s',
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      expect(find.text('· 1.2 MB/s'), findsOneWidget);
+      final sizeBox = tester.getRect(find.text('264 MB / 512 MB'));
+      final speedBox = tester.getRect(find.text('· 1.2 MB/s'));
+      final pctBox = tester.getRect(find.text('52%'));
+      expect(sizeBox.right, lessThanOrEqualTo(speedBox.left));
+      expect(speedBox.right, lessThan(pctBox.left));
+    });
+  });
+
   group('资源页下载中', () {
     testWidgets('ASR 下载中显示「0 MB / 1.1 GB」与右侧百分比，不再只有百分比', (tester) async {
       final state = AppState();

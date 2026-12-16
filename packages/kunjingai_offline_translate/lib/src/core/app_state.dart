@@ -97,7 +97,7 @@ class HistoryShotBlock {
 
 /// 一条会话记录里的一句话（原文 + 译文 + 左右侧）。
 ///
-/// 同声听译一次会话会攒下多个气泡，面对面还会左右分侧；只存一条 src/mt
+/// 同传听译一次会话会攒下多个气泡，面对面还会左右分侧；只存一条 src/mt
 /// 的话，记录详情只能退化成「一段原文 + 一段译文」的双卡，跟原型对不上。
 class HistoryLine {
   final String src;
@@ -319,6 +319,10 @@ class AppState extends ChangeNotifier {
     'mt1': PkgStatus.idle,
   };
   final Map<String, double> _progress = {'asr': 0, 'tts': 0, 'mt1': 0};
+  /// 每个包最近一次速度采样：`(采样时刻, 已下字节)`（按 UI 包 id 存）。
+  final Map<String, ({DateTime at, int bytes})> _speedSample = {};
+  /// 指数平滑后的下载速度（字节/秒）；只在 downloading 态有效。
+  final Map<String, double> _speedBps = {};
   final List<HistoryEntry> _history = [];
   /// 各翻译屏语种对（route → (srcCode, tgtCode)），对齐原型按角色存储。
   final Map<String, (String src, String tgt)> _langPairs = {};
@@ -983,6 +987,85 @@ class AppState extends ChangeNotifier {
       DlState.failed => PkgStatus.paused,
     };
     _progress[key] = t.progress * 100;
+    _updateSpeed(key, t);
+  }
+
+  /// 由进度事件估算实时下载速度（字节/秒，指数平滑）。
+  ///
+  /// 进度的唯一来源是 `DlTask.receivedBytes`（[ModelDownloader] 每收一块就
+  /// `changes` 推一次），所以速度不需要引擎再加字段：对同一任务两次事件做
+  /// `Δbytes / Δt` 即可。—— 但事件可能很密（几十次/秒），小于 [_speedMinGap]
+  /// 的事件先跳过，等攒够间隔再算，避免把单次抖动放大成满屏跳字。
+  ///
+  /// 非 downloading 态（暂停 / 校验 / 完成 / 失败）立即清空：否则暂停后还会
+  /// 挂着「1.8 MB/s」，或者点继续瞬间显示上一轮的旧速度。
+  static const Duration _speedMinGap = Duration(milliseconds: 500);
+  void _updateSpeed(String key, DlTask t) {
+    if (t.state != DlState.downloading) {
+      _speedSample.remove(key);
+      _speedBps.remove(key);
+      return;
+    }
+    final now = DateTime.now();
+    final prev = _speedSample[key];
+    if (prev == null) {
+      _speedSample[key] = (at: now, bytes: t.receivedBytes);
+      return;
+    }
+    final us = now.difference(prev.at).inMicroseconds;
+    if (us < _speedMinGap.inMicroseconds) return;
+    final dt = us / Duration.microsecondsPerSecond;
+    final gained = t.receivedBytes - prev.bytes;
+    // Δbytes 为负（对账修正 / 任务重启）按 0 处理，速度不会倒着走。
+    final instant = gained > 0 ? gained / dt : 0.0;
+    final old = _speedBps[key];
+    _speedBps[key] = old == null ? instant : old * 0.6 + instant * 0.4;
+    _speedSample[key] = (at: now, bytes: t.receivedBytes);
+  }
+
+  /// 实时下载速度（字节/秒）。非下载态 / 尚未采到样返回 null。
+  ///
+  /// 超过 3 秒没有新进度事件时按 0 返回：网络断了但连接还没超时的那段窗口，
+  /// 停在旧速度会误导用户以为还在下。
+  double? downloadSpeedBps(String uiId) {
+    // 以 UI 状态为准：它由 `_applyTask` 随引擎事件同步，暂停 / 校验 / 完成
+    // 一进来就会把采样清空；不直接读 task 是为了桩模式与单测也能独立驱动。
+    if (_pkgs[uiId] != PkgStatus.downloading) return null;
+    final bps = _speedBps[uiId];
+    if (bps == null) return null;
+    final sample = _speedSample[uiId];
+    if (sample != null &&
+        DateTime.now().difference(sample.at) > const Duration(seconds: 3)) {
+      return 0;
+    }
+    return bps;
+  }
+
+  /// 实时下载速度文案（`1.2 MB/s` / `320 KB/s`）；不显示时返回 null。
+  String? downloadSpeedText(String uiId) {
+    final bps = downloadSpeedBps(uiId);
+    return bps == null ? null : formatSpeedText(bps);
+  }
+
+  /// 字节/秒 → 网速文案。独立成静态方法便于单测，也避免 UI 各处各写一套。
+  static String formatSpeedText(double bytesPerSecond) {
+    const kb = 1024.0;
+    const mb = 1024.0 * 1024.0;
+    if (bytesPerSecond >= mb) {
+      return '${(bytesPerSecond / mb).toStringAsFixed(1)} MB/s';
+    }
+    if (bytesPerSecond >= kb) {
+      return '${(bytesPerSecond / kb).round()} KB/s';
+    }
+    return '${bytesPerSecond.round().clamp(0, 1023)} B/s';
+  }
+
+  /// 测试专用：把一条引擎任务快照手工送进状态机（不经过流），
+  /// 用来驱动 [_updateSpeed] 的时间采样。
+  @visibleForTesting
+  void debugApplyDownloadTask(String uiId, DlTask t) {
+    _applyTask(uiId, t);
+    notifyListeners();
   }
 
   /// UI id → 引擎任务 id（未映射时同名）。

@@ -97,10 +97,28 @@ class AsrGate {
   /// 纯语气词 / 提示音常见词。**故意不收「好」「对」「是」「谢谢」** ——
   /// 那几个是真实应答，吞掉会让用户觉得「我说了没反应」。
   static const Set<String> fillerWords = {
-    '嗯', '啊', '哦', '呃', '唉', '哎', '喔', '诶', '欸', '唔', '额', '噢',
-    '嗯嗯', '啊啊', '哦哦',
-    '系统', '提示音', '请稍候', '字幕',
-    'hmm', 'uh', 'um',
+    '嗯',
+    '啊',
+    '哦',
+    '呃',
+    '唉',
+    '哎',
+    '喔',
+    '诶',
+    '欸',
+    '唔',
+    '额',
+    '噢',
+    '嗯嗯',
+    '啊啊',
+    '哦哦',
+    '系统',
+    '提示音',
+    '请稍候',
+    '字幕',
+    'hmm',
+    'uh',
+    'um',
   };
 
   /// 整句匹配的长幻觉串。**两条限制都不适用**：
@@ -244,101 +262,5 @@ class AsrGate {
     // 阿拉伯、天城文、泰文等（只要不是标点就留）
     if (r >= 0x0590 && r <= 0x0E7F) return true;
     return false;
-  }
-}
-
-/// 短时间内「同一句又上一次屏」的兜底去重（12-15 B3 复读专项）。
-///
-/// 为什么需要第二道网：`OnnxAsrEngine._stripContextPrefix` 只在上下文 token
-/// **逐 token 全等**时才摘复读。真机连播两遍实测两种失手：
-/// 1. 第一遍被 4.5s 软切拆成两段，`setContext` 最后一次写入是尾段
-///    （「会议室开会。」），第二遍的整句不是它的前缀 → 整段保留再上屏；
-/// 2. 两遍标点不同（「：」vs「。」）或切点漂移（「楼会议室开会」vs
-///    「会议室开会」），token 序列不等 → 同样不命中。
-///
-/// 这里按**去标点后的文本**比对最近 [windowSeconds] 内已上屏的几条：
-/// - 完全相等 → 复读；
-/// - 一方包含另一方，且较短方 ≥ [containmentMinChars] 字 → 复读切段/切点
-///   漂移出来的半句。实测 8123：第一遍整句 24 字一次上屏，第二遍先出 14 字
-///   前缀、再补 5 字尾巴，两段都是原句子串；
-/// - **例外（12-15 11:15 真机 bug）**：「京东半年。」→「京东半年，它。」是
-///   真人续说，不是复读 —— 前句只有 4 字、后句只多 1 字且以前句开头。凡
-///   「长句是短句的严格前缀且只多 ≤[continuationMaxExtra] 字」一律保留；
-/// - 短文本（< [minDupChars] 字）不比也不记：用户连说两声「对。」「好。」是
-///   正常应答，不能被吞掉。
-///
-/// 只拦「这一条不上屏」，不改上下文、不影响翻译与播报。窗口过 [windowSeconds]
-/// 自动过期，不同会话之间由调用方 [reset] 清空。
-class AsrEchoGuard {
-  AsrEchoGuard({
-    this.windowSeconds = 15,
-    this.minDupChars = 4,
-    this.containmentMinChars = 5,
-    this.continuationMaxExtra = 2,
-    this.maxRecent = 8,
-  });
-
-  /// 只看最近这么多秒内上屏的气泡。
-  final int windowSeconds;
-
-  /// 短于这个字数的文本不参与去重（「对。」「好。」这类真实短应答）。
-  final int minDupChars;
-
-  /// 子串判复读时，较短一方至少要有这么多字（「京东半年」4 字不够）。
-  final int containmentMinChars;
-
-  /// 长句以短句开头且只多这几个字 → 判为真人续说，不是复读。
-  final int continuationMaxExtra;
-
-  /// 最多记多少条最近上屏的文本（比去重窗口更老的会被挤掉）。
-  final int maxRecent;
-
-  final List<({String norm, DateTime at})> _recent = [];
-
-  /// 返回 true = 判定为复读/重读，调用方丢弃这一条。
-  ///
-  /// 判定时把当前文本也记入最近列表（即便返回 true）：连续复读多遍时，
-  /// 时间窗口跟着刷新，不会「拦一遍、漏一遍」。
-  bool isEcho(String text, {DateTime? now}) {
-    final t = now ?? DateTime.now();
-    final norm = _norm(text);
-    if (norm.length < minDupChars) return false;
-    _recent.removeWhere((e) => t.difference(e.at).inSeconds > windowSeconds);
-    var hit = false;
-    for (final e in _recent) {
-      if (e.norm == norm) {
-        hit = true;
-        break;
-      }
-      final shorter = e.norm.length <= norm.length ? e.norm : norm;
-      final longer = e.norm.length <= norm.length ? norm : e.norm;
-      if (shorter.length < containmentMinChars) continue;
-      if (!longer.contains(shorter)) continue;
-      // 真人把刚说的短句接着说下去：长句以短句开头且只多 1~2 个字。
-      // 11:15:42「京东半年。」→ 11:15:47「京东半年，它。」被旧规则误吞。
-      if (longer.startsWith(shorter) &&
-          longer.length - shorter.length <= continuationMaxExtra) {
-        continue;
-      }
-      hit = true;
-      break;
-    }
-    _recent.add((norm: norm, at: t));
-    if (_recent.length > maxRecent) {
-      _recent.removeRange(0, _recent.length - maxRecent);
-    }
-    return hit;
-  }
-
-  void reset() => _recent.clear();
-
-  int get recentCount => _recent.length;
-
-  static String _norm(String text) {
-    final buf = StringBuffer();
-    for (final r in text.runes) {
-      if (AsrGate._isWordRune(r)) buf.writeCharCode(r);
-    }
-    return buf.toString().toLowerCase();
   }
 }
