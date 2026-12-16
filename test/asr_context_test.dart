@@ -170,6 +170,64 @@ void main() {
       // 「合」「丰」单独出现不抬：只在词内条件生效，不能把全句的同音字都改掉
       expect(OnnxAsrEngine.debugHotwordBiasNext(const [39762, 99638]), -1);
     });
+
+    test('扩展的 6 个业务热词只在各自词内抬下一个 token', () {
+      // 译了么
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [102610]), 34187);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [102610, 34187]), 81596);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [102610, 81596]), -1);
+      // 坤靖 / 雅乐 / 用维
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [102954]), 105926);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [71025]), 99350);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [11622]), 99479);
+      // AWEI
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [32]), 12457);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [32, 12457]), 40);
+      // 同传听译；末字「译」同时是「译了么」首字，长词优先，不会误抬「了」
+      expect(
+        OnnxAsrEngine.debugHotwordBiasNext(const [40916, 41683, 49187]),
+        102610,
+      );
+      expect(
+        OnnxAsrEngine.debugHotwordBiasNext(const [40916, 41683, 49187, 102610]),
+        34187,
+      );
+      // 「鼎峥」未加入：同首字会抢掉「鼎合丰」的「鼎→合」偏置
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [104737, 118114]), -1);
+    });
+  });
+
+  group('文本级专名纠偏（P0）', () {
+    test('高频同音错词对按整词纠正', () {
+      expect(
+        OnnxAsrEngine.debugCorrectText('我在用你了么的同声听译功能。'),
+        '我在用译了么的同声听译功能。',
+      );
+      expect(
+        OnnxAsrEngine.debugCorrectText('请打开译文门，把这段会议录音翻译成文字。'),
+        '请打开译了么，把这段会议录音翻译成文字。',
+      );
+      expect(
+        OnnxAsrEngine.debugCorrectText('德克是渤海餐厅。'),
+        '德克士渤海餐厅。',
+      );
+      expect(
+        OnnxAsrEngine.debugCorrectText('我一直知道克林是怎么样的人。'),
+        '我一直知道柯林是怎么样的人。',
+      );
+    });
+
+    test('不误伤：只替换整词，不做单字/子串替换', () {
+      const cases = <String>[
+        '这段文字的译文已经出来了',
+        '你好了吗',
+        '克林顿总统',
+        '今天的会议要开始了',
+      ];
+      for (final t in cases) {
+        expect(OnnxAsrEngine.debugCorrectText(t), t, reason: '不该改: $t');
+      }
+    });
   });
 
   group('实例侧：开关 / 强制语种 / 截断', () {

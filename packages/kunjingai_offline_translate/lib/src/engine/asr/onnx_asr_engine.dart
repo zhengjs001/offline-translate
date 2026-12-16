@@ -599,9 +599,20 @@ class OnnxAsrEngine {
   /// 已经生成「鼎」→ 下一步给「合」加 logit；已生成「鼎合」→ 下一步给「丰」加 logit。
   /// 这样只在词内生效，不会把全句所有「合」「丰」都抬高。
   ///
-  /// 分词：鼎=104737、合=39762、丰=99638（与词表里「鼎合丰」逐个 token 一致）。
+  /// 12-16 晚按用户要求扩到 7 个高频业务词（token id 用同一个 tokenizer.json
+  /// 离线算出，与 prompt 词表一致）：鼎合丰 / 译了么 / 坤靖 / 雅乐 / 用维 /
+  /// AWEI / 同传听译。只挑 ≥2 token 且首 token 互不冲突的词——现有
+  /// [hotwordBiasNext]/`_biasFor` 用「(词下标<<4)|前缀长度」做 key，同首字的
+  /// 两个词会互相覆盖（所以不再加「鼎峥」，避免抢掉「鼎合丰」的「鼎→合」）。
+  /// 缓存最多 12 个 bias 向量（每个 151936 float ≈ 0.6MB，合计约 7MB）。
   static const List<List<int>> _weightedHotwordTokens = <List<int>>[
     <int>[104737, 39762, 99638], // 鼎合丰
+    <int>[102610, 34187, 81596], // 译了么
+    <int>[102954, 105926], // 坤靖
+    <int>[71025, 99350], // 雅乐
+    <int>[11622, 99479], // 用维
+    <int>[32, 12457, 40], // AWEI
+    <int>[40916, 41683, 49187, 102610], // 同传听译
   ];
   static const int _vocabSize = 151936;
   static const double hotwordBiasBoost = 4.0;
@@ -733,6 +744,48 @@ class OnnxAsrEngine {
       _asrText,
     ];
   }
+
+  /// P0 文本级专名纠偏（12-16）：从 1h 集标准答案/识别结果对齐挖出的高频
+  /// 同音错词对 + 产品名。只放**整词/短语**规则，不放单字替换（「她/他」
+  /// 「这/着」在无语言模型时没法判上下文，改了反而添乱）。
+  ///
+  /// 只在强制中文的最终文本上跑一次，不动流式 partial、不动 token 序列，
+  /// 因此不影响上下文接力与复读判据。`ASR_NO_TEXT_CORRECT=true` 可关。
+  static const bool textCorrectionEnabled =
+      !bool.fromEnvironment('ASR_NO_TEXT_CORRECT');
+  static const Map<String, String> _textCorrections = <String, String>{
+    '你了么': '译了么', // 首字被换掉，词内偏置够不着
+    '打开译文门': '打开译了么',
+    '打开译文本': '打开译了么',
+    '德克是': '德克士',
+    '望京水': '忘情水',
+    '祝有朋': '苏有朋',
+    '德正会馆': '哲正会馆',
+    '德政会馆': '哲正会馆',
+    '年调局': '联调局',
+    '心不了情': '新不了情',
+    '无套屋': '胡桃屋',
+    '西格社区': '西葛社区',
+    '九季饭馆': '九记饭馆',
+    '克林是': '柯林是',
+    '春试': '春逝',
+    '求赞怎么办': '球赛怎么办',
+    '时迁线的乡镇': '石阡县的乡镇',
+    '十天线的乡镇': '石阡县的乡镇',
+    '魔星灵西门': '摩星岭西门',
+  };
+
+  static String correctAsrText(String text) {
+    var out = text;
+    for (final entry in _textCorrections.entries) {
+      out = out.replaceAll(entry.key, entry.value);
+    }
+    return out;
+  }
+
+  /// 仅供测试。
+  @visibleForTesting
+  static String debugCorrectText(String text) => correctAsrText(text);
 
   /// 热词 prompt 复读兜底：一句里出现 ≥6 个热词（正常说话不可能一口气报出
   /// 6 个产品词）或连续 ≥3 个热词原样连写（截短的复读），整句丢弃而不是上屏。
@@ -1378,7 +1431,11 @@ class OnnxAsrEngine {
         forced: forced,
       );
       final echo = isHotwordEcho(rawText);
-      final text = echo ? '' : rawText;
+      final text = echo
+          ? ''
+          : (textCorrectionEnabled && zhForced)
+              ? correctAsrText(rawText)
+              : rawText;
       if (verbose) {
         debugPrint(
           '[ASR] 语种=${srcLang ?? 'auto'}${forced ? '（强制）' : ''}'
