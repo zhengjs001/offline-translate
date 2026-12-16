@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 
 import 'bpe_decoder.dart';
@@ -121,6 +122,12 @@ class OnnxAsrEngine {
   late TokenEmbedding _embedding;
   late BpeDecoder _bpe;
 
+  /// 当前 decoder 会话是否带 `bias` 输入（热词 logit 加权图）。
+  bool _biasDecoder = false;
+  /// bias 向量缓存：key=0 全零，key=(热词下标<<4)|前缀长度 表示该步给下一个 token 加权。
+  /// OrtValue 跨步复用，闭会话时统一释放。
+  final Map<int, OrtValue> _biasCache = <int, OrtValue>{};
+
   bool _loaded = false;
   bool _busy = false;
 
@@ -233,7 +240,22 @@ class OnnxAsrEngine {
     _encoderReady = true;
     trace?.call('encoder', sw.elapsedMilliseconds);
     sw.reset();
-    _decoder = await _ort.createSession('$modelDir/asr_decoder_int8.onnx', options: opts);
+    _biasDecoder = false;
+    if (hotwordBiasEnabled) {
+      final biasPath = await _ensureBiasDecoder(modelDir);
+      if (biasPath != null) {
+        try {
+          _decoder = await _ort.createSession(biasPath, options: opts);
+          _biasDecoder = true;
+        } catch (e) {
+          // 图不兼容（资源包换版等）时退回原版 decoder，不能因加权让 ASR 起不来。
+          await diagLog('asr: bias decoder 不可用，回退原版 ($e)', sync: true);
+        }
+      }
+    }
+    if (!_biasDecoder) {
+      _decoder = await _ort.createSession('$modelDir/asr_decoder_int8.onnx', options: opts);
+    }
     _decoderReady = true;
     trace?.call('decoder', sw.elapsedMilliseconds);
     sw.reset();
@@ -266,7 +288,73 @@ class OnnxAsrEngine {
   /// `close()` 是否真的把内存还给系统，取决于 ORT 内部；实测（12-08 自检）
   /// 单份 ASR 卸载后 footprint 从 1061 MB 掉到 175 MB，说明这条路是通的 ——
   /// 前提是**必须调到它**，这正是 [_encoderReady]/[_decoderReady] 存在的理由。
+  /// 把打进包里的 bias decoder 图落到模型目录（与外部权重 .data 同目录，
+  /// 图里的 external_data 引用是相对文件名 `asr_decoder_int8.onnx.data`，
+  /// 所以 ORT 按模型文件所在目录能找到 596MB 权重，不用重下资源包）。
+  ///
+  /// 文件名带 v2（v1 是按 int8 源模型打的，与设备 int4 权重偏移不符已弃用）；
+  /// App 升级换图时改版本号，已存在就不重复写。
+  Future<String?> _ensureBiasDecoder(String modelDir) async {
+    try {
+      final dest = File('$modelDir/asr_decoder_bias_v2_int8.onnx');
+      if (await dest.exists() && await dest.length() > 800000) {
+        return dest.path;
+      }
+      final data = await rootBundle.load(_biasDecoderAsset);
+      final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      await dest.writeAsBytes(bytes, flush: true);
+      return dest.path;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// 取本步的 bias 向量（按已生成 token 末尾决定是否加权；缓存复用）。
+  ///
+  /// 只在强制中文时生效：热词全是中文，其它语种走全零向量避免误抬。
+  Future<OrtValue> _biasFor(List<int> outIds, bool zhForced) async {
+    int key = 0;
+    if (zhForced && outIds.isNotEmpty) {
+      final nxt = hotwordBiasNext(outIds);
+      if (nxt >= 0) {
+        // 找到命中的前缀长度，编码成稳定 key
+        for (var w = 0; w < _weightedHotwordTokens.length; w++) {
+          final toks = _weightedHotwordTokens[w];
+          for (var n = 1; n < toks.length; n++) {
+            if (toks[n] != nxt) continue;
+            if (outIds.length < n) continue;
+            var ok = true;
+            for (var i = 0; i < n; i++) {
+              if (outIds[outIds.length - n + i] != toks[i]) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) key = (w << 4) | n;
+          }
+        }
+      }
+    }
+    final hit = _biasCache[key];
+    if (hit != null) return hit;
+    final vec = Float32List(_vocabSize);
+    if (key != 0) {
+      final toks = _weightedHotwordTokens[key >> 4];
+      vec[toks[key & 15]] = hotwordBiasBoost;
+    }
+    final ov = await OrtValue.fromList(vec, <int>[1, 1, _vocabSize]);
+    _biasCache[key] = ov;
+    return ov;
+  }
+
   Future<void> _closeSessions() async {
+    for (final v in _biasCache.values) {
+      try {
+        await v.dispose();
+      } catch (_) {}
+    }
+    _biasCache.clear();
+    _biasDecoder = false;
     if (_encoderReady) {
       _encoderReady = false;
       try {
@@ -348,12 +436,18 @@ class OnnxAsrEngine {
   /// assistant 头，模型要先自己吐 `language Y<asr_text>`。这时插上下文会把
   /// 「该先吐 header」这条结构打乱，模型很可能直接接着正文往下写 → 整段被
   /// 当成正文，屏幕上出现上一句的复读。
-  /// 12-15 业务热词（Qwen 分词器预编码，只对中文强制语种生效）。
+  /// 业务热词（Qwen 分词器预编码，只对中文强制语种生效）。
   ///
   /// 原文：热词：译了么、同声听译、面对面、翻译、会议、文字、拍照、鼎合丰、
   /// 坤靖、鼎峥、用维、雅乐、AWEI、AI、天气、深圳、中文、英语。
+  ///
+  /// 12-16 实测 prompt 侧改词表容易招来复读/漏句（8144 追加说明句被整句复读，
+  /// 8145 表内重复 3 次漏出半段词表），所以词表保持干净；单字加权交给
+  /// decoder 的 logit bias（见 [_weightedHotwordTokens]）。
+  ///
   /// 不运行时编码：ASR 资源包只有 vocab.json（只能解码），没有 tokenizer.json；
-  /// 这 52 个 id 离线算好后固定写入，零启动开销。改词表需重新生成。
+  /// 这 52 个 id 离线算好后固定写入，零启动开销。改词表需重新生成（分词器用
+  /// `tool/dev_source/real/mt/qwen3-0.6b-int8/1.0.0/tokenizer.json`）。
   static const List<int> _hotwordIds = <int>[
     99259, 99689, 5122, 102610, 34187, 81596, 5373, 40916, 70074, 49187,
     102610, 5373, 110991, 5373, 105395, 5373, 99903, 5373, 87335, 5373,
@@ -362,6 +456,57 @@ class OnnxAsrEngine {
     5373, 15469, 5373, 104307, 5373, 101119, 5373, 104811, 5373, 104105,
     1773,
   ];
+
+  /// 仅供测试：热词注入的 token 数（中文 prompt 相对空 system 的增量）。
+  @visibleForTesting
+  static int get debugHotwordTokenCount => _hotwordIds.length;
+
+  /// 加权热词（decoder logit bias，只在强制中文时生效）。
+  ///
+  /// 目前只有「鼎合丰」：8143/8144 在 prompt 里怎么摆都仍被读成「鼎和丰 / 鼎和锋」，
+  /// 属于同音字选择错（声学上没有区别）。用 token 条件偏置精确压：
+  /// 已经生成「鼎」→ 下一步给「合」加 logit；已生成「鼎合」→ 下一步给「丰」加 logit。
+  /// 这样只在词内生效，不会把全句所有「合」「丰」都抬高。
+  ///
+  /// 分词：鼎=104737、合=39762、丰=99638（与词表里「鼎合丰」逐个 token 一致）。
+  static const List<List<int>> _weightedHotwordTokens = <List<int>>[
+    <int>[104737, 39762, 99638], // 鼎合丰
+  ];
+  static const int _vocabSize = 151936;
+  static const double hotwordBiasBoost = 4.0;
+
+  /// 加权开关（A/B 用；默认开）。
+  /// 关掉时不加载 bias 图、不喂 bias 输入，走原版 decoder。
+  static const bool hotwordBiasEnabled =
+      !bool.fromEnvironment('ASR_NO_HOTWORD_BIAS');
+
+  /// 当前已生成 token 末尾命中某加权热词的前缀 → 下一步应抬高的 token id；
+  /// 没命中返回 -1。只匹配长度 1..len-1 的前缀（首 token 靠正常解码，不全局抬）。
+  static int hotwordBiasNext(List<int> outIds) {
+    for (final toks in _weightedHotwordTokens) {
+      for (var n = toks.length - 1; n >= 1; n--) {
+        if (outIds.length < n) continue;
+        var ok = true;
+        for (var i = 0; i < n; i++) {
+          if (outIds[outIds.length - n + i] != toks[i]) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) return toks[n];
+      }
+    }
+    return -1;
+  }
+
+  /// 仅供测试：加权判据（命中前缀时返回应抬高的 token id）。
+  @visibleForTesting
+  static int debugHotwordBiasNext(List<int> outIds) => hotwordBiasNext(outIds);
+  @visibleForTesting
+  static const List<int> debugWeightedHotwordTokens = <int>[104737, 39762, 99638];
+
+  static const String _biasDecoderAsset =
+      'packages/kunjingai_offline_translate/assets/asr_bias/asr_decoder_bias_int8.onnx';
 
   /// 热词注入开关（A/B 用；发布默认开）。
   static bool hotwordPromptEnabled =
@@ -685,7 +830,12 @@ class OnnxAsrEngine {
         'attn_mask': await OrtValue.fromList(mask, [1, 1, s, s]),
         ...present,
       };
-      var out = await _decoder.run(prefill);
+      final zhForced = forced && langToken == _zhToken;
+      final prefillBias =
+          _biasDecoder ? await _biasFor(const <int>[], zhForced) : null;
+      final prefillRun = <String, OrtValue>{...prefill};
+      if (prefillBias != null) prefillRun['bias'] = prefillBias;
+      var out = await _decoder.run(prefillRun);
       await _releaseValues(prefill.values); // 输入喂完即可放，present 由 out 接管
       var next = await _takeToken(out);
       present = _presentOf(out);
@@ -715,10 +865,14 @@ class OnnxAsrEngine {
           'position_ids': await OrtValue.fromList(p, [1, 1]),
           'attn_mask': await OrtValue.fromList(Float32List(curLen + 1), [1, 1, 1, curLen + 1]),
         };
+        // 热词加权：bias 的 OrtValue 是缓存复用的，跑完不能跟着 feeds 一起释放。
+        final bias = _biasDecoder ? await _biasFor(outIds, zhForced) : null;
+        if (bias != null) feeds['bias'] = bias;
         final prev = present;
         out = await _decoder.run({...feeds, ...prev});
         // 上一轮 KV 已被本次推理读走，立刻释放：每步 92MB，攒两轮就爆。
         await _releaseValues(prev.values);
+        if (bias != null) feeds.remove('bias');
         await _releaseValues(feeds.values);
         next = await _takeToken(out);
         present = _presentOf(out);

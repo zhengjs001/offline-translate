@@ -59,18 +59,22 @@ void main() {
       final was = OnnxAsrEngine.hotwordPromptEnabled;
       addTearDown(() => OnnxAsrEngine.hotwordPromptEnabled = was);
       OnnxAsrEngine.hotwordPromptEnabled = false;
-      final zhOff = OnnxAsrEngine.debugPromptIds(srcLang: 'zh', contextIds: const [101, 202]);
+      final zhOff = OnnxAsrEngine.debugPromptIds(srcLang: 'zh');
       final enOff = OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const [101, 202]);
       OnnxAsrEngine.hotwordPromptEnabled = true;
+      final zhNoCtx = OnnxAsrEngine.debugPromptIds(srcLang: 'zh');
       final zhOn = OnnxAsrEngine.debugPromptIds(srcLang: 'zh', contextIds: const [101, 202]);
       final enOn = OnnxAsrEngine.debugPromptIds(srcLang: 'en', contextIds: const [101, 202]);
-      // 中文：空 system 段（5tok）换成带热词的 system 段（5+52tok）
-      expect(zhOn.length - zhOff.length, 52);
+      // 中文：空 system 段（5tok）换成带热词的 system 段（5+热词tok）
+      final hotCount = OnnxAsrEngine.debugHotwordTokenCount;
+      expect(hotCount, 52); // 18 个热词（鼎合丰加权改走 decoder logit bias）
+      expect(zhOn.length - zhOff.length - 2, hotCount); // +2 是 ctx
+      expect(zhNoCtx.length - zhOff.length, hotCount);
       expect(enOn, enOff);
       // 热词必须在 system 段里（第一个 <|im_end|> 之前），不能落在 assistant 前缀里：
       // 8140 放在 `language X` 前面时模型会把词表当续写文本复读出来。
-      final systemEnd = zhOn.indexOf(151645); // <|im_end|>
-      expect(systemEnd, 3 + 52);
+      final systemEnd = zhNoCtx.indexOf(151645); // <|im_end|>
+      expect(systemEnd, 3 + hotCount);
       // 尾部仍是 上下文 + language X + <asr_text>
       final at = zhOn.indexOf(languageId);
       expect(zhOn.sublist(at - 2, at), const [101, 202]);
@@ -86,6 +90,26 @@ void main() {
       expect(OnnxAsrEngine.debugIsHotwordEcho('我们下午两点在二楼咖啡厅碰面。'), isFalse);
       // 正常句子里零星出现一两个热词不算
       expect(OnnxAsrEngine.debugIsHotwordEcho('翻译这个会议的文字记录'), isFalse);
+    });
+  });
+
+  group('热词 logit 加权（decoder bias 输入）', () {
+    const ding = 104737, he = 39762, feng = 99638;
+    test('已出「鼎」时抬「合」，已出「鼎合」时抬「丰」', () {
+      expect(OnnxAsrEngine.debugWeightedHotwordTokens, const [ding, he, feng]);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [ding]), he);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [8, ding]), he);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [ding, he]), feng);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [9, ding, he]), feng);
+    });
+
+    test('没命中前缀或已经出完「鼎合丰」时不加权', () {
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const []), -1);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [he]), -1);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [ding, feng]), -1);
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [ding, he, feng]), -1);
+      // 「合」「丰」单独出现不抬：只在词内条件生效，不能把全句的同音字都改掉
+      expect(OnnxAsrEngine.debugHotwordBiasNext(const [39762, 99638]), -1);
     });
   });
 

@@ -77,3 +77,5 @@ flutter:
     # 中文 TTS 的音素→id 表（114 条，0.9 KB）。音素表本体 zh_g2p.json 在资源包里，
     # 这个只有映射关系、几乎不变，打进包省一次解压。
     - assets/tts/
+    # 带 logit bias 输入的 decoder 图（3.7MB）：热词加权用，加载时拷进模型目录覆盖使用。
+    - assets/asr_bias/
