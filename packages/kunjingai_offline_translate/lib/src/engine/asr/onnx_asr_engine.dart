@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_onnxruntime/flutter_onnxruntime.dart';
 
 import 'bpe_decoder.dart';
+import 'asr_rerank.dart';
 import 'token_embedding.dart';
 import 'whisper_mel.dart';
 import '../../core/diag.dart';
@@ -138,6 +139,36 @@ class OnnxAsrEngine {
   /// 当前 decoder 会话是否带 `bias` 输入（热词 logit 加权图）。
   bool _biasDecoder = false;
 
+  /// 当前 decoder 图是否带 `top_ids` / `top_scores` 输出（方案 A 用）。
+  ///
+  /// 图是在 bias 图尾部加 `LogSoftmax + TopK(4)` 得到的补丁图，权重仍外置在
+  /// 设备原有的 `asr_decoder_int8.onnx.data`，不动 739MB 资源包。
+  bool _topkDecoder = false;
+
+  /// 方案 A：先贪心解，遇到低 margin 可疑位置时用 top-2~3 候选做单路重解，
+  /// 按长度归一化对数概率择优。
+  ///
+  /// 12-16 真机核对：minGain=0.05 的 1h 集 12 次采用（4 对 / 3 错 / 5 平），
+  /// 净 +0.11pt——未达 0.5pt 门槛，但用户决定按实测字准 87.13% 的 8158 配置
+  /// 发版（方案 A 开、minGain=0.05）。`--dart-define=ASR_NO_PLAN_A=true` 可关。
+  static const bool planARerankEnabled = !bool.fromEnvironment('ASR_NO_PLAN_A');
+
+  /// 可疑位置阈值：top1 - top2 对数概率差低于它才触发重解。
+  ///
+  /// 初值 0.35（概率比约 1.42）；真机跑完后按「可疑率 / 命中收益」再调。
+  static const double planAMarginThreshold = 0.35;
+
+  /// 单个可疑位置最多补跑的替代候选数（从 top2 起）。
+  static const int planAMaxCandidates = 2;
+
+  /// 替代句平均分要比当前句高出多少才采用。
+  ///
+  /// 12-16 触发级核对：8157 的 11 次采用里 2 对 / 3 错 / 6 平，错的三次
+  /// 平均分只高 0.003~0.05（多为同音异形或把句子改长），真改对的《望情水》
+  /// 高 0.086。1h 集（8158）验证：12 次采用 4 对 / 3 错 / 5 平、净 +0.11pt，
+  /// 仍不达门槛，故方案 A 默认关；门槛值仅对显式开启的实验有效。
+  static const double planAMinGain = 0.05;
+
   /// bias 向量缓存：key=0 全零，key=(热词下标<<4)|前缀长度 表示该步给下一个 token 加权。
   /// OrtValue 跨步复用，闭会话时统一释放。
   final Map<int, OrtValue> _biasCache = <int, OrtValue>{};
@@ -262,8 +293,29 @@ class OnnxAsrEngine {
     trace?.call('encoder', sw.elapsedMilliseconds);
     sw.reset();
     _biasDecoder = false;
-    if (hotwordBiasEnabled) {
-      final biasPath = await _ensureBiasDecoder(modelDir);
+    _topkDecoder = false;
+    if (hotwordBiasEnabled || planARerankEnabled) {
+      final topkPath = await _ensurePatchGraph(
+        modelDir,
+        asset: _topkDecoderAsset,
+        destName: 'asr_decoder_topk_v1_int8.onnx',
+      );
+      if (topkPath != null) {
+        try {
+          _decoder = await _ort.createSession(topkPath, options: opts);
+          _biasDecoder = true;
+          _topkDecoder = true;
+        } catch (e) {
+          await diagLog('asr: topk decoder 不可用，回退 ($e)', sync: true);
+        }
+      }
+    }
+    if (!_biasDecoder && hotwordBiasEnabled) {
+      final biasPath = await _ensurePatchGraph(
+        modelDir,
+        asset: _biasDecoderAsset,
+        destName: 'asr_decoder_bias_v2_int8.onnx',
+      );
       if (biasPath != null) {
         try {
           _decoder = await _ort.createSession(biasPath, options: opts);
@@ -312,19 +364,23 @@ class OnnxAsrEngine {
   /// `close()` 是否真的把内存还给系统，取决于 ORT 内部；实测（12-08 自检）
   /// 单份 ASR 卸载后 footprint 从 1061 MB 掉到 175 MB，说明这条路是通的 ——
   /// 前提是**必须调到它**，这正是 [_encoderReady]/[_decoderReady] 存在的理由。
-  /// 把打进包里的 bias decoder 图落到模型目录（与外部权重 .data 同目录，
+  /// 把打进包里的 decoder 补丁图落到模型目录（与外部权重 .data 同目录，
   /// 图里的 external_data 引用是相对文件名 `asr_decoder_int8.onnx.data`，
-  /// 所以 ORT 按模型文件所在目录能找到 596MB 权重，不用重下资源包）。
+  /// 所以 ORT 按模型文件所在目录能找到 372MB 权重，不用重下资源包）。
   ///
-  /// 文件名带 v2（v1 是按 int8 源模型打的，与设备 int4 权重偏移不符已弃用）；
-  /// App 升级换图时改版本号，已存在就不重复写。
-  Future<String?> _ensureBiasDecoder(String modelDir) async {
+  /// 文件名带版本（bias 图 v2、topk 图 v1）：App 升级换图时改版本号即可覆盖旧图，
+  /// 已存在就不重复写。
+  Future<String?> _ensurePatchGraph(
+    String modelDir, {
+    required String asset,
+    required String destName,
+  }) async {
     try {
-      final dest = File('$modelDir/asr_decoder_bias_v2_int8.onnx');
+      final dest = File('$modelDir/$destName');
       if (await dest.exists() && await dest.length() > 800000) {
         return dest.path;
       }
-      final data = await rootBundle.load(_biasDecoderAsset);
+      final data = await rootBundle.load(asset);
       final bytes = data.buffer.asUint8List(
         data.offsetInBytes,
         data.lengthInBytes,
@@ -341,7 +397,7 @@ class OnnxAsrEngine {
   /// 只在强制中文时生效：热词全是中文，其它语种走全零向量避免误抬。
   Future<OrtValue> _biasFor(List<int> outIds, bool zhForced) async {
     int key = 0;
-    if (zhForced && outIds.isNotEmpty) {
+    if (hotwordBiasEnabled && zhForced && outIds.isNotEmpty) {
       final nxt = hotwordBiasNext(outIds);
       if (nxt >= 0) {
         // 找到命中的前缀长度，编码成稳定 key
@@ -382,6 +438,7 @@ class OnnxAsrEngine {
     }
     _biasCache.clear();
     _biasDecoder = false;
+    _topkDecoder = false;
     if (_encoderReady) {
       _encoderReady = false;
       try {
@@ -586,6 +643,25 @@ class OnnxAsrEngine {
 
   static const String _biasDecoderAsset =
       'packages/kunjingai_offline_translate/assets/asr_bias/asr_decoder_bias_int8.onnx';
+
+  /// bias 图 + LogSoftmax + TopK(4) 的补丁图（方案 A 用，907KB）。
+  static const String _topkDecoderAsset =
+      'packages/kunjingai_offline_translate/assets/asr_bias/asr_decoder_topk_int8.onnx';
+
+  /// 方案 A 找可疑位置时要跳过的控制 token。
+  static const Set<int> _planASkipTokens = <int>{
+    _imStart,
+    _imEnd,
+    _audioStart,
+    _audioEnd,
+    _audioPad,
+    _asrText,
+    _language,
+    _system,
+    _user,
+    _assistant,
+    _nl,
+  };
 
   /// 热词注入开关（A/B 用；发布默认开）。
   static bool hotwordPromptEnabled = !const bool.fromEnvironment(
@@ -1046,9 +1122,16 @@ class OnnxAsrEngine {
       // 让音频本身定夺（见下方 12-16 注释）。
       final zhForced = forced && langToken == _zhToken;
 
-      Future<({List<int> outIds, List<int> stripped})> decodeWith(
-        List<int> ctx,
-      ) async {
+      Future<({
+        List<int> outIds,
+        List<int> stripped,
+        double logProb,
+        List<AsrTopStep> steps,
+      })> decodeWith(
+        List<int> ctx, {
+        Map<int, int> forcedTokens = const <int, int>{},
+        bool stream = true,
+      }) async {
         final promptIds = _promptFor(langToken, contextIds: ctx);
         final seq = <Float32List>[];
         for (final id in promptIds) {
@@ -1109,18 +1192,28 @@ class OnnxAsrEngine {
           if (prefillBias != null) prefillRun['bias'] = prefillBias;
           var out = await _decoder.run(prefillRun);
           await _releaseValues(prefill.values); // 输入喂完即可放，present 由 out 接管
-          var next = await _takeToken(out);
+          var cur = await _takeStep(out);
           present = _presentOf(out);
           trace('prefill s=$s');
 
           // 4) 自回归
           final outIds = <int>[];
+          final steps = <AsrTopStep>[];
+          var logProb = 0.0;
           var curLen = s;
           for (var step = 0; step < maxTokens; step++) {
+            // 方案 A：在被判可疑的位置强制换成候选 token，其余步照旧取图里的 token_id。
+            final next = forcedTokens[step] ?? cur.token;
             if (next == _imEnd) break;
             outIds.add(next);
+            logProb += cur.logProbOf(next);
+            steps.add(AsrTopStep(
+              token: next,
+              topIds: cur.topIds,
+              topScores: cur.topScores,
+            ));
 
-            if (onPartial != null) {
+            if (stream && onPartial != null) {
               // 回调跑在推理循环里，抛异常会把整次识别炸掉（UI 正在 dispose 之类），
               // 所以吞掉——流式只是体验增强，不能反过来影响结果。
               try {
@@ -1159,16 +1252,100 @@ class OnnxAsrEngine {
             await _releaseValues(prev.values);
             if (bias != null) feeds.remove('bias');
             await _releaseValues(feeds.values);
-            next = await _takeToken(out);
+            cur = await _takeStep(out);
             present = _presentOf(out);
             curLen++;
           }
 
           trace('decode ${outIds.length}tok');
-          return (outIds: outIds, stripped: _stripContextPrefix(outIds, ctx));
+          return (
+            outIds: outIds,
+            stripped: _stripContextPrefix(outIds, ctx),
+            logProb: logProb,
+            steps: steps,
+          );
         } finally {
           await _releaseValues(present.values);
         }
+      }
+
+      /// 方案 A：先贪心解；若存在低 margin 可疑位置，对 top2/top3 候选各自强制
+      /// 单路重解整段（复用同一套单路 KV，内存不涨），按长度归一化对数概率择优。
+      ///
+      /// 只对可疑句加一次 prefill+decode 的耗时（实测约 0.5~1.5s），普通句与
+      /// 8154 基线完全一致。图没加载到 top-K 版（回退原版/bias 图）时直接返回贪心。
+      Future<({
+        List<int> outIds,
+        List<int> stripped,
+        double logProb,
+        List<AsrTopStep> steps,
+      })> decodeRanked(List<int> ctx) async {
+        final base = await decodeWith(ctx);
+        if (!planARerankEnabled || !_topkDecoder || base.steps.isEmpty) {
+          return base;
+        }
+        final bodyStart = forced
+            ? 0
+            : () {
+                final at = base.outIds.indexOf(_asrText);
+                return at < 0 ? base.outIds.length : at + 1;
+              }();
+        final pick = pickAsrSuspicious(
+          base.steps,
+          marginThreshold: planAMarginThreshold,
+          maxCandidates: planAMaxCandidates,
+          startIndex: bodyStart,
+          skipTokens: _planASkipTokens,
+        );
+        if (pick == null) return base;
+
+        // 触发很少（10 分钟级别个位数），把原句/替代句文本写进 DiagLog 便于离线核对
+        // 「方案 A 到底改对了还是改错了」——只记分数没法和标准答案对账。
+        String preview(List<int> ids) {
+          final t = _bodyText(_stripContextPrefix(ids, ctx), forced: forced);
+          return t.length > 36 ? '${t.substring(0, 36)}…' : t;
+        }
+
+        var best = base;
+        var tried = 0;
+        for (final cand in pick.candidates) {
+          if (tried >= planAMaxCandidates) break;
+          tried++;
+          final alt = await decodeWith(
+            ctx,
+            forcedTokens: <int, int>{pick.index: cand},
+            stream: false,
+          );
+          final better = asrLengthAcceptable(alt.outIds.length, best.outIds.length) &&
+              asrIsBetterAlternative(
+                altSum: alt.logProb,
+                altLen: alt.outIds.length,
+                baseSum: best.logProb,
+                baseLen: best.outIds.length,
+                minGain: planAMinGain,
+              );
+          if (verbose || better) {
+            final bTxt = preview(best.outIds);
+            final aTxt = preview(alt.outIds);
+            final verdict = better ? '采用' : '保留';
+            debugPrint(
+              '[ASR] 方案A idx=${pick.index} margin=${pick.margin.toStringAsFixed(2)} '
+              'cand=$cand alt=${alt.logProb.toStringAsFixed(2)}/${alt.outIds.length} '
+              'base=${best.logProb.toStringAsFixed(2)}/${best.outIds.length} '
+              '$verdict base="$bTxt" alt="$aTxt"',
+            );
+            await diagLog(
+              'asr: 方案A idx=${pick.index} '
+              'margin=${pick.margin.toStringAsFixed(2)} $verdict '
+              'alt=${alt.logProb.toStringAsFixed(2)}/${alt.outIds.length} '
+              'base=${best.logProb.toStringAsFixed(2)}/${best.outIds.length} '
+              'base="$bTxt" alt="$aTxt"',
+              sync: true,
+            );
+          }
+          if (better) best = alt;
+        }
+        return best;
       }
 
       final ctx = useContextForSegment(pcm16k.length)
@@ -1177,7 +1354,7 @@ class OnnxAsrEngine {
       if (verbose && ctx.isNotEmpty) {
         debugPrint('[ASR] 上下文接力 ${ctx.length}tok');
       }
-      var res = await decodeWith(ctx);
+      var res = await decodeRanked(ctx);
       if (verbose && res.stripped.length != res.outIds.length) {
         debugPrint('[ASR] 复读 ${res.outIds.length - res.stripped.length}tok 已摘');
       }
@@ -1186,7 +1363,7 @@ class OnnxAsrEngine {
         // 用户真的把同一句话又说了一遍。**不带上下文再解一次，让音频定夺**：
         // 真重复 → 干净的解码同样会得到这句话；只是模型复读 → 拿掉 prior 就没了。
         trace('ctx 全等，无上下文重解');
-        final raw = await decodeWith(const <int>[]);
+        final raw = await decodeRanked(const <int>[]);
         if (raw.stripped.isNotEmpty) {
           res = raw;
         } else if (verbose) {
@@ -1304,13 +1481,35 @@ class OnnxAsrEngine {
         .trim();
   }
 
-  /// 取本次推理的贪心 token。图里 ArgMax 已算好，回传的只有一个 int64。
-  Future<int> _takeToken(Map<String, OrtValue> out) async {
-    final v = out['token_id']!;
-    final list = await v.asFlattenedList();
-    await v.dispose();
-    out.remove('token_id');
-    return (list.first as num).toInt();
+  /// 取本步输出：贪心 token +（top-K 图时）top_ids / top_scores。
+  ///
+  /// 三个输出都必须立刻 dispose：ORT 原生张量 GC 不收，留着就是泄漏。
+  Future<_DecStep> _takeStep(Map<String, OrtValue> out) async {
+    final tv = out.remove('token_id');
+    if (tv == null) {
+      throw StateError('decoder 输出缺 token_id');
+    }
+    final list = await tv.asFlattenedList();
+    await tv.dispose();
+    final token = (list.first as num).toInt();
+    if (!_topkDecoder) {
+      return _DecStep(token: token);
+    }
+    var topIds = const <int>[];
+    final idsV = out.remove('top_ids');
+    if (idsV != null) {
+      final l = await idsV.asFlattenedList();
+      await idsV.dispose();
+      topIds = [for (final e in l) (e as num).toInt()];
+    }
+    var topScores = const <double>[];
+    final scV = out.remove('top_scores');
+    if (scV != null) {
+      final l = await scV.asFlattenedList();
+      await scV.dispose();
+      topScores = [for (final e in l) (e as num).toDouble()];
+    }
+    return _DecStep(token: token, topIds: topIds, topScores: topScores);
   }
 
   Map<String, OrtValue> _presentOf(Map<String, OrtValue> out) {
@@ -1330,6 +1529,30 @@ class OnnxAsrEngine {
         // 已经释放过或非托管张量：忽略，不影响推理结果。
       }
     }
+  }
+}
+
+/// 单步 decoder 输出：贪心 token 及（top-K 图时）top-K 候选与对数概率。
+class _DecStep {
+  final int token;
+  final List<int> topIds;
+  final List<double> topScores;
+
+  const _DecStep({
+    required this.token,
+    this.topIds = const <int>[],
+    this.topScores = const <double>[],
+  });
+
+  /// 指定 token 在本步分布下的对数概率。
+  ///
+  /// 贪心步取 top1；方案 A 重解时候选来自原贪心步的 top-K，也能命中。
+  /// 没有 top-K 输出（旧图/回退）时返回 0，仅表示打分不可用。
+  double logProbOf(int chosen) {
+    if (topScores.isEmpty) return 0;
+    final at = topIds.indexOf(chosen);
+    if (at >= 0 && at < topScores.length) return topScores[at];
+    return topScores.first;
   }
 }
 
