@@ -6,6 +6,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import '../../core/speak_action.dart';
 import '../../app/routes.dart';
 import '../../app/tokens.dart';
+import '../../api/kunjingai_theme.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
@@ -85,6 +86,7 @@ class _TextPageState extends State<TextPage> {
       // 同拍照页：不传就落到默认 zh→en，详情页的语言胶囊会跟列表对不上。
       srcLang: pair.$1,
       tgtLang: pair.$2,
+      createdAt: now.millisecondsSinceEpoch,
     ));
   }
 
@@ -247,7 +249,9 @@ class _TextPageState extends State<TextPage> {
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: p.panel2,
-                          border: Border.all(color: p.line),
+                          border: KunjingAiTheme.config.value.faceMicBorder
+                              ? Border.all(color: p.line)
+                              : null,
                           borderRadius: BorderRadius.circular(18),
                         ),
                         child: TextField(
@@ -288,7 +292,9 @@ class _TextPageState extends State<TextPage> {
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: p.panel2,
-                          border: Border.all(color: p.line),
+                          border: KunjingAiTheme.config.value.faceMicBorder
+                              ? Border.all(color: p.line)
+                              : null,
                           borderRadius: BorderRadius.circular(18),
                         ),
                         child: _result.isEmpty
@@ -408,7 +414,9 @@ class _SmallBtn extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: primary ? p.accent : Tokens.white06,
-          border: primary ? null : Border.all(color: p.line2),
+          border: primary || !KunjingAiTheme.config.value.faceMicBorder
+              ? null
+              : Border.all(color: p.line2),
           borderRadius: BorderRadius.circular(10),
         ),
         child: Stack(

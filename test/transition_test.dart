@@ -7,9 +7,11 @@ import 'package:offline_translate/app/host_routes.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 
-/// 原型 go(id) 通过切换 .screen.active 瞬时换屏，没有任何转场动画。
-/// 回归：防止误改回 MaterialPageRoute（Android 默认新页从右往左滑入），
-/// 导致底部 Tab 平级切换 / 顶栏返回看起来像「进入下一级页面」。
+/// 转场规则（16:40 定稿）：
+///   * 平级切换（底部 Tab / 宿主首页与壳页）仍是零时长瞬时换屏 —— 原型 go(id)
+///     切换 .screen.active，不该看起来像「进入下一级页面」；
+///   * 二/三级页面（同传听译 / 面对面 / 文字 / 拍照 / 资源包 / 历史记录 / 记录详情）
+///     用 [SlidePageRoute]：新页从右往左滑入（260ms），返回从左往右滑出（240ms）。
 Future<void> pumpApp(WidgetTester tester) async {
   tester.view.physicalSize = const Size(390, 844);
   tester.view.devicePixelRatio = 1.0;
@@ -18,40 +20,88 @@ Future<void> pumpApp(WidgetTester tester) async {
   await tester.pump();
 }
 
+offsetOf(WidgetTester tester) {
+  final st = tester.widget<SlideTransition>(
+    find.byType(SlideTransition).last,
+  );
+  return st.position.value;
+}
+
 void main() {
-  test('12 条路由全部瞬时换屏，进出动画时长均为 0', () {
-    const names = [
-      AppRoutes.home, HostRoutes.noise, HostRoutes.me,
-      AppRoutes.listen, AppRoutes.text, AppRoutes.face, AppRoutes.camera,
-      AppRoutes.resources, AppRoutes.history, AppRoutes.historyDetail,
-      HostRoutes.about, HostRoutes.contact,
+  test('平级路由仍瞬时；二/三级页面走 260/240ms 横向滑入滑出', () {
+    const instantNames = [
+      AppRoutes.home,
+      HostRoutes.noise,
+      HostRoutes.me,
+      HostRoutes.about,
+      HostRoutes.contact,
     ];
-    for (final name in names) {
+    for (final name in instantNames) {
       final route = AppRouter.onGenerateRoute(RouteSettings(name: name));
       expect(route, isA<InstantPageRoute>(), reason: name);
       final instant = route! as InstantPageRoute;
       expect(instant.transitionDuration, Duration.zero, reason: name);
       expect(instant.reverseTransitionDuration, Duration.zero, reason: name);
     }
+
+    const slideNames = [
+      AppRoutes.listen,
+      AppRoutes.face,
+      AppRoutes.text,
+      AppRoutes.camera,
+      AppRoutes.resources,
+      AppRoutes.history,
+      AppRoutes.historyDetail,
+    ];
+    for (final name in slideNames) {
+      final route = AppRouter.onGenerateRoute(RouteSettings(name: name));
+      expect(route, isA<SlidePageRoute>(), reason: name);
+      final slide = route! as SlidePageRoute;
+      expect(slide.transitionDuration, const Duration(milliseconds: 260), reason: name);
+      expect(slide.reverseTransitionDuration, const Duration(milliseconds: 240), reason: name);
+    }
   });
 
-  testWidgets('底部 Tab / 六宫格切换后单帧即完成换屏，无滑动中间态', (tester) async {
+  testWidgets('底部 Tab 仍单帧切换，不出现滑动中间态', (tester) async {
     await pumpApp(tester);
     expect(find.text('同传听译'), findsOneWidget);
 
-    // 底部第二个 Tab：白噪音页
     await tester.tap(find.text('白噪音'));
     await tester.pump();
     expect(find.text('定时关闭'), findsOneWidget);
     expect(find.text('同传听译'), findsNothing);
 
-    // 回首页后由六宫格进入二级页（历史记录）
     await tester.tap(find.text('首页'));
     await tester.pump();
     expect(find.text('同传听译'), findsOneWidget);
+  });
+
+  testWidgets('进入二级页：从右往左滑入；返回：从左往右滑出', (tester) async {
+    await pumpApp(tester);
+
+    // 六宫格进「历史记录」：二级页
     await tester.tap(find.text('历史记录'));
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final enterA = offsetOf(tester);
+    expect(enterA.dx, inExclusiveRange(0.0, 1.0), reason: '新页应从右侧滑入（dx 在 0~1 之间）');
+    await tester.pump(const Duration(milliseconds: 60));
+    final enterB = offsetOf(tester);
+    expect(enterB.dx, lessThan(enterA.dx), reason: '进入时应向左移动（dx 变小）');
+    await tester.pumpAndSettle();
     expect(find.text('暂无翻译记录'), findsOneWidget);
-    expect(find.text('定时关闭'), findsNothing);
+
+    // 点顶栏返回：从右退场（dx 从小到大 = 往右滑出）
+    final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+    nav.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final exitA = offsetOf(tester);
+    expect(exitA.dx, greaterThan(0.0), reason: '返回时应往右滑出');
+    await tester.pump(const Duration(milliseconds: 60));
+    final exitB = offsetOf(tester);
+    expect(exitB.dx, greaterThan(exitA.dx), reason: '返回时持续向右移动（dx 变大）');
+    await tester.pumpAndSettle();
+    expect(find.text('同传听译'), findsOneWidget);
   });
 }

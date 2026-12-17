@@ -797,13 +797,79 @@ class OnnxAsrEngine {
   /// 6 个产品词）或连续 ≥3 个热词原样连写（截短的复读），整句丢弃而不是上屏。
   static bool isHotwordEcho(String text) {
     if (text.isEmpty) return false;
+    final n = _hotwordNorm(text);
+    if (n.isEmpty) return false;
+    // 整句只有一个词表词（去标点后全等）：12-17 17:51 截图，静音/噪声段凭空
+    // 吐出「翻译。」→ 翻成 "Translate." 上了屏。噪声里模型偶尔只挑词表里一个
+    // 词吐出来，短段判据拦不住（“翻译”只有 2 字、段长又不到 4s）；整句全等
+    // 才会命中，「我在用翻译功能」这类正常句子不命中。
+    for (final w in _hotwordWords) {
+      if (_hotwordNorm(w) == n) return true;
+    }
     var hit = 0;
     for (final w in _hotwordWords) {
       if (text.contains(w)) hit++;
     }
     if (hit >= 6) return true;
-    final n = _hotwordNorm(text);
+    if (_isRepeatedHotwordPattern(n)) return true;
+    if (_repeatsHotwordWord(n, 3)) return true;
     return _containsHotwordChain(n, 3) || _coversHotwordChain(n, 3);
+  }
+
+  /// 同一个热词非重叠出现 ≥ [minCount] 次 → 复读。
+  ///
+  /// 12-17 17:46 截图：「同声听译了么?」连说十几遍 —— 每次多出的「了么」让
+  /// [_coversHotwordChain] 吃不完整句（词表里没有「了么」），词表顺序 3 连
+  /// [_containsHotwordChain] 也拼不上；但「同声听译」「译了么」各出现十几次，
+  /// 正常一句话不可能把产品名重复三遍。
+  static bool _repeatsHotwordWord(String n, int minCount) {
+    for (final w in _hotwordWords) {
+      final nw = _hotwordNorm(w);
+      if (nw.length < 2) continue;
+      var count = 0;
+      var from = 0;
+      while (true) {
+        final idx = n.indexOf(nw, from);
+        if (idx < 0) break;
+        count++;
+        if (count >= minCount) return true;
+        from = idx + nw.length;
+      }
+    }
+    return false;
+  }
+
+  /// 整串是「热词 + 少量残字」的短周期纯重复（至少两轮）。
+  ///
+  /// 专门拦「同声听译了么」这类：周期 6 字（含热词「同声听译」），整句/流式
+  /// 都是 `同声听译了么同声听译了么…`。正常说话不会逐字周期性复读同一短语。
+  ///
+  /// [partial] 用于流式：第二轮刚对上 1 个字就压住，避免屏幕上先闪出整段；
+  /// 整句判定更严，必须至少两轮完整重复（一轮「同声听译了么」是正常问句，不能丢）。
+  static bool _isRepeatedHotwordPattern(String n, {bool partial = false}) {
+    for (var p = 3; p <= 10 && p < n.length; p++) {
+      final head = n.substring(0, p);
+      var hasHot = false;
+      for (final w in _hotwordWords) {
+        final nw = _hotwordNorm(w);
+        if (nw.isNotEmpty && head.contains(nw)) {
+          hasHot = true;
+          break;
+        }
+      }
+      if (!hasHot) continue;
+      final need = partial ? p + 1 : p * 2;
+      if (n.length < need) continue;
+      var ok = true;
+      for (var i = p; i < n.length; i++) {
+        if (n.codeUnitAt(i) != n.codeUnitAt(i - p)) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return true;
+    }
+    return false;
   }
 
   /// 整句几乎全由热词拼成（允许词表用词的不同变体/顺序）→ 词表复读。
@@ -849,6 +915,8 @@ class OnnxAsrEngine {
     // 才命中，中间那一拍（半个热词、两个热词之间的残字）会先被 onPartial 打到
     // 屏幕上。按「整串是否像热词表前缀」从第一个字就压住，终止判据交给整句。
     if (_looksLikeHotwordListPrefix(n)) return true;
+    // 12-17 17:46：模型逐字吐「同声听译了么同声听译了么…」——第二轮露头就压住
+    if (_isRepeatedHotwordPattern(n, partial: true)) return true;
     if (n.startsWith('热词') &&
         (n.length == 2 ||
             _hotwordWords.any((w) => n.contains(_hotwordNorm(w))))) {

@@ -29,9 +29,12 @@ class AppRoutes {
 }
 
 /// 原型 go(id) 只是切换 .screen.active 的 display，换屏是瞬时的、无任何转场动画。
-/// 这里用零时长 PageRouteBuilder 1:1 复刻该行为：底部 Tab、顶栏返回、首页六宫格
-/// 等所有导航共用同一条路由，避免 MaterialPageRoute 在 Android 上默认的
-/// 「新页从右往左滑入」让平级 Tab 切换 / 返回看起来像进入下一级页面。
+/// 这里用零时长 PageRouteBuilder 1:1 复刻该行为：底部 Tab 切换等平级导航共用
+/// 同一条路由，避免 MaterialPageRoute 在 Android 上默认的转场把平级切换
+/// 看起来像进入下一级页面。
+///
+/// 二/三级页面（同传听译 / 面对面 / 文字 / 拍照 / 资源包 / 历史记录 / 记录详情）
+/// 已改用 [SlidePageRoute]：新页从右往左进、返回时从左往右退（iOS push 手感）。
 class InstantPageRoute<T> extends PageRouteBuilder<T> {
   InstantPageRoute({required Widget page, super.settings})
       : super(
@@ -39,5 +42,35 @@ class InstantPageRoute<T> extends PageRouteBuilder<T> {
           transitionsBuilder: (_, _, _, child) => child,
           transitionDuration: Duration.zero,
           reverseTransitionDuration: Duration.zero,
+        );
+}
+
+/// 进入下一级页面的横向转场：**新页从右往左滑入，返回时从左往右滑出**。
+///
+/// 只给「点进去的下级页」用（见 [AppNav] 的 slideTargets）；底部 Tab / 首页
+/// 替换这类平级切换继续走 [InstantPageRoute]，否则切 Tab 也会像进了新页面。
+///
+/// 返回时的方向由系统自动反转（`Navigator.pop` / 顶栏返回 / 手势返回 / 系统
+/// 返回键都走 reverseTransitionDuration），不需要在页面里另写一套退出动画。
+class SlidePageRoute<T> extends PageRouteBuilder<T> {
+  SlidePageRoute({required Widget page, super.settings})
+      : super(
+          pageBuilder: (_, _, _) => page,
+          transitionsBuilder: (context, animation, secondaryAnimation, child) {
+            final curved = CurvedAnimation(
+              parent: animation,
+              curve: Curves.easeOutCubic,
+              reverseCurve: Curves.easeInCubic,
+            );
+            return SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(1, 0), // 屏幕右侧外 → 原位：从右往左
+                end: Offset.zero,
+              ).animate(curved),
+              child: child,
+            );
+          },
+          transitionDuration: const Duration(milliseconds: 260),
+          reverseTransitionDuration: const Duration(milliseconds: 240),
         );
 }

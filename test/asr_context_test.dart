@@ -120,6 +120,57 @@ void main() {
       );
     });
 
+    test('12-17 17:46 截图：「同声听译了么」连写复读要拦住（整句 + 流式）', () {
+      // 真机截图原文：一条气泡里「同声听译了么?」重复十几遍，旧的整句判据
+      // （词表顺序 3 连 / 整句被热词吃完）都被多出来的「了么」打断。
+      final repeated = '同声听译了么？' * 12;
+      expect(OnnxAsrEngine.debugIsHotwordEcho(repeated), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEcho('同声听译了么？同声听译了么？'), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEcho('同传听译了么，同传听译了么，同传听译了么'), isTrue);
+      // 说不带残字也要拦（同一个热词出现 ≥3 次）
+      expect(
+        OnnxAsrEngine.debugIsHotwordEcho('同声听译和同声听译还有同声听译'),
+        isTrue,
+      );
+      // 正常问句只说一次「同声听译了么」不能误伤
+      expect(OnnxAsrEngine.debugIsHotwordEcho('同声听译了么？'), isFalse);
+      expect(OnnxAsrEngine.debugIsHotwordEcho('我在用同声听译功能。'), isFalse);
+      // 流式：第二轮刚露头（含「同声听译了么同」这一拍）就压住，不能先闪出来
+      for (final t in [
+        '同声听译',
+        '同声听译了',
+        '同声听译了么',
+        '同声听译了么同',
+        '同声听译了么同声',
+        '同声听译了么同声听译了么',
+      ]) {
+        expect(
+          OnnxAsrEngine.debugIsHotwordEchoPartial(t),
+          isTrue,
+          reason: '应该压住: $t',
+        );
+      }
+    });
+
+    test('12-17 17:51 截图：噪声段只吐一个热词「翻译。」也要丢', () {
+      // 整句去标点后等于单个词表词 → 噪声幻觉（词表偏置带出来的）
+      for (final t in ['翻译。', '翻译', ' AI。', '同声听译', '会议。', '译了么？']) {
+        expect(
+          OnnxAsrEngine.debugIsHotwordEcho(t),
+          isTrue,
+          reason: '单个热词整句应判复读/幻觉: $t',
+        );
+      }
+      // 正常句子包含热词、或整句是别的词 → 不能误伤
+      for (final t in ['我在用翻译功能。', '翻译这个会议的文字记录', '你好。', '请翻译这句话']) {
+        expect(
+          OnnxAsrEngine.debugIsHotwordEcho(t),
+          isFalse,
+          reason: '正常句不能丢: $t',
+        );
+      }
+    });
+
     test('流式 partial 复读：刚露头两个热词就压住（09:20 屏幕出现词表 bug）', () {
       // 复读截断常见的形状（一句里连续多个热词/带「热词：」前缀/带语气词）
       expect(OnnxAsrEngine.debugIsHotwordEchoPartial('热词：译了么'), isTrue);
@@ -166,8 +217,7 @@ void main() {
     });
   });
 
-  group('热词 logit 加权（decoder bias 输入）', () {
-    const ding = 104737, he = 39762, feng = 99638;
+  group('热词 logit 加权（decoder bias 输入）', () {    const ding = 104737, he = 39762, feng = 99638;
     test('已出「鼎」时抬「合」，已出「鼎合」时抬「丰」', () {
       expect(OnnxAsrEngine.debugWeightedHotwordTokens, const [ding, he, feng]);
       expect(OnnxAsrEngine.debugHotwordBiasNext(const [ding]), he);

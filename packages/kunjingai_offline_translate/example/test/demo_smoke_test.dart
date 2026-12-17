@@ -49,10 +49,11 @@ void main() {
     await tester.tap(find.byIcon(Icons.palette_outlined));
     await tester.pumpAndSettle();
 
-    // 三套都在，且当前选中的是默认
+    // 几套都在，且当前选中的是默认
     expect(find.text('SDK 默认'), findsOneWidget);
     expect(find.text('VUB AI'), findsOneWidget);
     expect(find.text('追豆 padu'), findsOneWidget);
+    expect(find.text('awei ai'), findsOneWidget);
 
     await tester.tap(find.text('VUB AI'));
     await tester.pumpAndSettle();
@@ -65,6 +66,37 @@ void main() {
     expect(cfg.brand.accent, const Color(0xFF0A84FF));
     expect(cfg.palette?.bg, const Color(0xFF000000));
     expect(cfg.chrome.topNav, KunjingAiTopNav.minimal);
+  });
+
+  testWidgets('palette 能切到 awei ai（灰底黄按钮浅色主题）', (tester) async {
+    useSkin(demoSkins.first);
+    addTearDown(() => useSkin(demoSkins.first));
+
+    await tester.pumpWidget(const DemoApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.palette_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('awei ai'));
+    await tester.pumpAndSettle();
+
+    expect(currentSkin.value.name, 'awei ai');
+    expect(currentSkin.value.dark, isFalse, reason: 'awei 是浅色主题');
+    expect(find.text('当前外观：awei ai'), findsOneWidget);
+    final cfg = KunjingAiTheme.config.value;
+    expect(cfg.brand.accent, const Color(0xFFFFF100), reason: '按钮/主色是明黄');
+    expect(cfg.brand.brightness, Brightness.light);
+    expect(cfg.palette?.bg, const Color(0xFFF4F5F7), reason: '页面底是浅灰');
+    expect(cfg.palette?.card, const Color(0xFFFFFFFF), reason: '输入框/卡片白');
+    expect(cfg.palette?.fill, const Color(0xFFEDEDE3), reason: '胶囊/输入框/译文区填充底 #EDEDE3');
+    expect(cfg.palette?.t1, const Color(0xFF1A1A1A), reason: '主文字近黑');
+    expect(cfg.faceMicBorder, isFalse, reason: 'awei 面对面麦克风按钮去描边');
+    expect(cfg.chrome.topNav, KunjingAiTopNav.minimal, reason: 'awei 顶栏用 minimal 让头部统一页面背景色（不新增参数）');
+    // 页面底不能只靠 colorSchemeSeed：M3 会按黄种子把 surface 染成奶油黄 #FDF9ED，
+    // 必须显式把 palette.bg 写进宿主 Theme 的 scaffoldBackgroundColor。
+    final appTheme = Theme.of(tester.element(find.byType(Scaffold).first));
+    expect(appTheme.scaffoldBackgroundColor, const Color(0xFFF4F5F7),
+        reason: '页面底必须是浅灰 #F4F5F7，不能被黄种子染成暖黄');
   });
 }
 

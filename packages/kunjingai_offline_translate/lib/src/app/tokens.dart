@@ -163,7 +163,7 @@ class Palette {
       accentLine: accentLine,
       bg: nBg,
       panel: o.bg != null ? nElevated : panel,
-      panel2: o.bg != null ? _lift(nBg, 0.08) : panel2,
+      panel2: o.fill ?? (o.bg != null ? _lift(nBg, 0.08) : panel2),
       card: nCard,
       card2: o.card != null ? _lift(nCard, 0.06) : card2,
       elevated: nElevated,

@@ -36,7 +36,7 @@ Future<void> showSkinSheet(BuildContext context) {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
                   child: Text(
-                    '三个真实客户的视觉参数。切完再点任意一格进去看 —— 深色客户'
+                    '四套外观（SDK 默认 + 3 个客户样本）。切完再点任意一格进去看 —— 深色客户'
                     '连卡片、弹窗、文字三级都跟着变，不只是把主色换掉。',
                     style: theme.textTheme.bodySmall?.copyWith(height: 1.5),
                   ),

@@ -4,10 +4,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:record/record.dart';
 
+import '../../api/kunjingai_theme.dart';
 import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
+import '../../core/audio_route.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/promo_shots.dart';
 import '../../core/rec_config.dart';
@@ -31,11 +33,11 @@ import 'face_turn.dart';
 /// 高保真原型 s-face：双向语种栏 + 双列对话气泡 + 左右双麦克风，1:1 还原。
 ///
 /// 管线：点某一侧麦克风 → 边说边识别（VAD 切句 + token 流式，与听译同一条）→
-/// 点「点击翻译」→ 收麦 → 补尾巴 → 管线 A 整段翻译 → 上屏 → **不要求耳机**，
-/// 直接用对方的语言念出来。
+/// 点「点击翻译」→ 收麦 → 补尾巴 → 管线 A 整段翻译 → 上屏 → **接耳机才自动念**，
+/// 没接只上屏，用户仍可手动点喇叭。
 ///
-/// 「说」和「播」仍然严格错开：播报发生在收麦之后，麦克风已经关了，所以外放
-/// 不会被录进下一轮。这正是面对面可以不带耳机播报、听译页却必须接耳机的原因。
+/// 哪怕面对面是收麦之后才播、不会录进下一轮，产品也要求全程戴耳机才出声：
+/// 自动播报和听译页同一条口径（[AudioRoute.hasHeadphones]），避免公共场所外放。
 class FacePage extends StatefulWidget {
   const FacePage({super.key});
 
@@ -776,15 +778,12 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     }
   }
 
-  /// 自动播报译文（两侧都播，**不要求接耳机**）。
+  /// 自动播报译文（两侧都播）：**接耳机才自动念**，没接只上屏。
   ///
-  /// 和听译页最大的区别在播报时机：面对面是「点开始才开麦、点翻译先停麦」，
-  /// 念的时候麦克风已经关了，外放不会被自己录进去。所以这里不再检查
-  /// `deviceConnected` / `hasExternalAudio` —— 对面看不到屏幕，不念出来
-  /// 这一句就等于没翻译。
+  /// 和听译页同一口径（[AudioRoute.hasHeadphones]）：宿主注入 DevicePort 时
+  /// 优先用它，否则走 SDK 自带原生系统路由探测；探测不到就静默，不自动外放。
+  /// 用户仍可手动点气泡旁喇叭 / 底部播报来听。
   ///
-  /// ⚠️ 听译页相反：那边麦克风常开、边录边播，外放会被录成下一句的输入，
-  /// 所以那边仍然必须接耳机。**不要把两页的播报门控「对齐」**。
   /// [tag] 是这条气泡的身份（行下标；[_rows] 只追加不删除，所以稳定）。
   /// 不传的话同屏出现两行一样的译文会一起亮成波形。
   /// 自动播报的失败提示**每个语种只弹一次**（和听译页同一口径）。
@@ -800,6 +799,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     // 不进 TtsService 白等 1~2s。文字已经落在屏幕上，对话成立；
     // 喇叭禁用态在气泡旁标出来。
     if (!canSpeakLang(lang)) return;
+    // 没接耳机不自动外放（之前这里不要求耳机，SDK 会直接出声）。
+    if (!await AudioRoute.hasHeadphones(device: AppScope.of(context).device)) return;
+    if (!mounted) return;
     try {
       final r = await TtsService.instance.speak(text, lang: lang, tag: tag);
       if (!mounted) return;
@@ -913,6 +915,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         for (final r in _rows)
           HistoryLine(src: r.src, mt: r.mt, right: r.right, mtLang: r.lang),
       ],
+      createdAt: now.millisecondsSinceEpoch,
     ));
   }
 
@@ -1108,11 +1111,12 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   Widget _overlay({required Palette p}) {
     final text = _draftText;
     final hasText = text.isNotEmpty;
+    final borderOn = KunjingAiTheme.config.value.faceMicBorder;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
         color: p.card,
-        border: Border.all(color: p.line),
+        border: borderOn ? Border.all(color: p.line) : null,
         borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
@@ -1275,8 +1279,8 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     void speak() => speakText(context, row.mt, lang: row.lang, tag: tag);
     // TtsService 把「合成中」和「出声」拆成两个独立状态：合成要 1~2s，这段
     // 时间只转圈、没声音。两个都得监听 —— 只听 speaking 的话，从点下去到
-    // 出声之间有 1~2 秒毫无反馈，用户会以为播报坏了。面对面刚改成不连耳机
-    // 也自动播，这个静默期会更常被看到，所以必须和听译页一样有转圈态。
+    // 出声之间有 1~2 秒毫无反馈，用户会以为播报坏了。手动点喇叭走同一套
+    // 合成/播报状态，所以必须和听译页一样有转圈态。
     final tts = TtsService.instance;
     return AnimatedBuilder(
       animation: Listenable.merge([tts.speaking, tts.preparing]),
@@ -1314,7 +1318,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
                     color: p.card,
-                    border: Border.all(color: p.line),
+                    border: KunjingAiTheme.config.value.faceMicBorder
+                        ? Border.all(color: p.line)
+                        : null,
                     borderRadius: BorderRadius.circular(16),
                   ),
                   child: Column(
@@ -1416,6 +1422,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     final on = _activeSide == side;
     // 识别中两边都不能点：ASR 会话串行，插进来只会一起卡住。
     final disabled = _thinking && !on;
+    // awei 这类无描边卡片风格：两枚大按钮不画 1px 描边（配置只在选用时开，
+    // 默认仍与设计基线逐像素一致）。
+    final borderOn = KunjingAiTheme.config.value.faceMicBorder;
     return GestureDetector(
       onTap: disabled ? null : () => _onMicTap(side),
       child: Opacity(
@@ -1424,7 +1433,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
           padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 10),
           decoration: BoxDecoration(
             color: on ? p.accentSoft : p.card,
-            border: Border.all(color: on ? p.accentLine : p.line),
+            border: borderOn
+                ? Border.all(color: on ? p.accentLine : p.line)
+                : null,
             borderRadius: BorderRadius.circular(18),
           ),
           child: Column(

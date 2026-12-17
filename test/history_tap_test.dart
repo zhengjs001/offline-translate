@@ -35,11 +35,11 @@ void main() {
     return state;
   }
 
-  /// 第一行的可点矩形（整行，含内边距）。
+  /// 第一张卡片（整卡可点，含内边距）。
   Rect firstRowRect(WidgetTester tester) => tester.getRect(
         find
             .ancestor(
-              of: find.text('文字翻译 · zh→en'),
+              of: find.text('文字翻译'),
               matching: find.byType(GestureDetector),
             )
             .first,
@@ -59,7 +59,7 @@ void main() {
   testWidgets('点标题右侧留白也能进详情', (tester) async {
     await pumpHistory(tester);
     final r = firstRowRect(tester);
-    final titleRect = tester.getRect(find.text('文字翻译 · zh→en'));
+    final titleRect = tester.getRect(find.text('文字翻译'));
 
     // 标题右边缘与箭头左边缘之间的空白：故意取中点，两边都留出余量
     final gapCenter = (titleRect.right + (r.right - 22)) / 2;
@@ -73,7 +73,7 @@ void main() {
     final r = tester.getRect(
       find
           .ancestor(
-            of: find.text('拍照翻译 · 中文→English'),
+            of: find.text('拍照翻译'),
             matching: find.byType(GestureDetector),
           )
           .first,
@@ -121,8 +121,8 @@ void main() {
       await tester.pump();
       await tester.tap(find.text('历史记录').first);
       await tester.pumpAndSettle();
-      // 点第一行（整行可点，点标题即可）
-      await tester.tap(find.text(e.summary).first);
+      // 点第一张卡片（整卡可点，点标题即可）
+      await tester.tap(find.text(e.type).first);
       await tester.pumpAndSettle();
       expect(find.byType(HistoryDetailPage), findsOneWidget);
     }
@@ -213,7 +213,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('面对面 · 中文⇄English').first);
+    await tester.tap(find.text('面对面').first);
     await tester.pumpAndSettle();
 
     expect(find.byType(HistoryDetailPage), findsOneWidget);

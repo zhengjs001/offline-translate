@@ -120,6 +120,7 @@ class KunjingAiConfig {
     this.grid = const KunjingAiGrid(),
     this.palette,
     this.chrome = const KunjingAiChrome(),
+    this.faceMicBorder = true,
   });
 
   final KunjingAiBrand brand;
@@ -133,17 +134,26 @@ class KunjingAiConfig {
   /// 顶栏形态。默认 [KunjingAiTopNav.normal]（SDK 自己画顶栏）。
   final KunjingAiChrome chrome;
 
+  /// 常规 1px 描边开关（面对面麦克风键、聊天气泡、文字翻译输入/输出框、语种胶囊、次按钮、顶栏返回方块）。
+  ///
+  /// 默认 `true`（设计基线有 `line` / `line2` 描边）；客户界面是「白卡片 + 浅灰底」
+  /// 且卡片本身不画线时（如 awei ai），传 `false` 去掉这些静态描边 ——
+  /// 不动 [KunjingAiPalette.line] 本身，分隔线、选中态（accentLine）与弹窗等其它区域照旧。
+  final bool faceMicBorder;
+
   KunjingAiConfig copyWith({
     KunjingAiBrand? brand,
     KunjingAiGrid? grid,
     KunjingAiPalette? palette,
     KunjingAiChrome? chrome,
+    bool? faceMicBorder,
   }) {
     return KunjingAiConfig(
       brand: brand ?? this.brand,
       grid: grid ?? this.grid,
       palette: palette ?? this.palette,
       chrome: chrome ?? this.chrome,
+      faceMicBorder: faceMicBorder ?? this.faceMicBorder,
     );
   }
 
@@ -153,10 +163,11 @@ class KunjingAiConfig {
       other.brand == brand &&
       other.grid == grid &&
       other.palette == palette &&
-      other.chrome == chrome;
+      other.chrome == chrome &&
+      other.faceMicBorder == faceMicBorder;
 
   @override
-  int get hashCode => Object.hash(brand, grid, palette, chrome);
+  int get hashCode => Object.hash(brand, grid, palette, chrome, faceMicBorder);
 }
 
 /// 色板覆盖：7 个色。
@@ -173,16 +184,15 @@ class KunjingAiConfig {
 /// **不给的字段不会变成「透明」或「黑色」**，而是保持 SDK 设计基线 —— 所以
 /// 只改主色的客户完全可以不传这个对象。
 ///
-/// 另外两个值**故意不开放**：
-///   * 主色在 [KunjingAiBrand.accent]（不属于「深色界面」这一组）
-///   * 胶囊 / 输入框那种「内凹」底由 [bg] 提亮 8% 派生 —— 客户不需要知道这一层，
-///     多一个参数只是多一个能填错的地方
+/// 胶囊 / 输入框 / 译文区那种「内凹」底默认由 [bg] 提亮 8% 派生；客户给了
+/// [fill] 就直接用这个填充色（例如 awei ai 的 `#EDEDE3`）。
 @immutable
 class KunjingAiPalette {
   const KunjingAiPalette({
     this.bg,
     this.card,
     this.elevated,
+    this.fill,
     this.line,
     this.t1,
     this.t2,
@@ -198,6 +208,9 @@ class KunjingAiPalette {
   /// 弹窗、底部抽屉、浮层的面。不传则按 [card] 提亮 6% 派生。
   final Color? elevated;
 
+  /// 胶囊 / 输入框 / 译文区等「内凹」填充底。不传则按 [bg] 提亮 8% 派生。
+  final Color? fill;
+
   /// 分隔线与描边。深色客户常常给 `Colors.transparent`（他们的界面靠留白分层）。
   final Color? line;
 
@@ -212,12 +225,20 @@ class KunjingAiPalette {
 
   /// 一个字段都没给（等价于没配）。
   bool get isEmpty =>
-      bg == null && card == null && elevated == null && line == null && t1 == null && t2 == null && t3 == null;
+      bg == null &&
+      card == null &&
+      elevated == null &&
+      fill == null &&
+      line == null &&
+      t1 == null &&
+      t2 == null &&
+      t3 == null;
 
   KunjingAiPalette copyWith({
     Color? bg,
     Color? card,
     Color? elevated,
+    Color? fill,
     Color? line,
     Color? t1,
     Color? t2,
@@ -227,6 +248,7 @@ class KunjingAiPalette {
       bg: bg ?? this.bg,
       card: card ?? this.card,
       elevated: elevated ?? this.elevated,
+      fill: fill ?? this.fill,
       line: line ?? this.line,
       t1: t1 ?? this.t1,
       t2: t2 ?? this.t2,
@@ -240,13 +262,14 @@ class KunjingAiPalette {
       other.bg == bg &&
       other.card == card &&
       other.elevated == elevated &&
+      other.fill == fill &&
       other.line == line &&
       other.t1 == t1 &&
       other.t2 == t2 &&
       other.t3 == t3;
 
   @override
-  int get hashCode => Object.hash(bg, card, elevated, line, t1, t2, t3);
+  int get hashCode => Object.hash(bg, card, elevated, fill, line, t1, t2, t3);
 }
 
 /// 顶栏形态。

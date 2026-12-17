@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../app/routes.dart';
+import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/languages.dart';
@@ -82,5 +83,6 @@ Future<void> showMissingMtPackDialog(BuildContext context, [AppState? state]) as
     result: 'resources',
   );
   if (action != 'resources' || !context.mounted) return;
-  await Navigator.of(context).pushNamed(AppRoutes.resources);
+  // 与 speak_action 同口径：走 AppNav（客户没配路由表也能进 + 统一横滑转场）
+  await AppNav.go(context, AppRoutes.resources);
 }

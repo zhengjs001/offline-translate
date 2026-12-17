@@ -101,7 +101,9 @@ class ProtoTopNav extends StatelessWidget {
                     decoration: BoxDecoration(
                       // 原型 L122：background:rgba(255,255,255,.05)
                       color: Tokens.white05,
-                      border: Border.all(color: p.line),
+                      border: KunjingAiTheme.config.value.faceMicBorder
+                          ? Border.all(color: p.line)
+                          : null,
                       borderRadius: BorderRadius.circular(10),
                     ),
                     child: ProtoIconWidget('back', size: 18, color: p.t2),

@@ -64,6 +64,19 @@ void main() {
       expect(p.panel, const Color(0xFF202024));
     });
 
+    test('fill 直接作为 panel2 填充底（awei ai #EDEDE3），缺省仍按 bg 派生', () {
+      final p = Palette.light.merge(const KunjingAiPalette(
+        bg: Color(0xFFF4F5F7),
+        card: Color(0xFFFFFFFF),
+        fill: Color(0xFFEDEDE3),
+      ));
+      expect(p.panel2, const Color(0xFFEDEDE3), reason: '胶囊/输入框/译文区用客户给的填充色');
+
+      // 不传 fill 时不改变既有派生规则（追豆 #000000 → #141414）
+      final derived = Palette.dark.merge(const KunjingAiPalette(bg: Color(0xFF000000)));
+      expect(derived.panel2.toARGB32(), 0xFF141414);
+    });
+
     test('只给一个字段时，其余保持基线（不是变黑也不是变透明）', () {
       final p = Palette.dark.merge(const KunjingAiPalette(t1: Color(0xFFEEEEEE)));
       expect(p.t1, const Color(0xFFEEEEEE));
@@ -87,6 +100,11 @@ void main() {
       );
       expect(
         Palette.dark.withAccent(zhuidouAccent).onAccent,
+        const Color(0xFF111111),
+      );
+      // awei #FEF02F 明黄：白字对比度约 1.2 → 深字（按钮黑字）
+      expect(
+        Palette.light.withAccent(const Color(0xFFFEF02F)).onAccent,
         const Color(0xFF111111),
       );
     });

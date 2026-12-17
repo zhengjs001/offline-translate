@@ -174,6 +174,9 @@ class HistoryEntry {
   /// 按外框换算，不需要再猜长宽比。
   final int imageW, imageH;
 
+  /// 记录创建时刻（本地毫秒时间戳）。0 = 旧存档没存，列表只能退回 [meta] 里的时间。
+  final int createdAt;
+
   const HistoryEntry({
     required this.type,
     required this.summary,
@@ -189,6 +192,7 @@ class HistoryEntry {
     this.blocks = const [],
     this.imageW = 0,
     this.imageH = 0,
+    this.createdAt = 0,
   });
 
   /// 渲染用：有逐句数据就用它，否则退化成单句。
@@ -211,6 +215,7 @@ class HistoryEntry {
         if (lines.isNotEmpty) 'ln': lines.map((l) => l.toJson()).toList(),
         if (srcLang != 'zh') 'sl': srcLang,
         if (tgtLang != 'en') 'tl': tgtLang,
+        if (createdAt > 0) 'ts': createdAt,
       };
 
   /// 容错解析：字段缺失取空串，由调用方按 key 过滤掉无效行。
@@ -235,6 +240,7 @@ class HistoryEntry {
           .toList(),
       srcLang: (j['sl'] as String?) ?? 'zh',
       tgtLang: (j['tl'] as String?) ?? 'en',
+      createdAt: (j['ts'] as num?)?.toInt() ?? 0,
     );
   }
 }

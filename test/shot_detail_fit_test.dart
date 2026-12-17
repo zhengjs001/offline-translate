@@ -47,7 +47,7 @@ void main() {
     await tester.pump();
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(entry.summary).first);
+    await tester.tap(find.text(entry.type).first);
     await tester.pumpAndSettle();
     expect(find.byType(HistoryDetailPage), findsOneWidget);
 

@@ -825,6 +825,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
       renderedPath: renderedPath,
       imageW: _imgSize?.width.round() ?? 0,
       imageH: _imgSize?.height.round() ?? 0,
+      createdAt: now.millisecondsSinceEpoch,
       blocks: [
         for (final b in _blocks)
           if ((b.mt ?? '').isNotEmpty)

@@ -129,8 +129,8 @@ class FaceTurn {
   /// 「手机放桌上、一个人戴耳机」或者单耳耳机换来换去，只播一半就会出现
   /// 「我这边没声音，以为坏了」。产品决定统一都念。
   ///
-  /// **不要求接耳机**：面对面是收麦之后才播，麦克风已关，外放不会被录进下一轮
-  /// （见 `FacePage._autoSpeak`）。这里只决定「播哪几轮」，不再参与外设判断。
+  /// 是否接耳机由 `FacePage._autoSpeak` 统一用 `AudioRoute.hasHeadphones` 判断；
+  /// 这里只决定「播哪几轮」，不再参与外设判断。
   static bool shouldAutoSpeak(String side) => true;
 
   /// 历史条目的摘要：面对面是双向对话，语言对用双箭头。

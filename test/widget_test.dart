@@ -243,7 +243,7 @@ void main() {
 
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('文字翻译 · 中文→English').first);
+    await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
 
     expect(find.text('测试原文'), findsOneWidget);
@@ -287,7 +287,7 @@ void main() {
 
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('同传听译 · 中文→English').first);
+    await tester.tap(find.text('同传听译').first);
     await tester.pumpAndSettle();
 
     // 原型 renderHistoryDetail()：type==='listen' 走 bub-wrap + bubbleHTML，
@@ -331,8 +331,8 @@ void main() {
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
     // 面对面是双向对话：列表标题用双箭头，其余类型仍是单向箭头。
-    expect(find.text('面对面 · 中文⇄English'), findsOneWidget);
-    await tester.tap(find.text('面对面 · 中文⇄English').first);
+    expect(find.text('中文 ⇄ English'), findsOneWidget);
+    await tester.tap(find.text('面对面').first);
     await tester.pumpAndSettle();
 
     expect(find.byType(ChatBubble), findsNothing, reason: '面对面走 .face-row，不是气泡');

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../api/kunjingai_theme.dart';
 import '../../app/tokens.dart';
 import '../../engine/tts/tts_service.dart';
 import 'proto_icon.dart';
@@ -280,7 +281,9 @@ class _LangPill extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: _padH, vertical: 10),
           decoration: BoxDecoration(
             color: color.panel2,
-            border: Border.all(color: color.line),
+            border: KunjingAiTheme.config.value.faceMicBorder
+                ? Border.all(color: color.line)
+                : null,
             borderRadius: BorderRadius.circular(22),
           ),
           child: Row(
@@ -474,7 +477,11 @@ class SpeakCircle extends StatelessWidget {
       decoration: BoxDecoration(
         shape: BoxShape.circle,
         color: textOnly ? p.panel2 : p.accentSoft,
-        border: Border.all(color: textOnly ? p.line : p.accentLine),
+        border: textOnly
+            ? (KunjingAiTheme.config.value.faceMicBorder
+                ? Border.all(color: p.line)
+                : null)
+            : Border.all(color: p.accentLine),
       ),
       child: playing
           ? Center(child: SpeakingWaves(color: p.accent, height: iconSize))

@@ -8,6 +8,7 @@ import 'package:record/record.dart';
 import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
+import '../../core/audio_route.dart';
 import '../../core/device_port.dart';
 import '../../core/speak_action.dart';
 import '../../core/app_state.dart';
@@ -581,6 +582,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         srcLang: pair.$1,
         tgtLang: pair.$2,
         lines: [for (final b in _bubbles) HistoryLine(src: b.src, mt: b.mt)],
+        createdAt: now.millisecondsSinceEpoch,
       ),
     );
   }
@@ -1174,31 +1176,25 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     if (text.isEmpty || text == '—') return;
     // 仅文字语种跳过自动播报：字幕已经出来了，不必白等合成再静默失败。
     if (!canSpeakLang(lang)) return;
-    final st = AppScope.of(context);
-    if (st.deviceConnected) {
-      _speaker.submit(text, lang, tag);
-      return;
-    }
-    // 蓝牙没连着不代表没戴耳机：有线 / USB-C 耳机不在蓝牙体系里，要看系统当前
-    // 的音频输出路由。少这一步，有线耳机用户就会「接了耳机还是没有播报」。
-    unawaited(_speakIfWired(st.device, text, lang, tag));
+    unawaited(_speakIfHeadphones(AppScope.of(context).device, text, lang, tag));
   }
 
   /// 这一页麦克风常开、边录边播，外放会被同一台手机的麦克风录进下一句，
-  /// 所以只在「确实接了外接音频」时才念。判据交给宿主注入的 [DevicePort]：
+  /// 所以只在「确认接了耳机」时才自动念（[AudioRoute.hasHeadphones]）：
   ///
-  /// * 宿主没接端口（`device == null`，客户 App 的常态）——**照念**。
-  ///   不知道有没有耳机时，不念等于功能没了；串音是听感问题，静音是功能问题，
-  ///   这里选后者。
-  /// * 宿主接了端口 —— 按真实音频路由判：蓝牙、有线、USB-C 耳机都算，
-  ///   光看「蓝牙连着没有」会让有线耳机用户永远等不到播报。
-  Future<void> _speakIfWired(
+  /// * 宿主接了 [DevicePort] → 按宿主的 `hasExternalAudio()`（蓝牙 / 有线 / USB 都算）；
+  /// * 宿主没接端口（SDK 空壳 demo）→ 走 SDK 自带原生 `audioOut` 探测系统输出路由；
+  /// * 探测不可用 / 没接耳机 → **不念**，只上屏。
+  ///
+  /// 之前这里是「没注入端口就照念」的 fail-open，导致 SDK 没接耳机也会外放；
+  /// 现在改为缺省静音，宁可用户手动点喇叭也不自动外放。
+  Future<void> _speakIfHeadphones(
     DevicePort? device,
     String text,
     String lang,
     Object tag,
   ) async {
-    if (device != null && !await device.hasExternalAudio()) return;
+    if (!await AudioRoute.hasHeadphones(device: device)) return;
     if (!mounted) return;
     _speaker.submit(text, lang, tag);
   }

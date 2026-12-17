@@ -7,6 +7,7 @@ import '../engine/tts/tts_service.dart';
 import 'languages.dart';
 import '../features/shared/proto_dialogs.dart';
 import '../features/shared/proto_widgets.dart';
+import 'app_nav.dart';
 import 'app_state.dart';
 import 'l10n/app_strings.dart';
 
@@ -87,7 +88,9 @@ Future<TtsOutcome> speakText(
   if (state != null && missing != null) {
     final go = await _askPack(context);
     if (go && context.mounted) {
-      await Navigator.of(context).pushNamed(AppRoutes.resources);
+      // 走 AppNav 而不是 pushNamed：客户没配 onGenerateRoute 也能进资源页，
+      // 且享受二级页「从右往左进」的统一转场。
+      await AppNav.go(context, AppRoutes.resources);
     }
     return TtsOutcome.noModel;
   }

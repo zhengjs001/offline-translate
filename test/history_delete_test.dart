@@ -85,7 +85,7 @@ void main() {
     await pumpApp(tester, state);
     await pushNamed(tester, AppRoutes.history);
 
-    await tester.tap(find.text('文字翻译 · 中文→English').first);
+    await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
     expect(find.text('记录详情'), findsOneWidget);
     expect(trashIcon, findsOneWidget, reason: '详情页右上角要有删除入口');
@@ -110,7 +110,7 @@ void main() {
     expect(find.text('记录详情'), findsNothing, reason: '删完不能停在详情页');
     expect(state.history, isEmpty);
     expect(state.selectedHistory, isNull);
-    expect(find.text('文字翻译 · 中文→English'), findsNothing);
+    expect(find.text('文字翻译'), findsNothing);
     expect(find.text('暂无翻译记录'), findsOneWidget);
   });
 }

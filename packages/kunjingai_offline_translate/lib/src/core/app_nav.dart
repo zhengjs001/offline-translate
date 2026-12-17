@@ -64,6 +64,21 @@ class AppNav {
   /// 翻译类屏幕（原型 TRANSLATE，用于未保存确认）。
   static const translate = {AppRoutes.listen, AppRoutes.face, AppRoutes.camera, AppRoutes.text};
 
+  /// 走「从右往左进 / 返回从左往右退」转场的目标页（二/三级页面）。
+  ///
+  /// 首页（含底栏 Tab 平级切换）与 `replacement == true` 的替换（完成弹窗回首页、
+  /// 重置清栈）不在此列，继续用零时长 [InstantPageRoute] —— 否则切 Tab 也会
+  /// 像进入下一级页面。
+  static const slideTargets = {
+    AppRoutes.listen,
+    AppRoutes.face,
+    AppRoutes.text,
+    AppRoutes.camera,
+    AppRoutes.resources,
+    AppRoutes.history,
+    AppRoutes.historyDetail,
+  };
+
   /// 未保存内容注册：路由 → 是否有未保存内容。
   static final Map<String, bool Function()> _unsaved = {};
   /// 保存成功后通知页面清除未保存标记。
@@ -471,10 +486,10 @@ class AppNav {
       }
       return;
     }
-    final route = InstantPageRoute<void>(
-      page: page,
-      settings: RouteSettings(name: target),
-    );
+    final useSlide = !replacement && slideTargets.contains(target);
+    final route = useSlide
+        ? SlidePageRoute<void>(page: page, settings: RouteSettings(name: target))
+        : InstantPageRoute<void>(page: page, settings: RouteSettings(name: target));
     if (replacement) {
       await navigator.pushReplacement(route);
     } else {
@@ -485,6 +500,7 @@ class AppNav {
   /// 保存当前翻译页内容到历史（桩：按路由生成对应条目）。
   static void _saveCurrent(BuildContext context, AppState state, String route) {
     final now = _now();
+    final ts = DateTime.now().millisecondsSinceEpoch;
     switch (route) {
       case AppRoutes.text:
         state.addHistory(HistoryEntry(
@@ -494,6 +510,7 @@ class AppNav {
           src: '你好，很高兴认识你。',
           mt: 'Hello, nice to meet you.',
           key: 'text-$now',
+          createdAt: ts,
         ));
       case AppRoutes.listen:
         state.addHistory(HistoryEntry(
@@ -503,6 +520,7 @@ class AppNav {
           src: '你好，很高兴认识你',
           mt: 'Hello, nice to meet you.',
           key: 'listen-$now',
+          createdAt: ts,
         ));
       case AppRoutes.face:
         state.addHistory(HistoryEntry(
@@ -512,6 +530,7 @@ class AppNav {
           src: '你好，请问卫生间在哪里？',
           mt: 'Hello, where is the restroom?',
           key: 'face-$now',
+          createdAt: ts,
         ));
       case AppRoutes.camera:
         state.addHistory(HistoryEntry(
@@ -521,6 +540,7 @@ class AppNav {
           src: 'No Smoking',
           mt: '禁止吸烟',
           key: 'camera-$now',
+          createdAt: ts,
         ));
     }
   }

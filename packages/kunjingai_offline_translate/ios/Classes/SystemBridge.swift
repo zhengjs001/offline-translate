@@ -1,5 +1,6 @@
 import Flutter
 import Foundation
+import AVFoundation
 import Photos
 import SystemConfiguration
 import UIKit
@@ -81,6 +82,12 @@ public class SystemBridge: NSObject {
       DiagLog.Info("system.online -> \(ok)")
       result(ok)
 
+    /// 当前有没有接耳机 / 外接音频输出（自动播报门控，没接只上屏不出声）。
+    /// 读 `currentRoute.outputs`，同时看 `availableInputs`：录音会话（playAndRecord）
+    /// 下输出可能还报内置扬声器，但插着的有线/蓝牙耳机仍会出现在输入口里。
+    case "audioOut":
+      result(Self.hasHeadphones())
+
     /// 屏幕常亮（问题 F）。
     ///
     /// `isIdleTimerDisabled` 是 iOS 唯一的「别自动锁屏」开关，**不需要权限**。
@@ -151,6 +158,24 @@ public class SystemBridge: NSObject {
     default:
       result(FlutterMethodNotImplemented)
     }
+  }
+
+  // MARK: - 耳机 / 外接音频输出
+
+  private static func hasHeadphones() -> Bool {
+    let session = AVAudioSession.sharedInstance()
+    let headphonePorts: Set<AVAudioSession.Port> = [
+      .headphones, .headsetMic, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE,
+      .usbAudio, .hearingAid,
+    ]
+    if session.currentRoute.outputs.contains(where: { headphonePorts.contains($0.portType) }) {
+      return true
+    }
+    if let inputs = session.availableInputs,
+       inputs.contains(where: { headphonePorts.contains($0.portType) }) {
+      return true
+    }
+    return false
   }
 
   // MARK: - 内存

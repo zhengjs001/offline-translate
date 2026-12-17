@@ -43,7 +43,11 @@ class AppRouter {
       // 兜底也走首页：宿主收到未知路由时不该白屏
       _ => homePage(),
     };
-    return InstantPageRoute(page: page, settings: settings);
+    // 二/三级页面从右往左滑入、返回从左往右退（SDK 同一份 slideTargets 口径）；
+    // 首页 / 自己的壳页保持零时长瞬时切换，切 Tab 不像进下一级。
+    return AppNav.slideTargets.contains(settings.name)
+        ? SlidePageRoute(page: page, settings: settings)
+        : InstantPageRoute(page: page, settings: settings);
   }
 
   /// 首页 = SDK 的首页内容 + 本 App 的底栏。

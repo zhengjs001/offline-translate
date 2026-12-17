@@ -8,6 +8,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
 import android.media.MediaScannerConnection
 import android.net.ConnectivityManager
 import android.net.Network
@@ -426,6 +428,8 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
             "rxBytes" -> result.success(TrafficStats.getTotalRxBytes())
             "freeBytes" -> result.success(freeBytes())
             "online" -> result.success(isOnline())
+            // 当前有没有接耳机 / 外接音频输出：自动播报前问一次，没有耳机只上屏不出声。
+            "audioOut" -> result.success(hasExternalAudioOut())
             // 诊断日志（23 号问题 A 的取证手段）：安卓 release 包原本一行都留不下来，
             // 现场只能靠猜。写到外部私有目录，用户能直接拷出来发给我们。
             "appendDiagLog" -> {
@@ -462,6 +466,38 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
      * 「设备性能不足」—— 既慢（约 12s）又误导用户。
      * 用 PackageManager 直接查包名：纯系统 API，零依赖，毫秒级返回。
      */
+    /**
+     * 有没有外接音频输出（有线耳机 / USB 耳机 / 蓝牙耳机 / 助听器）。
+     *
+     * 自动播报门控：没接耳机就不念（外放会被同一台手机的麦克风录进下一句）。
+     * 只看当前输出设备，不改音频会话；蓝牙与否都要算上，否则有线用户永远拿不到播报。
+     */
+    private fun hasExternalAudioOut(): Boolean {
+        val am = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            ?: return false
+        val kinds = mutableSetOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET,
+            AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+            AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_HEARING_AID,
+        )
+        // 蓝牙 LE Audio 耳机（Android 12+）：只出现在新路由里，不补会漏判。
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            kinds.add(AudioDeviceInfo.TYPE_BLE_HEADSET)
+        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in kinds }
+            } else {
+                @Suppress("DEPRECATION")
+                am.isWiredHeadsetOn || am.isBluetoothA2dpOn || am.isBluetoothScoOn
+            }
+        }.getOrDefault(false)
+    }
+
     private fun hasGms(): Boolean = try {
         appContext.packageManager.getPackageInfo("com.google.android.gms", 0)
         true

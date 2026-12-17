@@ -41,6 +41,13 @@ class DemoApp extends StatelessWidget {
     return ValueListenableBuilder<DemoSkin>(
       valueListenable: currentSkin,
       builder: (context, skin, _) {
+        // 页面底必须显式写进宿主 Theme：SDK 页面是普通 Scaffold，底色走
+        // `Theme.of(context).scaffoldBackgroundColor`。只给 colorSchemeSeed 时
+        // Material 3 会按种子色给 surface 上色 —— awei 的黄种子把 #F4F5F7
+        // 染成了奶油黄 #FDF9ED，和客户稿的浅灰对不上。深色皮肤同理兜底。
+        final palBg = skin.config.palette?.bg;
+        final lightBg = palBg ?? const Color(0xFFF5F6F8); // 设计基线 lightBg
+        final darkBg = palBg ?? const Color(0xFF0B0C0E); // 设计基线 darkBg
         return MaterialApp(
           title: '离线翻译 SDK Demo',
           debugShowCheckedModeBanner: false,
@@ -51,10 +58,12 @@ class DemoApp extends StatelessWidget {
           theme: ThemeData(
             colorSchemeSeed: skin.accent,
             brightness: Brightness.light,
+            scaffoldBackgroundColor: lightBg,
           ),
           darkTheme: ThemeData(
             colorSchemeSeed: skin.accent,
             brightness: Brightness.dark,
+            scaffoldBackgroundColor: darkBg,
           ),
           // 界面文案要三个都给：只给 locale 会被解析回英文（默认
           // supportedLocales 只有 en_US），Material 自带控件也会是英文。
