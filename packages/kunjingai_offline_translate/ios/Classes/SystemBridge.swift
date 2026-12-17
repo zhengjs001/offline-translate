@@ -166,7 +166,7 @@ public class SystemBridge: NSObject {
     let session = AVAudioSession.sharedInstance()
     let headphonePorts: Set<AVAudioSession.Port> = [
       .headphones, .headsetMic, .bluetoothA2DP, .bluetoothHFP, .bluetoothLE,
-      .usbAudio, .hearingAid,
+      .usbAudio,
     ]
     if session.currentRoute.outputs.contains(where: { headphonePorts.contains($0.portType) }) {
       return true
