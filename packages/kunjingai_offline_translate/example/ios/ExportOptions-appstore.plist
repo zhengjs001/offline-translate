@@ -10,7 +10,7 @@
 	<string>__TEAM_ID__</string>
 	<key>provisioningProfiles</key>
 	<dict>
-		<key>com.kunjingai.sdkDemo</key>
+		<key>com.kunjingai.lysdkdemo2</key>
 		<string>__PROFILE_NAME__</string>
 	</dict>
 	<key>uploadSymbols</key>
