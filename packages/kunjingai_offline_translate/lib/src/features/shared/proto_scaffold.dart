@@ -59,79 +59,102 @@ class ProtoTopNav extends StatelessWidget {
     // minimal：留白改「状态栏高度 + 8」。normal 保持原型的固定 52。
     final padTop = minimal ? MediaQuery.paddingOf(context).top + 8 : Tokens.topnavPadTop;
 
+    void handleBack() {
+      final back = onBack;
+      if (back == null) {
+        // 出栈，不指回 /s-home：客户壳里那个路由根本不存在，
+        // 原来一点返回就是「Could not find a generator for route」。
+        AppNav.back(context, from: from);
+      } else {
+        // 页面自己负责导航与收尾，这里不能 await：手势回调是同步的，
+        // 真正的等待发生在 onBack 内部。
+        back();
+      }
+    }
+
+    // minimal 只留一根细箭头；normal 是原型那颗 32×32 的方块。
+    final backVisual = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: handleBack,
+      child: minimal
+          ? SizedBox(
+              width: 32,
+              height: 32,
+              child: ProtoIconWidget('back', size: 18, color: p.t2),
+            )
+          : Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                // 原型 L122：background:rgba(255,255,255,.05)
+                color: Tokens.white05,
+                border: KunjingAiTheme.config.value.faceMicBorder
+                    ? Border.all(color: p.line)
+                    : null,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: ProtoIconWidget('back', size: 18, color: p.t2),
+            ),
+    );
+
     return Container(
-      padding: EdgeInsets.only(
-        top: padTop,
-        left: Tokens.topnavPadH,
-        right: Tokens.topnavPadH,
-        bottom: Tokens.topnavPadBottom,
-      ),
       decoration: minimal
           ? const BoxDecoration(color: Colors.transparent)
           : BoxDecoration(color: p.panel, border: Border(bottom: BorderSide(color: p.line))),
-      child: Row(
+      child: Stack(
         children: [
-          GestureDetector(
-            // 命中区就是这颗 32×32 的方块本身（实测 Flutter 对整块都命中，
-            // 不是只有中间那 18px 箭头）。**方块外侧还有 16pt 左留白 + 52pt 顶留白**，
-            // 点在那片留白里（比如屏幕最左上角）不会有任何反应 —— 这是原型
-            // `.topnav` 的几何，不是 bug；要改就动 padding，别只改这里。
-            onTap: () {
-              final back = onBack;
-              if (back == null) {
-                // 出栈，不指回 /s-home：客户壳里那个路由根本不存在，
-                // 原来一点返回就是「Could not find a generator for route」。
-                AppNav.back(context, from: from);
-              } else {
-                // 页面自己负责导航与收尾，这里不能 await：手势回调是同步的，
-                // 真正的等待发生在 onBack 内部。
-                back();
-              }
-            },
-            // minimal 只留一根细箭头；normal 是原型那颗 32×32 的方块。
-            child: minimal
-                ? SizedBox(
-                    width: 32,
-                    height: 32,
-                    child: ProtoIconWidget('back', size: 18, color: p.t2),
-                  )
-                : Container(
-                    width: 32,
-                    height: 32,
-                    decoration: BoxDecoration(
-                      // 原型 L122：background:rgba(255,255,255,.05)
-                      color: Tokens.white05,
-                      border: KunjingAiTheme.config.value.faceMicBorder
-                          ? Border.all(color: p.line)
-                          : null,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: ProtoIconWidget('back', size: 18, color: p.t2),
-                  ),
-          ),
-          const SizedBox(width: 10),
-          Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
-          // 无条件 Spacer：没有右侧内容时它只占住剩余宽度的空白，
-          // 视觉与原来自动靠左一致；有内容时才把内容顶到右端。
-          const Spacer(),
-          if (showConnBadge) ...[
-            ProtoIconWidget('bluetooth', size: 16, color: p.t3),
-            const SizedBox(width: 6),
-            Container(
-              width: 7,
-              height: 7,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                // 原型 `.dot-off{background:#8B9099}` 是**写死的字面色**，不是
-                // `var(--t2)` —— 浅色主题下它也保持这个灰（核对过高保真原型 L319）。
-                // 所以这里跟主题无关，客户的色板也不该改它。
-                color: connected ? Tokens.ok : const Color(0xFF8B9099),
-              ),
+          // 返回键的 48×48 触控热区：左/上各向外扩 8，仍落在顶栏自己的留白内，
+          // 不挡标题（标题从 x=58 起，热区到 x=56 为止），也不改视觉尺寸。
+          // 放在视觉内容下层：点箭头本身由方块承接，点外侧留白才落到这层。
+          Positioned(
+            left: Tokens.topnavPadH - 8,
+            top: padTop - 8,
+            width: 48,
+            height: 48,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: handleBack,
+              child: const SizedBox.expand(),
             ),
-            const SizedBox(width: 6),
-            Text(connected ? context.t('conn.on') : context.t('conn.off'), style: TextStyle(fontSize: 11, color: connected ? p.t2 : p.t3)),
-          ],
-          ?trailing,
+          ),
+          Padding(
+            padding: EdgeInsets.only(
+              top: padTop,
+              left: Tokens.topnavPadH,
+              right: Tokens.topnavPadH,
+              bottom: Tokens.topnavPadBottom,
+            ),
+            child: Row(
+              children: [
+                // 视觉仍是 32×32，外侧 16px 留白不参与这部分命中；
+                // 同层 Positioned 的 48×48 透明层会把热区补到留白里。
+                backVisual,
+                const SizedBox(width: 10),
+                Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
+                // 无条件 Spacer：没有右侧内容时它只占住剩余宽度的空白，
+                // 视觉与原来自动靠左一致；有内容时才把内容顶到右端。
+                const Spacer(),
+                if (showConnBadge) ...[
+                  ProtoIconWidget('bluetooth', size: 16, color: p.t3),
+                  const SizedBox(width: 6),
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      // 原型 `.dot-off{background:#8B9099}` 是**写死的字面色**，不是
+                      // `var(--t2)` —— 浅色主题下它也保持这个灰（核对过高保真原型 L319）。
+                      // 所以这里跟主题无关，客户的色板也不该改它。
+                      color: connected ? Tokens.ok : const Color(0xFF8B9099),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(connected ? context.t('conn.on') : context.t('conn.off'), style: TextStyle(fontSize: 11, color: connected ? p.t2 : p.t3)),
+                ],
+                ?trailing,
+              ],
+            ),
+          ),
         ],
       ),
     );
