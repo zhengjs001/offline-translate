@@ -106,6 +106,20 @@ void main() {
       expect(OnnxAsrEngine.debugIsHotwordEcho('译了么、同传听译、面对面'), isTrue);
     });
 
+    test('12-17 用户截图：同声听译变体的词表复读也要拦住', () {
+      const echo = '译了么、同声听译、面对面、';
+      expect(OnnxAsrEngine.debugIsHotwordEcho(echo), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('译了'), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial('译了么、同声'), isTrue);
+      expect(OnnxAsrEngine.debugIsHotwordEchoPartial(echo), isTrue);
+      // 正常句只提到变体热词，不能误伤
+      expect(OnnxAsrEngine.debugIsHotwordEcho('我在用同声听译功能。'), isFalse);
+      expect(
+        OnnxAsrEngine.debugIsHotwordEchoPartial('我在用同声听译功能。'),
+        isFalse,
+      );
+    });
+
     test('流式 partial 复读：刚露头两个热词就压住（09:20 屏幕出现词表 bug）', () {
       // 复读截断常见的形状（一句里连续多个热词/带「热词：」前缀/带语气词）
       expect(OnnxAsrEngine.debugIsHotwordEchoPartial('热词：译了么'), isTrue);

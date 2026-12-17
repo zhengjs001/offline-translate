@@ -685,6 +685,7 @@ class OnnxAsrEngine {
   static const List<String> _hotwordWords = <String>[
     '译了么',
     '同传听译',
+    '同声听译', // 12-17 用户截图：模型把词表读成「同声听译」，旧表漏这个变体
     '面对面',
     '翻译',
     '会议',
@@ -801,7 +802,33 @@ class OnnxAsrEngine {
       if (text.contains(w)) hit++;
     }
     if (hit >= 6) return true;
-    return _containsHotwordChain(_hotwordNorm(text), 3);
+    final n = _hotwordNorm(text);
+    return _containsHotwordChain(n, 3) || _coversHotwordChain(n, 3);
+  }
+
+  /// 整句几乎全由热词拼成（允许词表用词的不同变体/顺序）→ 词表复读。
+  ///
+  /// 12-17 用户实测截图「译了么、同声听译、面对面、」：按词表顺序的 3 连
+  /// 判据里「同传听译」和「同声听译」不是同一个词，3 连拼不上，整句漏过。
+  /// 这里改成从头贪心吃任意热词，要求**整句被吃完**且至少 3 个词——
+  /// 正常句「我在用同声听译功能」开头就不是热词，「翻译会议记录」吃到一半
+  /// 剩「记录」吃不完，都不会误伤。
+  static bool _coversHotwordChain(String n, int minWords) {
+    var i = 0;
+    var count = 0;
+    while (i < n.length) {
+      String? hit;
+      for (final w in _hotwordWords) {
+        final nw = _hotwordNorm(w);
+        if (nw.isNotEmpty && n.startsWith(nw, i)) {
+          if (hit == null || nw.length > hit.length) hit = nw;
+        }
+      }
+      if (hit == null) return false;
+      i += hit.length;
+      count++;
+    }
+    return count >= minWords;
   }
 
   /// 复读的**流式**判据（09:20 截图 bug：用户没说热词，屏幕上却出现
