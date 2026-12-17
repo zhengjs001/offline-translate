@@ -92,15 +92,19 @@ class _ListenRecordBarState extends State<ListenRecordBar>
     duration: ListenControl.ringPeriod,
   );
 
-  /// 系统开了「减少动画」时只画静态环，不转也不呼吸。
-  bool _reduceMotion = false;
-
+  /// 加载环**不受系统「减少动画」影响**（12-17 Legend 实测）。
+  ///
+  /// Legend 的开发者选项把三种动画缩放全设成 0，Flutter 的
+  /// `MediaQuery.disableAnimations` 因此为 true；之前据此停掉扫描环，
+  /// 用户看到的是「模型加载中…」下面一个完全不动的圈，以为卡死；K80 的
+  /// 缩放是 1，同一个包就正常转。加载指示器是「还在干活」的信号，不是
+  /// 装饰动画，这里刻意保持转，避免把系统设置误读成 App 卡死。
   bool get _showRing => widget.loading && !widget.saving;
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    // 首帧也要启动环：`_syncTicker` 原本只由这里和 didUpdateWidget 触发。
     _syncTicker();
   }
 
@@ -111,7 +115,7 @@ class _ListenRecordBarState extends State<ListenRecordBar>
   }
 
   void _syncTicker() {
-    if (_showRing && !_reduceMotion) {
+    if (_showRing) {
       if (!_ring.isAnimating) _ring.repeat();
       return;
     }
@@ -222,7 +226,7 @@ class _ListenRecordBarState extends State<ListenRecordBar>
                     ),
                     // 三角比话筒视觉上小一圈，单独放大到 30 才和另外两个图标等重。
                     child: Center(
-                      child: _showRing && !_reduceMotion
+                      child: _showRing
                           // 只让图标跟着呼吸；按钮本体不重建。
                           ? AnimatedBuilder(
                               animation: _ring,

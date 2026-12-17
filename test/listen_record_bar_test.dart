@@ -206,11 +206,11 @@ void main() {
       expect(find.byKey(ListenRecordBar.ringKey), findsNothing);
     });
 
-    testWidgets('开了「减少动画」只画静态环，不跑无限动画', (tester) async {
+    testWidgets('系统关动画时扫描环仍转，避免误认为卡死（12-17 Legend）', (tester) async {
       await pumpBar(tester, loading: true, reduceMotion: true);
       expect(find.byKey(ListenRecordBar.ringKey), findsOneWidget);
-      // 同上：真的在 repeat 的话这里会超时。
-      await tester.pumpAndSettle();
+      // Legend 把三种动画缩放全设成 0，disableAnimations=true；加载环仍必须转。
+      expect(tester.hasRunningAnimations, isTrue);
     });
   });
 }
