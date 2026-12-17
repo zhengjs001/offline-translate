@@ -1,6 +1,6 @@
 Pod::Spec.new do |s|
   s.name             = 'kunjingai_offline_translate'
-  s.version          = '0.1.1'
+  s.version          = '0.1.3'
   s.summary          = 'Kunjing AI offline translation SDK (ASR / TTS / MT).'
   s.description      = <<-DESC
 离线翻译 SDK：同传听译、面对面翻译、文字翻译、拍照翻译。

@@ -100,3 +100,30 @@ aapt2 dump xmltree --file AndroidManifest.xml build/app/outputs/flutter-apk/app-
 那四行 `packaging { … }` 注释掉再 build —— 交付说明里两个数都写了，别只报小的那个。
 
 开了之后 `.so` 压缩进 APK、安装时解压：**APK 变小、安装后占用略增**。谈客户要讲清利弊。
+
+## iOS demo（0.1.3 起随包交付）
+
+`example/ios/` 是同一份空壳客户工程的 iOS 版本：同样只有 `path:` 依赖 + 同一份
+`lib/main.dart`，用来证明「零配置集成」在 iOS 也成立，不是只给 Android 看的截图。
+
+**只能在 macOS + Xcode 上编译**（Windows 只负责生成/随包交付这些文件）：
+
+```bash
+cd packages/kunjingai_offline_translate/example
+flutter pub get
+cd ios
+pod install --repo-update
+cd ..
+flutter build ios --release --no-codesign
+# 真机跑：open ios/Runner.xcworkspace → 选 Team / 设备 → Run
+```
+
+注意：
+
+- 最低系统 **iOS 16.0**（SDK podspec 的 `s.platform`），`project.pbxproj` 与 Podfile 已对齐。
+- `Info.plist` 已配麦克风 / 相机 / 相册用途说明与 `ITSAppUsesNonExemptEncryption=false`，
+  避免 TestFlight 上传被 `ITMS-90683` 打回。
+- `ios/Podfile` 里的 **Copy MLKit OCR models** 构建阶段不能删：它把五个 OCR bundle
+  ditto 到 App 主包根，删了拍照翻译会在运行期 `Invalid model path.` 秒退。
+- iOS 语音两屏自 0.1.2 起可用（`voiceSupported == true`，录音走 `record_darwin`、
+  中文 TTS 走 Kokoro），但**真机全量验收未完成**，可演示、不要写成已全机型验证。
