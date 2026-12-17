@@ -1,0 +1,126 @@
+name: Build SDK Demo IPA
+
+# SDK 交付包里的 example/ 空壳客户工程（com.kunjingai.sdkDemo）。
+# 只做 appstore + TestFlight；签名用独立的 SDK_DEMO_APPLE_PROFILE_* Secrets，
+# 不碰主 App（com.kunjing.yileme）的签名配置。
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  DEMO_DIR: packages/kunjingai_offline_translate/example
+  EXPORT_METHOD: appstore
+  UPLOAD_TESTFLIGHT: 'true'
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: 'latest-stable'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.5'
+          channel: stable
+          cache: true
+
+      - name: Install CocoaPods
+        run: gem install cocoapods --no-document
+
+      - name: Flutter pub get
+        working-directory: ${{ env.DEMO_DIR }}
+        run: flutter pub get
+
+      - name: Import signing materials (cert + SDK Demo profile)
+        working-directory: ${{ env.DEMO_DIR }}
+        env:
+          APPLE_CERT_P12_BASE64: ${{ secrets.APPLE_CERT_P12_BASE64 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_PROFILE_BASE64: ${{ secrets.SDK_DEMO_APPLE_PROFILE_BASE64 }}
+          APPLE_PROFILE_NAME: ${{ secrets.SDK_DEMO_APPLE_PROFILE_NAME }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          EXPORT_METHOD: appstore
+        run: bash "$GITHUB_WORKSPACE/ios/ci_sign.sh"
+
+      - name: CocoaPods install
+        working-directory: ${{ env.DEMO_DIR }}/ios
+        run: pod install --repo-update
+
+      - name: Reset Swift Package Manager caches
+        run: |
+          rm -rf "$HOME/Library/Caches/org.swift.swiftpm"
+          rm -rf "$HOME/Library/Developer/Xcode/DerivedData"
+
+      - name: Build IPA
+        working-directory: ${{ env.DEMO_DIR }}
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          BUILD_NO=$(sed -n 's/^version:.*+\([0-9]\{1,\}\)$/\1/p' pubspec.yaml | head -1)
+          if [ -z "$BUILD_NO" ]; then
+            echo "::error::example/pubspec.yaml 缺少 +build 号"
+            exit 1
+          fi
+          echo "==> SDK Demo 构建号: $BUILD_NO"
+          flutter build ipa --release \
+            --export-options-plist=ios/ExportOptions.plist \
+            --build-number=$BUILD_NO
+
+      - name: Verify OCR model bundle in IPA
+        working-directory: ${{ env.DEMO_DIR }}
+        run: |
+          set -euo pipefail
+          IPA=$(find build/ios/ipa -name '*.ipa' | head -1)
+          echo "==> $IPA"
+          if unzip -l "$IPA" | grep -q 'Payload/Runner.app/LatinOCRResources.bundle/'; then
+            echo "OK: LatinOCRResources.bundle 在 App 主包根"
+          else
+            echo "::error::OCR 模型不在主包根，拍照翻译会崩"
+            exit 1
+          fi
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sdk-demo-ipa-${{ github.run_number }}
+          path: ${{ env.DEMO_DIR }}/build/ios/ipa/*.ipa
+          retention-days: 90
+
+      - name: Upload to TestFlight
+        working-directory: ${{ env.DEMO_DIR }}
+        env:
+          ASC_API_KEY_BASE64: ${{ secrets.ASC_API_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          set -euo pipefail
+          KEY_DIR="$HOME/.appstoreconnect/private_keys"
+          KEY_FILE="$KEY_DIR/AuthKey_${ASC_KEY_ID}.p8"
+          mkdir -p "$KEY_DIR"
+          python3 -c 'import base64,os,sys; sys.stdout.buffer.write(base64.b64decode(os.environ["ASC_API_KEY_BASE64"]))' > "$KEY_FILE"
+          chmod 600 "$KEY_FILE"
+          IPA_PATH=$(find build/ios/ipa -name '*.ipa' | head -1)
+          echo "==> Uploading SDK Demo to TestFlight: $IPA_PATH"
+          set +e
+          xcrun altool --upload-app --type ios -f "$IPA_PATH" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --verbose 2>&1 \
+            | tee "$RUNNER_TEMP/altool.log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          if grep -qE "UPLOAD FAILED|Validation failed|STATE_ERROR" "$RUNNER_TEMP/altool.log"; then
+            echo "::error::altool 报告上传失败"
+            grep -E "ERROR|Validation failed|Invalid bundle" "$RUNNER_TEMP/altool.log" | tail -6
+            exit 1
+          fi
+          if [ "$rc" -ne 0 ]; then exit "$rc"; fi
+          echo "==> 上传请求已提交，到 ASC → TestFlight 查看处理状态"
