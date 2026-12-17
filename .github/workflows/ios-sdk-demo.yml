@@ -20,7 +20,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:/n          ref: feature/sdk-extract
+        with:
+          ref: feature/sdk-extract
 
       - name: Select latest Xcode
         uses: maxim-lobanov/setup-xcode@v1
