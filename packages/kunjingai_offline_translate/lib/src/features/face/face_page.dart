@@ -1111,7 +1111,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
   Widget _overlay({required Palette p}) {
     final text = _draftText;
     final hasText = text.isNotEmpty;
-    final borderOn = KunjingAiTheme.config.value.faceMicBorder;
+    final borderOn = KunjingAiTheme.config.value.hairlineBorder;
     return Container(
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
       decoration: BoxDecoration(
@@ -1318,7 +1318,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
                     color: p.card,
-                    border: KunjingAiTheme.config.value.faceMicBorder
+                    border: KunjingAiTheme.config.value.hairlineBorder
                         ? Border.all(color: p.line)
                         : null,
                     borderRadius: BorderRadius.circular(16),
@@ -1424,7 +1424,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     final disabled = _thinking && !on;
     // awei 这类无描边卡片风格：两枚大按钮不画 1px 描边（配置只在选用时开，
     // 默认仍与设计基线逐像素一致）。
-    final borderOn = KunjingAiTheme.config.value.faceMicBorder;
+    final borderOn = KunjingAiTheme.config.value.hairlineBorder;
     return GestureDetector(
       onTap: disabled ? null : () => _onMicTap(side),
       child: Opacity(

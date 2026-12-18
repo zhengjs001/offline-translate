@@ -3,9 +3,22 @@ import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 
 /// 几套「客户外观」样本 —— **demo 附加件，不是 SDK 的 API**。
 ///
-/// 每套就是一份 `KunjingAiConfig` 常量：主色 + 7 个色板值 + 顶栏形态。
+/// 每套就是一份 `KunjingAiConfig` 常量：主色 + 10 个色板值 + 顶栏形态 + 常规描边开关。
+/// **每套的色板 10 个字段都显式写全**（客户照抄不用猜派生值）。
 /// 客户接入时抄自己那一套即可；这里写成常量而不是取色面板，是因为
 /// 「客户到底长什么样」是已知量，不该让人现场拖滑块去猜。
+///
+/// `KunjingAiConfig` 全部参数（皮肤没写的 = SDK 默认，下面逐套都有注明）：
+///   · `brand.accent`     主色（按钮 / 选中态 / 进度条 / 强调文字）
+///   · `brand.fontScale`  字号刻度（默认 1.0）
+///   · `brand.brightness` 强制深浅色（默认 null = 跟随系统）
+///   · `grid`             首页六宫格布局（默认 2 列 / 卡高 99.5 / 间距 14 / 圆角 22）
+///   · `palette`          色板 10 色：bg 页面底、card 卡片面、elevated 弹窗/抽屉/浮层、
+///                        fill 胶囊/输入框/译文区填充底、line 描边与分隔线、
+///                        t1/t2/t3 主/次/弱文字、primaryBg/primaryFg 弹窗右侧主按钮
+///                        与历史左滑删除胶囊的底色/字色
+///   · `chrome.topNav`    顶栏形态（normal 自绘带返回方块 / minimal 透明仅细箭头 / none 不画顶栏）
+///   · `hairlineBorder`   常规 1px 细描边总开关（默认 true）
 ///
 /// 之所以要有这个文件：SDK 默认是译了么的浅色绿，客户（VUB、追豆）都是
 /// 纯黑界面，awei 是浅灰底 + 明黄按钮 —— 不给样本，谈外观时只能靠嘴描述
@@ -41,6 +54,14 @@ const demoSkins = <DemoSkin>[
   DemoSkin(
     name: 'SDK 默认',
     note: '译了么基线：浅色、2 列、SDK 自己画顶栏（什么都不配的样子）',
+    // 一个参数都不传 = 全部走 SDK 默认，具体是：
+    //   · brand.accent 默认 #2AA88F（译了么绿）、fontScale 1.0、brightness null（跟随系统）
+    //   · grid 默认 2 列 / 卡高 99.5 / 间距 14 / 圆角 22
+    //   · palette 默认基线 10 色（浅色）：bg #F5F6F8、card #FFFFFF、elevated #EEF0F3、
+    //     fill #EEF0F3、line #E4E7EC、t1 #1A1D21、t2 #5B616B、t3 #8A9099、
+    //     primaryBg #2AA88F、primaryFg #FFFFFF（深色系统下自动换暗色基线）
+    //   · chrome.topNav 默认 normal（SDK 自绘顶栏，带返回方块与底边）
+    //   · hairlineBorder 默认 true（全站常规 1px 细描边都画）
     config: KunjingAiConfig(),
     dark: false,
   ),
@@ -49,20 +70,27 @@ const demoSkins = <DemoSkin>[
     note: '纯黑底 + iOS 蓝，没有分隔线，顶栏只留一根细箭头',
     config: KunjingAiConfig(
       brand: KunjingAiBrand(
-        accent: Color(0xFF0A84FF),
-        brightness: Brightness.dark,
+        accent: Color(0xFF0A84FF), // 主色：iOS 蓝
+        brightness: Brightness.dark, // 强制深色（不跟随系统）
+        // fontScale 未传 = 默认 1.0（不缩放字号）
       ),
-      // 只给 5 个值：elevated 由 card 提亮 6% 派生，line2 跟 line 同色，
-      // panel / panel2 由 bg 派生 —— 客户不需要知道这一层。
+      // grid 未传 = 默认 2 列 / 卡高 99.5 / 间距 14 / 圆角 22
+      // VUB 没单独定的色 = SDK 派生默认值，这里按实际值补齐写全（外观与派生一致）。
       palette: KunjingAiPalette(
-        bg: Color(0xFF000000),
-        card: Color(0xFF1C1C1E),
-        line: Color(0x00000000),
-        t1: Color(0xFFFFFFFF),
-        t2: Color(0xFF8E8E93),
-        t3: Color(0xFF48484A),
+        bg: Color(0xFF000000), // 页面底色：纯黑（滚动区同色）
+        card: Color(0xFF1C1C1E), // 卡片面：历史 / 首页格 / 气泡 / 资源包等
+        elevated: Color(0xFF2A2A2C), // 弹窗 / 抽屉 / 浮层（原派生：card 提亮 6%）
+        fill: Color(0xFF141414), // 胶囊 / 输入框 / 译文区填充底（原派生：bg 提亮 8%）
+        line: Color(0x00000000), // 无描边、无分隔线（line2 跟同色）
+        t1: Color(0xFFFFFFFF), // 主文字
+        t2: Color(0xFF8E8E93), // 次级文字：译文、时间戳、说明、未选中态
+        t3: Color(0xFF48484A), // 占位符、禁用态、弱提示
+        primaryBg: Color(0xFF0A84FF), // 弹窗右侧主按钮 + 历史左滑删除胶囊底色（默认跟随主色）
+        primaryFg: Color(0xFFFFFFFF), // 弹窗右侧主按钮文字 + 左滑删除垃圾桶图标色（默认白字）
       ),
+      // 顶栏用 minimal：透明底 + 细箭头 + 无分隔线（不画返回方块与底边）
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),
+      // hairlineBorder 未传 = 默认 true；line 是透明色所以这些描边实际不可见
     ),
     dark: true,
   ),
@@ -71,25 +99,33 @@ const demoSkins = <DemoSkin>[
     note: '纯黑底 + 浅钢蓝，弹窗比卡片亮一档（elevated 单独给）',
     config: KunjingAiConfig(
       brand: KunjingAiBrand(
-        accent: Color(0xFF68A6C5),
-        brightness: Brightness.dark,
+        accent: Color(0xFF68A6C5), // 主色：浅钢蓝
+        brightness: Brightness.dark, // 强制深色（不跟随系统）
+        // fontScale 未传 = 默认 1.0（不缩放字号）
       ),
+      // grid 未传 = 默认 2 列 / 卡高 99.5 / 间距 14 / 圆角 22
+      // 色板 10 个字段写全；追豆没单独定的色按 SDK 派生默认值补齐（外观与派生一致）。
       palette: KunjingAiPalette(
-        bg: Color(0xFF000000),// 页面底色、滚动区背景
-        card: Color(0xFF191A1D),// 卡片、面板、输入框底
+        bg: Color(0xFF000000), // 页面底色、滚动区背景：纯黑
+        card: Color(0xFF191A1D), // 卡片面：历史 / 首页格 / 气泡 / 资源包等
         // 追豆的底部抽屉 / 弹窗比卡片亮一档，正是 elevated 存在的理由：
-        // 不给它时按 card 派生，纯黑页面上抽屉会「黑的贴黑」。
-        elevated: Color(0xFF202024), // 弹窗 / 底部抽屉 / 浮层（不传 = 按 card 提亮 6% 派生）
-        line: Color(0x00000000),// 描边与分隔线（深色客户常给 Colors.transparent）
-        t1: Color(0xFFFFFFFF),// 主文字
-        t2: Color(0xFFA4A4A6),// 次级文字：译文、时间戳、说明、未选中态
+        // 不给它时按 card 提亮 6% 派生（#2A2A2C），纯黑页面上抽屉会「黑的贴黑」。
+        elevated: Color(0xFF202024), // 弹窗 / 底部抽屉 / 浮层
+        fill: Color(0xFF141414), // 胶囊 / 输入框 / 译文区填充底（原派生：bg 提亮 8%）
+        line: Color(0x00000000), // 无描边、无分隔线（line2 跟同色）
+        t1: Color(0xFFFFFFFF), // 主文字
+        t2: Color(0xFFA4A4A6), // 次级文字：译文、时间戳、说明、未选中态
         t3: Color(0xFF6E6E70), // 占位符、禁用态、弱提示
+        primaryBg: Color(0xFF68A6C5), // 弹窗右侧主按钮 + 历史左滑删除胶囊底色（默认跟随主色）
+        primaryFg: Color(0xFF111111), // 弹窗右侧主按钮文字 + 左滑删除垃圾桶图标色 = 深字（白字对比度 2.76 < 2.8，不达标）
       ),
+      // 顶栏用 minimal：透明底 + 细箭头 + 无分隔线（不画返回方块与底边）
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),
+      // hairlineBorder 未传 = 默认 true；line 是透明色所以这些描边实际不可见
     ),
     dark: true,
   ),
-  // 参考 awei ai 登录页稿配色：浅灰底、白输入框/卡片、明黄主按钮 + 黑字。
+  // 参考 awei ai 登录页稿配色：浅灰底、白卡片、浅黄灰填充的输入框/胶囊、明黄主按钮 + 黑字。
   // 黄色很亮，`Palette.onAccent` 的对比度判据（白字 < 2.8）会自动选深字，
   // 不用也不该另外写死「按钮文字颜色」。
   DemoSkin(
@@ -97,21 +133,47 @@ const demoSkins = <DemoSkin>[
     note: '浅灰底 + 明黄按钮黑字，白卡片/输入框（参考登录页稿）',
     config: KunjingAiConfig(
       brand: KunjingAiBrand(
-        accent: Color(0xFFFFF100),
-        brightness: Brightness.light,
+        accent: Color(0xFFFFF100), // 主色：明黄（取自稿子 #FFF100）；按钮前景由 onAccent 对比度判据选黑字
+        brightness: Brightness.light, // 强制浅色（不跟随系统）
+        // fontScale 未传 = 默认 1.0（不缩放字号）
       ),
+      // grid 未传 = 默认 2 列 / 卡高 99.5 / 间距 14 / 圆角 22
+      // 色板 10 个字段写全；补出的 elevated 是原派生值（card 白提亮 6% = 仍是白）。
       palette: KunjingAiPalette(
         bg: Color(0xFFF4F5F7), // 页面底色：浅灰（取自稿子 #F4F5F7）
-        card: Color(0xFFFFFFFF), // 卡片 / 输入框 / 次要按钮：白
+        card: Color(0xFFFFFFFF), // 卡片面：白（历史 / 首页格 / 面对面气泡与浮层 / 资源包等）
+        elevated: Color(0xFFFFFFFF), // 弹窗 / 抽屉 / 浮层（原派生：card 提亮 6%）
         fill: Color(0xFFEDEDE3), // 胶囊 / 输入框 / 译文区填充底（稿子 #EDEDE3）
-        line: Color(0xFFE3E5E9), // 很淡的分隔线
+        // 描边 / 分隔线出现在：
+        //   · 弹窗（ProtoDialog）：弹窗卡片描边、次按钮描边、选项列表行间分隔线、语种弹窗与搜索框描边
+        //   · 首页：蓝牙 hero 卡与 38×38 图标圈描边、六宫格卡片描边
+        //   · 资源包页：资源卡片 / 格子 / 次按钮描边
+        //   · 历史页：记录卡内 Divider、多选删除栏顶边、顶栏底边；历史详情：标签 pill、内容卡、气泡、拍照对照图边框
+        //   · 通用：区块标题右侧横线（SecHeader）、译文气泡（ChatBubble）描边
+        //   · 拍译页：取景框与次按钮描边；自检页：卡片、行分隔线、次按钮描边
+        // awei 已关 hairlineBorder 且顶栏用 minimal：面对面麦克风 / 录音浮层 / 气泡、语种胶囊、无音频态播放圆钮、
+        // 文字页输入框与次按钮、normal 顶栏返回方块这些地方不画。
+        // 显式给 line 时 line2 自动跟同色（虚线标签 _DashedTag、自检页次按钮等）。
+        line: Color(0xFFE3E5E9),
         t1: Color(0xFF1A1A1A), // 主文字：近黑
         t2: Color(0xFF6B6E76), // 次级文字
         t3: Color(0xFFA0A3AA), // 占位符
+        // 弹窗主按钮（右侧按钮）与历史记录左滑删除胶囊共用这一组色：
+        //   · 所有 ProtoDialog 弹窗的右侧主按钮（okText，全 App 弹窗）：
+        //       「是否保存记录？」→保存、「确定要删除这条数据吗？」→删除、「全部下载完成」→知道了、
+        //       「翻译模型未就绪」→去资源包、进页拦截弹窗→去资源包、「翻译模型已升级」→去下载、
+        //       「相机权限未开启」→去设置、「需要下载语音包」→去下载
+        //     （弹窗左侧次按钮 / 遮罩 / 右上角 X / 选项行不在这里）
+        //   · 历史记录列表左滑露出的删除胶囊（底色 primaryBg、垃圾桶图标 primaryFg）
+        primaryBg: Color(0xFF111111),
+        primaryFg: Color(0xFFFFF100),
       ),
-      // 面对面底部两枚大按钮不要描边（awei 稿是白卡片 + 浅灰底，无边框）
-      faceMicBorder: false,
-      // 头部统一用页面背景色：用既有 minimal 顶栏（透明底 + 细箭头 + 无分隔线）
+      // 关掉「常规 1px 描边」总开关（awei 稿是白卡片 + 浅灰底，无边框）。
+      // 不只面对面两枚大按钮：还包括录音浮层卡片、对话气泡、语种栏两枚语种胶囊
+      // （语言列表）、无音频态播放圆钮、文字翻译输入/输出框与次按钮、normal 顶栏返回方块。
+      // 完整清单见 KunjingAiConfig.hairlineBorder 的文档注释。
+      hairlineBorder: false,
+      // 头部统一用页面背景色：用既有 minimal 顶栏（透明底 + 细箭头 + 无分隔线，不画返回方块与底边）
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),
     ),
     dark: false,
@@ -128,7 +190,7 @@ final ValueNotifier<DemoSkin> currentSkin =
 /// 换肤：**整体替换**，不是 `configure()` 叠加。
 ///
 /// `configure()` 内部是 `copyWith`，而 `copyWith` 的 null 语义是「沿用上一次」——
-/// 从 VUB 切回「SDK 默认」时，上一套的 7 个色板会原样残留，界面还是黑的。
+/// 从 VUB 切回「SDK 默认」时，上一套的 10 个色板会原样残留，界面还是黑的。
 /// 切皮肤必须走 `KunjingAiTheme.apply` 全量替换。
 void useSkin(DemoSkin skin) {
   KunjingAiTheme.apply(skin.config);

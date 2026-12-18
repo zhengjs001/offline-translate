@@ -281,7 +281,7 @@ class _LangPill extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: _padH, vertical: 10),
           decoration: BoxDecoration(
             color: color.panel2,
-            border: KunjingAiTheme.config.value.faceMicBorder
+            border: KunjingAiTheme.config.value.hairlineBorder
                 ? Border.all(color: color.line)
                 : null,
             borderRadius: BorderRadius.circular(22),
@@ -478,7 +478,7 @@ class SpeakCircle extends StatelessWidget {
         shape: BoxShape.circle,
         color: textOnly ? p.panel2 : p.accentSoft,
         border: textOnly
-            ? (KunjingAiTheme.config.value.faceMicBorder
+            ? (KunjingAiTheme.config.value.hairlineBorder
                 ? Border.all(color: p.line)
                 : null)
             : Border.all(color: p.accentLine),

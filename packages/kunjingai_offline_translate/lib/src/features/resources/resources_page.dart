@@ -347,8 +347,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
       ),
       child: Text(
         context.t(b),
-        // 原型 .cell span：`color:var(--ink2)` = #2b2f36，不是正文主色 t1。
-        style: const TextStyle(fontSize: 13.5, height: 1.4, fontWeight: FontWeight.w700, letterSpacing: 0.2, color: Color(0xFF2B2F36)),
+        // 原硬编码 #2b2f36 在追豆等深色皮肤下与卡片同色、完全看不见；
+        // 改走色板主文字 t1（浅色下仍是近黑，深色下自动变白）。
+        style: TextStyle(fontSize: 13.5, height: 1.4, fontWeight: FontWeight.w700, letterSpacing: 0.2, color: p.t1),
         textAlign: TextAlign.center,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -535,10 +536,10 @@ class _ResourcesPageState extends State<ResourcesPage> {
           onTap: () => _verifyPkg(id),
         ),
         const Spacer(),
-        // 原型 .used：`font-size:12px; color:#5f6368`，普通字重。
+        // 原型 .used 是 #5f6368，硬编码在深色皮肤下看不见 → 改走次级字色 t2。
         Text(
           context.t('res.usedMB', {'n': '$usedMb'}),
-          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: Color(0xFF5F6368)),
+          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: p.t2),
         ),
         const SizedBox(width: 10), // 原型 .actions.installed .used margin-right:10px
         _Btn(
@@ -623,8 +624,11 @@ class _Btn extends StatelessWidget {
               ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6)
               : const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            color: primary ? p.accent : (proto ? const Color(0xFFF7F8F9) : p.t3.withValues(alpha: 0.06)),
-            border: primary ? null : Border.all(color: proto ? const Color(0xFFE2E5E9) : p.line),
+            // 次按钮底色原来硬编码 #F7F8F9/#E2E5E9/#3A3F45（白底黑字），
+            // 追豆等深色皮肤下面片发白违和且不统一；统一走色板：
+            // panel2 填充 + line 描边 + t1 文字（awei 的 fill=#EDEDE3 也落在这里）。
+            color: primary ? p.accent : (proto ? p.panel2 : p.t3.withValues(alpha: 0.06)),
+            border: primary ? null : Border.all(color: p.line),
             borderRadius: BorderRadius.circular(proto ? 8 : 10),
           ),
           child: Row(
@@ -640,7 +644,7 @@ class _Btn extends StatelessWidget {
                   fontSize: 12,
                   fontWeight: proto ? FontWeight.w400 : FontWeight.w600,
                   letterSpacing: 0.24,
-                  color: primary ? p.onAccent : (proto ? const Color(0xFF3A3F45) : p.t1),
+                  color: primary ? p.onAccent : p.t1,
                 ),
               ),
             ],

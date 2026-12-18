@@ -8,9 +8,11 @@ import 'proto_icon.dart';
 /// W4 共享弹窗，1:1 对齐 高保真原型.html 的 .dlg-mask / .sheet-mask 体系。
 /// 文案与原型 I18N.zh 逐字一致。
 
-/// 原型 .dlg-mask / .dlg：图标 + 标题 + 说明 + 按钮。
+/// 原型 .dlg-mask / .dlg：标题 + 说明 + 按钮，右上角 X 关闭。
+/// 产品要求所有弹窗统一去掉顶部图标（icon 参数保留兼容旧调用，不再渲染）。
 /// icon / subtitle / cancelText 均可省略（清缓存只有标题+双按钮，全部完成只有单按钮）。
 class ProtoDialog extends StatelessWidget {
+  /// 旧版顶部图标；产品要求所有弹窗去掉图标后不再渲染，仅保留字段兼容调用方。
   final String? icon;
   final String title;
   final String? subtitle;
@@ -21,12 +23,6 @@ class ProtoDialog extends StatelessWidget {
   final VoidCallback onOk;
   /// 遮罩点击：默认走 onCancel；保存确认传出 pop(null) 表示放弃离开。
   final VoidCallback? onMaskTap;
-
-  /// 破坏性操作（删除之类）：图标底与主按钮换成 danger 色。
-  ///
-  /// 不能靠文案区分 —— 「删除」和「保存」在同一个绿色按钮上，用户很容易
-  /// 手快点过去，而这一下是不可恢复的。
-  final bool danger;
 
   const ProtoDialog({
     super.key,
@@ -39,7 +35,6 @@ class ProtoDialog extends StatelessWidget {
     this.onCancel,
     required this.onOk,
     this.onMaskTap,
-    this.danger = false,
   });
 
   @override
@@ -56,45 +51,72 @@ class ProtoDialog extends StatelessWidget {
           onTap: () {},
           child: Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
             decoration: BoxDecoration(
               color: p.elevated,
               border: Border.all(color: p.line),
               borderRadius: BorderRadius.circular(22),
             ),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
+            child: Stack(
               children: [
-                if (icon != null) ...[
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: danger
-                          ? Tokens.danger.withValues(alpha: 0.12)
-                          : p.accentSoft,
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    child: ProtoIconWidget(icon!, size: 22, color: danger ? Tokens.danger : p.accent),
-                  ),
-                  const SizedBox(height: 14),
-                ],
-                Text(title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 6),
-                  Text(subtitle!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.6, color: p.t2)),
-                ],
-                // 没有副标题时（保存确认），标题和按钮之间要留够呼吸：
-                // 原来 6 太挤，看起来像按钮粘在标题上。
-                SizedBox(height: subtitle == null ? 14 : 18),
-                Row(
-                  children: [
-                    if (showCancel) ...[
-                      Expanded(child: _DlgBtn(label: cancelText ?? context.t('commonCancel'), primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
-                      const SizedBox(width: 10),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      // 产品要求：所有弹窗去掉顶部图标，右上角加 X 关闭。
+                      // 标题两侧留出 X 的宽度，短标题居中不被压到一边。
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 22),
+                        child: Text(
+                          title,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1),
+                        ),
+                      ),
+                      if (subtitle != null) ...[
+                        const SizedBox(height: 6),
+                        Text(subtitle!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.6, color: p.t2)),
+                      ],
+                      // 没有副标题时（保存确认），标题和按钮之间要留够呼吸：
+                      // 原来 6 太挤，看起来像按钮粘在标题上。
+                      SizedBox(height: subtitle == null ? 14 : 18),
+                      Row(
+                        children: [
+                          if (showCancel) ...[
+                            Expanded(child: _DlgBtn(label: cancelText ?? context.t('commonCancel'), primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
+                            const SizedBox(width: 10),
+                          ],
+                          Expanded(child: _DlgBtn(label: okText, primary: true, p: p, onTap: onOk)),
+                        ],
+                      ),
                     ],
-                    Expanded(child: _DlgBtn(label: okText, primary: true, danger: danger, p: p, onTap: onOk)),
-                  ],
+                  ),
+                ),
+                Positioned(
+                  top: 4,
+                  right: 4,
+                  child: Semantics(
+                    button: true,
+                    label: context.t('commonClose'),
+                    child: GestureDetector(
+                      key: const Key('proto-dialog-close'),
+                      behavior: HitTestBehavior.opaque,
+                      onTap: onCancel ?? () => Navigator.of(context).pop(),
+                      child: SizedBox(
+                        width: 40,
+                        height: 40,
+                        child: Center(
+                          // 截图：X 落在浅色圆形底上（panel2/fill），图标用次级字色。
+                          child: Container(
+                            width: 26,
+                            height: 26,
+                            decoration: BoxDecoration(color: p.panel2, shape: BoxShape.circle),
+                            child: Center(child: ProtoIconWidget('x', size: 14, color: p.t2)),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -108,23 +130,27 @@ class ProtoDialog extends StatelessWidget {
 class _DlgBtn extends StatelessWidget {
   final String label;
   final bool primary;
-  final bool danger;
   final Palette p;
   final VoidCallback onTap;
-  const _DlgBtn({required this.label, required this.primary, this.danger = false, required this.p, required this.onTap});
+  const _DlgBtn({required this.label, required this.primary, required this.p, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
+    // 所有弹窗（含删除）的右侧主按钮统一走色板 primaryBg/primaryFg
+    // （默认 accent/onAccent，追豆蓝底黑字、awei 黑底黄字）。
+    // 次按钮底用 panel2（awei 的 fill=#EDEDE3 → 米灰取消键）。
+    final bg = primary ? p.primaryBg : p.panel2;
+    final fg = primary ? p.primaryFg : p.t1;
     return GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 18),
         decoration: BoxDecoration(
-          color: primary ? (danger ? Tokens.danger : p.accent) : p.t3.withValues(alpha: 0.06),
+          color: bg,
           border: primary ? null : Border.all(color: p.line),
           borderRadius: BorderRadius.circular(14),
         ),
-        child: Center(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: primary ? p.onAccent : p.t1))),
+        child: Center(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: fg))),
       ),
     );
   }
@@ -426,7 +452,7 @@ Future<Language?> showLangPicker(
 /// 未保存确认：true=保存，false=不保存，null=放弃离开。
 ///
 /// 不写副标题：用户实测那句「当前有未保存的翻译内容…」纯属复述标题，
-/// 弹窗上多两行小字只会让人多读一遍。标题「保存本次翻译？」已经把事说清了。
+/// 弹窗上多两行小字只会让人多读一遍。标题「是否保存记录？」已经把事说清了。
 Future<bool?> showSaveConfirm(BuildContext context) {
   return showDialog<bool>(
     context: context,
@@ -448,10 +474,12 @@ Future<bool?> showSaveConfirm(BuildContext context) {
   );
 }
 
-/// 删除一条历史记录的二次确认。
+/// 删除历史记录的二次确认。
 ///
-/// 返回 true 才真删；点遮罩 / 取消都返回 false（不给 null，调用方少判断一次）。
-/// 删除不可撤销，所以主按钮走 danger 色，和「保存」那种绿色按钮区分开。
+/// 视觉与「是否保存记录？」「确定要离开吗？」等返回/离开弹窗完全一致：
+/// 同一套 [ProtoDialog]（标题 + 取消/主按钮 + 右上角 X），右侧按钮走
+/// primaryBg/primaryFg（追豆蓝底黑字、awei 黑底黄字）。
+/// 返回 true 才真删；点遮罩 / 取消 / X 都返回 false。
 Future<bool> showDeleteHistoryDialog(BuildContext context) async {
   final ok = await showDialog<bool>(
     context: context,
@@ -461,7 +489,6 @@ Future<bool> showDeleteHistoryDialog(BuildContext context) async {
       color: Colors.transparent,
       child: ProtoDialog(
         icon: 'trash',
-        danger: true,
         title: ctx.t('hist.deleteTitle'),
         okText: ctx.t('hist.delete'),
         onMaskTap: () => Navigator.of(context).pop(false),

@@ -249,7 +249,7 @@ class _TextPageState extends State<TextPage> {
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: p.panel2,
-                          border: KunjingAiTheme.config.value.faceMicBorder
+                          border: KunjingAiTheme.config.value.hairlineBorder
                               ? Border.all(color: p.line)
                               : null,
                           borderRadius: BorderRadius.circular(18),
@@ -292,7 +292,7 @@ class _TextPageState extends State<TextPage> {
                         padding: const EdgeInsets.all(14),
                         decoration: BoxDecoration(
                           color: p.panel2,
-                          border: KunjingAiTheme.config.value.faceMicBorder
+                          border: KunjingAiTheme.config.value.hairlineBorder
                               ? Border.all(color: p.line)
                               : null,
                           borderRadius: BorderRadius.circular(18),
@@ -414,7 +414,7 @@ class _SmallBtn extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
         decoration: BoxDecoration(
           color: primary ? p.accent : Tokens.white06,
-          border: primary || !KunjingAiTheme.config.value.faceMicBorder
+          border: primary || !KunjingAiTheme.config.value.hairlineBorder
               ? null
               : Border.all(color: p.line2),
           borderRadius: BorderRadius.circular(10),

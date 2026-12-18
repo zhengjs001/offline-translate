@@ -150,7 +150,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     // 未保存判据 1:1 对齐原型：`hasUnsaved()` 对 camera 只判 `camShot===true`，
     // **不参考 camSaved**。所以点过「保存图片」之后再返回，仍然要弹
-    // 「保存本次翻译？」—— 之前写成 `_shot && !_saved` 就把它吞掉了，
+    // 「是否保存记录？」—— 之前写成 `_shot && !_saved` 就把它吞掉了，
     // 表现为「保存后返回没有任何提示」。
     AppNav.registerUnsaved(
       AppRoutes.camera,

@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import '../../api/kunjingai_config.dart';
+import '../../api/kunjingai_theme.dart';
 import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
@@ -7,6 +9,7 @@ import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/languages.dart';
 import '../../core/screen_awake.dart';
+import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
@@ -15,7 +18,12 @@ import '../shared/proto_scaffold.dart';
 /// 默认主题用「白卡片 + 浅灰底」的分层卡片模式（参考图 2）：
 /// 每张卡片自上而下是标题/时间、语种对、摘要原文、分隔线、图标 + 句数。
 /// 首屏为空态（原型 historyItems=[]），保存翻译后写入列表。
-class HistoryPage extends StatelessWidget {
+///
+/// 删除入口有两套，都在列表里：
+/// * 单条：卡片左滑露出黑色胶囊删除按钮 → 点按钮 → 二次确认。
+/// * 批量：长按卡片进入多选（顶栏「全选 / 已选择N项 / 完成」，底部删除栏）。
+/// 详情页不再提供删除。
+class HistoryPage extends StatefulWidget {
   const HistoryPage({super.key});
 
   static String _iconFor(String type) => switch (type) {
@@ -111,81 +119,529 @@ class HistoryPage extends StatelessWidget {
   }
 
   @override
+  State<HistoryPage> createState() => _HistoryPageState();
+}
+
+class _HistoryPageState extends State<HistoryPage> {
+  /// 左滑展开的那一条（同一时间只允许一张展开）。
+  String? _openKey;
+
+  /// 多选模式与已选中的记录 key。
+  bool _selecting = false;
+  final Set<String> _selected = {};
+
+  void _closeSwipe() {
+    if (_openKey != null) setState(() => _openKey = null);
+  }
+
+  void _enterSelect(HistoryEntry e) {
+    setState(() {
+      _selecting = true;
+      _openKey = null;
+      _selected
+        ..clear()
+        ..add(e.key);
+    });
+  }
+
+  void _exitSelect() {
+    if (!_selecting && _selected.isEmpty) return;
+    setState(() {
+      _selecting = false;
+      _selected.clear();
+    });
+  }
+
+  void _toggle(HistoryEntry e) {
+    setState(() {
+      if (!_selected.remove(e.key)) _selected.add(e.key);
+    });
+  }
+
+  void _toggleAll(List<HistoryEntry> all) {
+    final keys = all.map((e) => e.key).toSet();
+    setState(() {
+      if (keys.isNotEmpty && _selected.containsAll(keys)) {
+        _selected.clear();
+      } else {
+        _selected
+          ..clear()
+          ..addAll(keys);
+      }
+    });
+  }
+
+  /// 二次确认后删除 [keys] 对应的记录；删除完成自动收起左滑并退出多选。
+  Future<void> _confirmDelete(Set<String> keys) async {
+    if (keys.isEmpty) return;
+    final state = AppScope.of(context);
+    final ok = await showDeleteHistoryDialog(context);
+    if (!mounted) return;
+    if (!ok) {
+      // 取消：留在多选模式（若来自左滑则把卡片收回）。
+      if (!_selecting) setState(() => _openKey = null);
+      return;
+    }
+    for (final k in keys) {
+      state.removeHistory(k);
+    }
+    if (!mounted) return;
+    setState(() {
+      _openKey = null;
+      _selecting = false;
+      _selected.clear();
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
     final state = AppScope.of(context);
     final isEn = AppStrings.of(context).isEn;
-    // 问题 F：本页常亮。这里是 StatelessWidget，用 ScreenAwakeKeeper 这层壳
-    // 顶替 initState / dispose 的 hold-release，布局完全不变（壳原样返回 child）。
+    // 问题 F：本页常亮。用 ScreenAwakeKeeper 这层壳顶替
+    // initState / dispose 的 hold-release，布局完全不变（壳原样返回 child）。
     return ScreenAwakeKeeper(
       child: AnimatedBuilder(
-      animation: state,
-      builder: (context, _) {
-        // 每行把**记录本身**一起带着走：原来 onTap 用 `state.history[i]` 再取一次，
-        // 而展示用的是 `rows[i]`，两处索引各取一遍。现在 settle 在同一份快照上，
-        // 不会出现「点 A 进了 B」。
-        final rows = state.history.map((e) {
-          final pair = pairOf(e);
-          final arrow = e.type == '面对面' ? faceArrow : oneWayArrow;
-          final langs =
-              '${Languages.label(pair.$1, isEn: isEn)} $arrow ${Languages.label(pair.$2, isEn: isEn)}';
-          return (
-            entry: e,
-            icon: _iconFor(e.type),
-            title: localizeHistory(e.type, context),
-            langs: langs,
-            preview: previewOf(e),
-            time: timeLabel(e),
-            count: countLabel(e, context),
-          );
-        }).toList();
-        return Scaffold(
-          // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
-          body: SafeArea(top: false,
-            child: Column(
-              children: [
-                ProtoTopNav(title: context.t('hist.title'), from: AppRoutes.history),
-                Expanded(
-                  child: rows.isEmpty
-                      // 原型 .empty-tip{padding:48px 20px} + .body 左右 18：贴顶不居中
-                      ? Padding(
-                          padding: const EdgeInsets.fromLTRB(38, 48, 38, 0),
-                          child: Align(
-                            alignment: Alignment.topCenter,
-                            child: Text(
-                              context.t('hist.empty'),
-                              textAlign: TextAlign.center,
-                              style: TextStyle(fontSize: 13, color: p.t3),
+        animation: state,
+        builder: (context, _) {
+          // 每行把**记录本身**一起带着走：原来 onTap 用 `state.history[i]` 再取一次，
+          // 而展示用的是 `rows[i]`，两处索引各取一遍。现在 settle 在同一份快照上，
+          // 不会出现「点 A 进了 B」。
+          final rows = state.history.map((e) {
+            final pair = HistoryPage.pairOf(e);
+            final arrow =
+                e.type == '面对面' ? HistoryPage.faceArrow : HistoryPage.oneWayArrow;
+            final langs =
+                '${Languages.label(pair.$1, isEn: isEn)} $arrow ${Languages.label(pair.$2, isEn: isEn)}';
+            return (
+              entry: e,
+              icon: HistoryPage._iconFor(e.type),
+              title: HistoryPage.localizeHistory(e.type, context),
+              langs: langs,
+              preview: HistoryPage.previewOf(e),
+              time: HistoryPage.timeLabel(e),
+              count: HistoryPage.countLabel(e, context),
+            );
+          }).toList();
+
+          // 已选集合只认当前还存在的记录（外部改动删掉了也能自愈）。
+          final existingKeys = rows.map((r) => r.entry.key).toSet();
+          final selectedKeys = _selected.where(existingKeys.contains).toSet();
+          final selectedCount = selectedKeys.length;
+          final allSelected = rows.isNotEmpty && selectedCount == rows.length;
+
+          final Widget body = Scaffold(
+            // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
+            body: SafeArea(
+              top: false,
+              child: Column(
+                children: [
+                  if (_selecting)
+                    _SelectTopNav(
+                      title: context.t('hist.selectedCount', {'n': '$selectedCount'}),
+                      allSelected: allSelected,
+                      onToggleAll: () => _toggleAll(rows.map((r) => r.entry).toList()),
+                      onDone: _exitSelect,
+                    )
+                  else
+                    ProtoTopNav(title: context.t('hist.title'), from: AppRoutes.history),
+                  Expanded(
+                    child: rows.isEmpty
+                        // 原型 .empty-tip{padding:48px 20px} + .body 左右 18：贴顶不居中
+                        ? Padding(
+                            padding: const EdgeInsets.fromLTRB(38, 48, 38, 0),
+                            child: Align(
+                              alignment: Alignment.topCenter,
+                              child: Text(
+                                context.t('hist.empty'),
+                                textAlign: TextAlign.center,
+                                style: TextStyle(fontSize: 13, color: p.t3),
+                              ),
+                            ),
+                          )
+                        : NotificationListener<ScrollNotification>(
+                            // 列表一滚就收回左滑展开的那张，避免滚动时按钮跟着跑。
+                            onNotification: (n) {
+                              if (_openKey != null && n is ScrollStartNotification) {
+                                _closeSwipe();
+                              }
+                              return false;
+                            },
+                            child: ListView.separated(
+                              padding: EdgeInsets.fromLTRB(
+                                14,
+                                14,
+                                14,
+                                MediaQuery.paddingOf(context).bottom + 28,
+                              ),
+                              itemCount: rows.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 10),
+                              itemBuilder: (_, i) {
+                                final row = rows[i];
+                                final entry = row.entry;
+                                final selected = selectedKeys.contains(entry.key);
+                                return _SwipeableRecord(
+                                  key: ValueKey(entry.key),
+                                  open: _openKey == entry.key,
+                                  // 多选模式下禁用左滑，避免两种删除入口混在一起。
+                                  swipeEnabled: !_selecting,
+                                  onOpenChanged: (open) {
+                                    if (open) {
+                                      setState(() => _openKey = entry.key);
+                                    } else if (_openKey == entry.key) {
+                                      setState(() => _openKey = null);
+                                    }
+                                  },
+                                  onDeleteTap: () => _confirmDelete({entry.key}),
+                                  onTap: () {
+                                    if (_selecting) {
+                                      _toggle(entry);
+                                      return;
+                                    }
+                                    // 有卡片展开时：点哪里都只是收起，不跳详情。
+                                    if (_openKey != null) {
+                                      _closeSwipe();
+                                      return;
+                                    }
+                                    state.selectHistory(entry);
+                                    AppNav.go(context, AppRoutes.historyDetail);
+                                  },
+                                  onLongPress:
+                                      _selecting ? null : () => _enterSelect(entry),
+                                  child: _RecordCard(
+                                    item: row,
+                                    p: p,
+                                    selecting: _selecting,
+                                    selected: selected,
+                                  ),
+                                );
+                              },
                             ),
                           ),
-                        )
-                      : ListView.separated(
-                          padding: EdgeInsets.fromLTRB(
-                            14,
-                            14,
-                            14,
-                            MediaQuery.paddingOf(context).bottom + 28,
-                          ),
-                          itemCount: rows.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 10),
-                          itemBuilder: (_, i) {
-                            final row = rows[i];
-                            return _RecordCard(
-                              item: row,
-                              p: p,
-                              onTap: () {
-                                state.selectHistory(row.entry);
-                                AppNav.go(context, AppRoutes.historyDetail);
-                              },
-                            );
-                          },
-                        ),
-                ),
-              ],
+                  ),
+                  if (_selecting)
+                    _SelectDeleteBar(
+                      enabled: selectedCount > 0,
+                      onTap: () => _confirmDelete(selectedKeys),
+                    ),
+                ],
+              ),
             ),
-          ),
+          );
+
+          // 多选模式下系统返回先退出多选、留在列表页；再按才离开页面。
+          return PopScope(
+            canPop: !_selecting,
+            onPopInvokedWithResult: (didPop, _) {
+              if (!didPop && _selecting) _exitSelect();
+            },
+            child: body,
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// 左滑容器：卡片向左平移露出右侧黑色胶囊删除按钮；一次只有一张展开。
+class _SwipeableRecord extends StatefulWidget {
+  final bool open;
+  final bool swipeEnabled;
+  final ValueChanged<bool> onOpenChanged;
+  final VoidCallback onDeleteTap;
+  final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final Widget child;
+
+  const _SwipeableRecord({
+    super.key,
+    required this.open,
+    required this.swipeEnabled,
+    required this.onOpenChanged,
+    required this.onDeleteTap,
+    required this.onTap,
+    required this.onLongPress,
+    required this.child,
+  });
+
+  @override
+  State<_SwipeableRecord> createState() => _SwipeableRecordState();
+}
+
+class _SwipeableRecordState extends State<_SwipeableRecord>
+    with SingleTickerProviderStateMixin {
+  /// 露出的删除区宽度（按钮 44 + 左右各 6）。
+  static const double _reveal = 56;
+
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 180),
+  );
+  bool _dragging = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _c.value = widget.open ? 1 : 0;
+  }
+
+  @override
+  void didUpdateWidget(covariant _SwipeableRecord old) {
+    super.didUpdateWidget(old);
+    if (old.open != widget.open && !_dragging) {
+      if (widget.open) {
+        _c.animateTo(1, curve: Curves.easeOut);
+      } else {
+        _c.animateTo(0, curve: Curves.easeOut);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  void _onDragStart(DragStartDetails _) => _dragging = true;
+
+  void _onDragUpdate(DragUpdateDetails d) {
+    _c.value = (_c.value - d.delta.dx / _reveal).clamp(0.0, 1.0);
+  }
+
+  void _settle(double velocityX) {
+    _dragging = false;
+    final open = velocityX < -250
+        ? true
+        : (velocityX > 250 ? false : _c.value >= 0.5);
+    if (open) {
+      _c.animateTo(1, curve: Curves.easeOut);
+    } else {
+      _c.animateTo(0, curve: Curves.easeOut);
+    }
+    widget.onOpenChanged(open);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _c,
+      builder: (context, _) {
+        final v = _c.value;
+        final p = Tokens.of(context);
+        return Stack(
+          // 卡片往左移出自身边界 56px，默认 hardEdge 会把左侧裁掉一条。
+          clipBehavior: Clip.none,
+          children: [
+            if (v > 0.001)
+              Positioned(
+                top: 0,
+                bottom: 0,
+                right: 0,
+                width: _reveal,
+                child: LayoutBuilder(
+                  builder: (context, c) {
+                    // 高度与卡片完全一致（截图要求），底色/图标与弹窗里的删除按钮同款：
+                    // 皮肤主色底（p.accent）+ onAccent 图标。
+                    return Align(
+                      alignment: Alignment.centerRight,
+                      child: Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: Semantics(
+                          button: true,
+                          label: context.t('hist.delete'),
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: widget.onDeleteTap,
+                            child: Container(
+                              key: const Key('hist-swipe-delete'),
+                              width: 44,
+                              height: c.maxHeight,
+                              // 底色/图标跟随弹窗右侧主按钮（primaryBg/primaryFg）：
+                              // awei 黑底黄图标、追豆蓝底黑图标、默认与 VUB 主色底白图标。
+                              decoration: BoxDecoration(
+                                color: p.primaryBg,
+                                borderRadius: BorderRadius.circular(22),
+                              ),
+                              child: Center(
+                                child: ProtoIconWidget('trash', size: 20, color: p.primaryFg),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            Transform.translate(
+              offset: Offset(-_reveal * v, 0),
+              child: GestureDetector(
+                // 必须显式 opaque：默认 deferToChild 只认子节点真正占据的矩形，
+                // 卡片内边距与留白处点不动。
+                behavior: HitTestBehavior.opaque,
+                onTap: widget.onTap,
+                onLongPress: widget.onLongPress,
+                onHorizontalDragStart: widget.swipeEnabled ? _onDragStart : null,
+                onHorizontalDragUpdate: widget.swipeEnabled ? _onDragUpdate : null,
+                onHorizontalDragEnd: widget.swipeEnabled
+                    ? (d) => _settle(d.velocity.pixelsPerSecond.dx)
+                    : null,
+                onHorizontalDragCancel:
+                    widget.swipeEnabled ? () => _settle(0) : null,
+                child: widget.child,
+              ),
+            ),
+          ],
         );
       },
+    );
+  }
+}
+
+/// 多选模式顶栏：左「全选/取消全选」、中「已选择N项」、右「完成」。
+class _SelectTopNav extends StatelessWidget {
+  final String title;
+  final bool allSelected;
+  final VoidCallback onToggleAll;
+  final VoidCallback onDone;
+
+  const _SelectTopNav({
+    required this.title,
+    required this.allSelected,
+    required this.onToggleAll,
+    required this.onDone,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Tokens.of(context);
+    final mode = KunjingAiTheme.config.value.chrome.topNav;
+    // 与 ProtoTopNav 同一套顶部留白规则。
+    final padTop = mode == KunjingAiTopNav.minimal || mode == KunjingAiTopNav.none
+        ? MediaQuery.paddingOf(context).top + 8
+        : Tokens.topnavPadTop;
+    final showBg = mode != KunjingAiTopNav.minimal;
+    return Container(
+      decoration: showBg
+          ? BoxDecoration(
+              color: p.panel,
+              border: Border(bottom: BorderSide(color: p.line)),
+            )
+          : null,
+      padding: EdgeInsets.only(
+        top: padTop,
+        left: Tokens.topnavPadH - 4,
+        right: Tokens.topnavPadH - 4,
+        bottom: Tokens.topnavPadBottom,
+      ),
+      child: SizedBox(
+        height: 32,
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            Align(
+              alignment: Alignment.centerLeft,
+              child: _TopTextButton(
+                label: context.t(allSelected ? 'hist.unselectAll' : 'hist.selectAll'),
+                color: p.t2,
+                onTap: onToggleAll,
+              ),
+            ),
+            Text(
+              title,
+              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1),
+            ),
+            Align(
+              alignment: Alignment.centerRight,
+              child: _TopTextButton(
+                label: context.t('hist.done'),
+                color: p.t1,
+                bold: true,
+                onTap: onDone,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TopTextButton extends StatelessWidget {
+  final String label;
+  final Color color;
+  final bool bold;
+  final VoidCallback onTap;
+  const _TopTextButton({
+    required this.label,
+    required this.color,
+    this.bold = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 14,
+            fontWeight: bold ? FontWeight.w600 : FontWeight.w500,
+            color: color,
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// 多选模式底部删除栏：未选中任何项时置灰不可点。
+class _SelectDeleteBar extends StatelessWidget {
+  final bool enabled;
+  final VoidCallback onTap;
+  const _SelectDeleteBar({required this.enabled, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Tokens.of(context);
+    final fg = enabled ? p.t1 : p.t3.withValues(alpha: 0.45);
+    return Container(
+      key: const Key('hist-delete-bar'),
+      decoration: BoxDecoration(
+        color: p.panel,
+        border: Border(top: BorderSide(color: p.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: enabled ? onTap : null,
+          child: SizedBox(
+            height: 56,
+            child: Center(
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ProtoIconWidget('trash', size: 20, color: fg),
+                  const SizedBox(width: 8),
+                  Text(
+                    context.t('hist.delete'),
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: fg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -204,81 +660,117 @@ class _RecordCard extends StatelessWidget {
     String count,
   }) item;
   final Palette p;
-  final VoidCallback onTap;
-  const _RecordCard({required this.item, required this.p, required this.onTap});
+
+  /// 多选模式：左侧显示圆形勾选框。
+  final bool selecting;
+  final bool selected;
+
+  const _RecordCard({
+    required this.item,
+    required this.p,
+    this.selecting = false,
+    this.selected = false,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
-      // 必须显式 opaque：默认 deferToChild 只认子节点真正占据的矩形，
-      // 卡片内边距与留白处点不动。
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-        decoration: BoxDecoration(
-          color: p.card,
-          borderRadius: BorderRadius.circular(18),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x0F000000),
-              blurRadius: 14,
-              offset: Offset(0, 3),
+    final content = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.t1,
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text(
+              item.time,
+              style: TextStyle(fontSize: 12, color: p.t3),
             ),
           ],
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        const SizedBox(height: 3),
+        Text(
+          item.langs,
+          style: TextStyle(fontSize: 12, color: p.t2),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          item.preview,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(fontSize: 13.5, height: 1.35, color: p.t1),
+        ),
+        const SizedBox(height: 10),
+        Divider(height: 1, thickness: 1, color: p.line),
+        const SizedBox(height: 8),
+        Row(
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    item.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 15.5,
-                      fontWeight: FontWeight.w700,
-                      color: p.t1,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 10),
-                Text(
-                  item.time,
-                  style: TextStyle(fontSize: 12, color: p.t3),
-                ),
-              ],
-            ),
-            const SizedBox(height: 3),
+            ProtoIconWidget(item.icon, size: 15, color: p.t2),
+            const SizedBox(width: 6),
             Text(
-              item.langs,
+              item.count,
               style: TextStyle(fontSize: 12, color: p.t2),
             ),
-            const SizedBox(height: 10),
-            Text(
-              item.preview,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13.5, height: 1.35, color: p.t1),
-            ),
-            const SizedBox(height: 10),
-            Divider(height: 1, thickness: 1, color: p.line),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                ProtoIconWidget(item.icon, size: 15, color: p.t2),
-                const SizedBox(width: 6),
-                Text(
-                  item.count,
-                  style: TextStyle(fontSize: 12, color: p.t2),
-                ),
-              ],
-            ),
           ],
         ),
+      ],
+    );
+
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+      decoration: BoxDecoration(
+        color: p.card,
+        borderRadius: BorderRadius.circular(18),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0F000000),
+            blurRadius: 14,
+            offset: Offset(0, 3),
+          ),
+        ],
       ),
+      child: selecting
+          ? Row(
+              children: [
+                _SelectDot(selected: selected, p: p),
+                const SizedBox(width: 12),
+                Expanded(child: content),
+              ],
+            )
+          : content,
+    );
+  }
+}
+
+/// 多选勾选圆点：选中 = 主色实心圆 + 白色对勾；未选 = 灰色空心圆。
+class _SelectDot extends StatelessWidget {
+  final bool selected;
+  final Palette p;
+  const _SelectDot({required this.selected, required this.p});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 22,
+      height: 22,
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: selected ? p.accent : Colors.transparent,
+        border: Border.all(color: selected ? p.accent : p.t3, width: 1.6),
+      ),
+      child: selected
+          ? Center(child: ProtoIconWidget('check', size: 13, color: p.onAccent))
+          : null,
     );
   }
 }

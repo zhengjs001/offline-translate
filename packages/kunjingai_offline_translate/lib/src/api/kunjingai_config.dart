@@ -120,7 +120,7 @@ class KunjingAiConfig {
     this.grid = const KunjingAiGrid(),
     this.palette,
     this.chrome = const KunjingAiChrome(),
-    this.faceMicBorder = true,
+    this.hairlineBorder = true,
   });
 
   final KunjingAiBrand brand;
@@ -134,26 +134,42 @@ class KunjingAiConfig {
   /// 顶栏形态。默认 [KunjingAiTopNav.normal]（SDK 自己画顶栏）。
   final KunjingAiChrome chrome;
 
-  /// 常规 1px 描边开关（面对面麦克风键、聊天气泡、文字翻译输入/输出框、语种胶囊、次按钮、顶栏返回方块）。
+  /// 「常规 1px 细描边」总开关（默认 `true` = 设计基线）。
   ///
-  /// 默认 `true`（设计基线有 `line` / `line2` 描边）；客户界面是「白卡片 + 浅灰底」
-  /// 且卡片本身不画线时（如 awei ai），传 `false` 去掉这些静态描边 ——
-  /// 不动 [KunjingAiPalette.line] 本身，分隔线、选中态（accentLine）与弹窗等其它区域照旧。
-  final bool faceMicBorder;
+  /// 传 `false` 去掉下列 **9 处** 的 `line` / `line2` 静态描边 —— 适用于客户界面是
+  /// 「白卡片 + 浅灰底」、卡片本身不画线时（如 awei ai）：
+  ///
+  ///   1. 面对面底部两枚大麦克风按钮 —— `face/face_page.dart` `_micBtn`
+  ///   2. 面对面录音浮层卡片 —— `face/face_page.dart` `_overlay`
+  ///   3. 面对面对话气泡卡片 —— `face/face_page.dart` 气泡 `Container`
+  ///   4. 语种栏的两枚语种胶囊（语言列表 / 语言选择入口）—— `shared/proto_widgets.dart`
+  ///      `LangBar` 里的 `_LangPill`，听译 / 面对面 / 文字翻译 / 拍译四页共用
+  ///   5. 圆形播放键在无音频态（`textOnly: true`）的描边 —— `shared/proto_widgets.dart`
+  ///      `SpeakCircle`（有音频态画的是 `accentLine`，不受本开关影响）
+  ///   6. 文字翻译页输入框 —— `text/text_page.dart`
+  ///   7. 文字翻译页译文（输出）框 —— `text/text_page.dart`
+  ///   8. 文字翻译页次按钮 —— `text/text_page.dart` 的 `_TextBtn`（主按钮本来就不画线）
+  ///   9. 顶栏返回方块 —— `shared/proto_scaffold.dart` `ProtoTopNav`，仅 `normal` 模式画；
+  ///      `minimal` / `none` 本身不画方块
+  ///
+  /// **不影响**：[KunjingAiPalette.line] 自身的取值、分隔线、弹窗描边、选中态
+  /// （`accentLine`）、其余卡片 / 列表 / 面板的描边、`tok` 里的 `line2` 常量 —— 这些照旧。
+  /// 改动上面任何一处描边判断时，请同步更新本列表。
+  final bool hairlineBorder;
 
   KunjingAiConfig copyWith({
     KunjingAiBrand? brand,
     KunjingAiGrid? grid,
     KunjingAiPalette? palette,
     KunjingAiChrome? chrome,
-    bool? faceMicBorder,
+    bool? hairlineBorder,
   }) {
     return KunjingAiConfig(
       brand: brand ?? this.brand,
       grid: grid ?? this.grid,
       palette: palette ?? this.palette,
       chrome: chrome ?? this.chrome,
-      faceMicBorder: faceMicBorder ?? this.faceMicBorder,
+      hairlineBorder: hairlineBorder ?? this.hairlineBorder,
     );
   }
 
@@ -164,13 +180,13 @@ class KunjingAiConfig {
       other.grid == grid &&
       other.palette == palette &&
       other.chrome == chrome &&
-      other.faceMicBorder == faceMicBorder;
+      other.hairlineBorder == hairlineBorder;
 
   @override
-  int get hashCode => Object.hash(brand, grid, palette, chrome, faceMicBorder);
+  int get hashCode => Object.hash(brand, grid, palette, chrome, hairlineBorder);
 }
 
-/// 色板覆盖：7 个色。
+/// 色板覆盖：10 个色（8 个基础色 + 弹窗主按钮的底色与字色）。
 ///
 /// **为什么不让客户传整套 `ThemeData`**：六页里 300+ 处颜色 / 间距 / 圆角是原型
 /// 1:1 的设计基线，塞进客户主题会把节奏一起打乱 —— 最后既不像原产品也不像
@@ -197,6 +213,8 @@ class KunjingAiPalette {
     this.t1,
     this.t2,
     this.t3,
+    this.primaryBg,
+    this.primaryFg,
   });
 
   /// 页面底色。
@@ -223,6 +241,13 @@ class KunjingAiPalette {
   /// 弱化文字（占位符、未选中的图标）。
   final Color? t3;
 
+  /// 弹窗右侧主按钮（「保存」「去资源包」「删除」「知道了」等）与历史记录左滑删除胶囊的底色。
+  /// 不传 = 沿用主色 accent。
+  final Color? primaryBg;
+
+  /// 弹窗右侧主按钮的文字色 + 历史左滑删除胶囊的垃圾桶图标色。不传 = 沿用 onAccent。
+  final Color? primaryFg;
+
   /// 一个字段都没给（等价于没配）。
   bool get isEmpty =>
       bg == null &&
@@ -232,7 +257,9 @@ class KunjingAiPalette {
       line == null &&
       t1 == null &&
       t2 == null &&
-      t3 == null;
+      t3 == null &&
+      primaryBg == null &&
+      primaryFg == null;
 
   KunjingAiPalette copyWith({
     Color? bg,
@@ -243,6 +270,8 @@ class KunjingAiPalette {
     Color? t1,
     Color? t2,
     Color? t3,
+    Color? primaryBg,
+    Color? primaryFg,
   }) {
     return KunjingAiPalette(
       bg: bg ?? this.bg,
@@ -253,6 +282,8 @@ class KunjingAiPalette {
       t1: t1 ?? this.t1,
       t2: t2 ?? this.t2,
       t3: t3 ?? this.t3,
+      primaryBg: primaryBg ?? this.primaryBg,
+      primaryFg: primaryFg ?? this.primaryFg,
     );
   }
 
@@ -266,10 +297,13 @@ class KunjingAiPalette {
       other.line == line &&
       other.t1 == t1 &&
       other.t2 == t2 &&
-      other.t3 == t3;
+      other.t3 == t3 &&
+      other.primaryBg == primaryBg &&
+      other.primaryFg == primaryFg;
 
   @override
-  int get hashCode => Object.hash(bg, card, elevated, fill, line, t1, t2, t3);
+  int get hashCode => Object.hash(
+      bg, card, elevated, fill, line, t1, t2, t3, primaryBg, primaryFg);
 }
 
 /// 顶栏形态。

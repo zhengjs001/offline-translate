@@ -29,6 +29,7 @@ class ProtoIcon {
     'arrowR': '<path d="M5 12h14M15 6l6 6-6 6" stroke-width="1.8"/>',
     'speaker': '<path d="M4 9h3l4-3v12l-4-3H4z"/><path d="M16.5 9.5a4.5 4.5 0 0 1 0 5M19 7a8 8 0 0 1 0 10"/>',
     'check': '<path d="M4 12l5 5 11-12" stroke-width="2.2"/>',
+    'x': '<path d="M6 6l12 12M18 6L6 18"/>',
     'download': '<path d="M12 3v12M7 10l5 5 5-5"/><path d="M4 21h16"/>',
     'gear': '<circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2 2M16.4 16.4l2 2M18.4 5.6l-2 2M7.6 16.4l-2 2"/>',
     'globe': '<circle cx="12" cy="12" r="9"/><path d="M3.4 12h17.2M12 3c3 3.4 3 14.6 0 18M12 3c-3 3.4-3 14.6 0 18"/>',

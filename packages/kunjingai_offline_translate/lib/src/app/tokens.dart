@@ -99,6 +99,11 @@ class Palette {
   final Color elevated;
   final Color t1, t2, t3;
 
+  /// 弹窗右侧主按钮（「保存」「去资源包」「删除」等）与历史左滑删除胶囊的底色/文字色。
+  /// 默认跟随 [accent]/[onAccent]；客户可通过 [KunjingAiPalette.primaryBg/primaryFg]
+  /// 覆盖（awei ai 弹窗统一黑底黄字）。
+  final Color primaryBg, primaryFg;
+
   const Palette({
     required this.accent,
     required this.accentDeep,
@@ -115,6 +120,8 @@ class Palette {
     required this.t1,
     required this.t2,
     required this.t3,
+    required this.primaryBg,
+    required this.primaryFg,
   });
 
   /// 主色上的前景色（按钮文字 / 图标）。
@@ -172,6 +179,8 @@ class Palette {
       t1: o.t1 ?? t1,
       t2: o.t2 ?? t2,
       t3: o.t3 ?? t3,
+      primaryBg: o.primaryBg ?? primaryBg,
+      primaryFg: o.primaryFg ?? primaryFg,
     );
   }
 
@@ -180,6 +189,10 @@ class Palette {
   /// 只换强调色，不动背景 / 文字 / 分隔线 —— 那几层是原型 1:1 的设计基线，
   /// 客户换主色是想让自己的品牌色出现在按钮和进度条上，不是想把整个界面重刷。
   Palette withAccent(Color accent) {
+    // 新主色对应的前景色（与 [onAccent] 同一判据）。
+    final nextOnAccent = _contrast(accent, const Color(0xFFFFFFFF)) >= 2.8
+        ? const Color(0xFFFFFFFF)
+        : const Color(0xFF111111);
     return Palette(
       accent: accent,
       accentDeep: Color.lerp(accent, const Color(0xFF000000), 0.18)!,
@@ -196,6 +209,9 @@ class Palette {
       t1: t1,
       t2: t2,
       t3: t3,
+      // 换主色时：没被单独覆盖的「弹窗主按钮」跟着新主色走；覆盖过的保留。
+      primaryBg: primaryBg == this.accent ? accent : primaryBg,
+      primaryFg: primaryFg == onAccent ? nextOnAccent : primaryFg,
     );
   }
 
@@ -215,6 +231,8 @@ class Palette {
     t1: Tokens.lightT1,
     t2: Tokens.lightT2,
     t3: Tokens.lightT3,
+    primaryBg: Tokens.lightAccent,
+    primaryFg: Color(0xFFFFFFFF),
   );
 
   static const dark = Palette(
@@ -233,5 +251,7 @@ class Palette {
     t1: Tokens.darkT1,
     t2: Tokens.darkT2,
     t3: Tokens.darkT3,
+    primaryBg: Tokens.darkAccent,
+    primaryFg: Color(0xFFFFFFFF),
   );
 }

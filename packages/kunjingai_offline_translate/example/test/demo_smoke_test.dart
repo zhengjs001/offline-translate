@@ -89,8 +89,10 @@ void main() {
     expect(cfg.palette?.bg, const Color(0xFFF4F5F7), reason: '页面底是浅灰');
     expect(cfg.palette?.card, const Color(0xFFFFFFFF), reason: '输入框/卡片白');
     expect(cfg.palette?.fill, const Color(0xFFEDEDE3), reason: '胶囊/输入框/译文区填充底 #EDEDE3');
+    expect(cfg.palette?.primaryBg, const Color(0xFF111111), reason: '弹窗普通主按钮也统一黑底');
+    expect(cfg.palette?.primaryFg, const Color(0xFFFFF100), reason: '弹窗普通主按钮也统一黄字');
     expect(cfg.palette?.t1, const Color(0xFF1A1A1A), reason: '主文字近黑');
-    expect(cfg.faceMicBorder, isFalse, reason: 'awei 面对面麦克风按钮去描边');
+    expect(cfg.hairlineBorder, isFalse, reason: 'awei 关闭全站常规 1px 描边');
     expect(cfg.chrome.topNav, KunjingAiTopNav.minimal, reason: 'awei 顶栏用 minimal 让头部统一页面背景色（不新增参数）');
     // 页面底不能只靠 colorSchemeSeed：M3 会按黄种子把 surface 染成奶油黄 #FDF9ED，
     // 必须显式把 palette.bg 写进宿主 Theme 的 scaffoldBackgroundColor。

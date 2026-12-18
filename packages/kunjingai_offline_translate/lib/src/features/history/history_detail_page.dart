@@ -7,14 +7,12 @@ import 'package:flutter/material.dart';
 import '../../core/speak_action.dart';
 import '../../app/routes.dart';
 import '../../app/tokens.dart';
-import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/screen_awake.dart';
 import '../../engine/tts/tts_service.dart';
 import '../history/history_page.dart';
-import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
@@ -95,12 +93,10 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
       body: SafeArea(top: false,
         child: Column(
           children: [
+            // 删除入口只保留在历史列表（左滑 / 长按多选），详情页不再提供删除。
             ProtoTopNav(
               title: context.t('hist.detail'),
               from: AppRoutes.historyDetail,
-              // 只有真实记录才给删除：entry 为空时页面显示的是原型 demo 文案，
-              // 那一份没有可删的东西。
-              trailing: e == null ? null : _DeleteButton(onTap: () => _deleteEntry(context, e)),
             ),
             Expanded(
               child: SingleChildScrollView(
@@ -167,53 +163,6 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
               ),
             ),
           ],
-        ),
-      ),
-    );
-  }
-}
-
-/// 删除当前这条记录：先确认 → 停播 → 删记录 → 回列表。
-///
-/// 顺序不能换：
-/// - 先弹确认再停播：用户点「取消」时正在念的那句不该被打断。
-/// - 先删再导航：本页渲染的是自己的记录快照（_entry），删完这一帧还是正常内容；
-///   反过来先导航，退出动画里的最后几帧会按「读不到记录」渲染原型 demo 文案。
-/// - 不能 await [AppNav.go]：它内部 `await pushReplacementNamed`，那个 Future
-///   要等目标页**被 pop** 才完成 —— await 它等于永远不返回，删除也永远轮不到。
-Future<void> _deleteEntry(BuildContext context, HistoryEntry e) async {
-  final ok = await showDeleteHistoryDialog(context);
-  if (!ok || !context.mounted) return;
-  final state = AppScope.of(context);
-  unawaited(TtsService.instance.stop());
-  state.removeHistory(e.key);
-  if (!context.mounted) return;
-  unawaited(AppNav.go(context, AppRoutes.history, replacement: true));
-}
-
-/// 顶部栏右侧的删除按钮，尺寸/描边与左侧返回按钮完全一致。
-class _DeleteButton extends StatelessWidget {
-  final VoidCallback onTap;
-  const _DeleteButton({required this.onTap});
-
-  @override
-  Widget build(BuildContext context) {
-    final p = Tokens.of(context);
-    return Semantics(
-      button: true,
-      label: context.t('hist.delete'),
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: Tokens.white05,
-            border: Border.all(color: p.line),
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: ProtoIconWidget('trash', size: 18, color: Tokens.danger),
         ),
       ),
     );
