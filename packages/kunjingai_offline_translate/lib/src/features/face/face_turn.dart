@@ -129,8 +129,9 @@ class FaceTurn {
   /// 「手机放桌上、一个人戴耳机」或者单耳耳机换来换去，只播一半就会出现
   /// 「我这边没声音，以为坏了」。产品决定统一都念。
   ///
-  /// 是否接耳机由 `FacePage._autoSpeak` 统一用 `AudioRoute.hasHeadphones` 判断；
-  /// 这里只决定「播哪几轮」，不再参与外设判断。
+  /// 面对面不设耳机门控：收麦之后才播，两个人共用一台手机，译文就该外放给
+  /// 对面听（`FacePage._autoSpeak` 直接播，不看 `AudioRoute.hasHeadphones`）。
+  /// 这里只决定「播哪几轮」。
   static bool shouldAutoSpeak(String side) => true;
 
   /// 历史条目的摘要：面对面是双向对话，语言对用双箭头。
@@ -146,8 +147,7 @@ class FaceTurn {
   static String _label(String code, bool isEn) {
     final l = Languages.byCode(code);
     if (l == null) return code;
-    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.code == 'en') return l.en;
+    // 随界面语言切换：中文界面 en 显示「英语」，英文界面才显示 English。
     return isEn ? l.en : l.zh;
   }
 }

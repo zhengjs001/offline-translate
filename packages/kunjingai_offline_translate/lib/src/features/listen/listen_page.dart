@@ -16,6 +16,7 @@ import '../../core/diag.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
 import '../../core/mic_foreground.dart';
+import '../../core/mic_permission.dart';
 import '../../core/rec_config.dart';
 import '../../core/screen_awake.dart';
 import '../../core/promo_shots.dart';
@@ -723,8 +724,7 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
     final l = Languages.byCode(code);
     if (l == null) return context.t('picker.unknown');
-    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.code == 'en') return l.en;
+    // 随界面语言切换：中文界面 en 显示「英语」，英文界面才显示 English。
     return AppStrings.of(context).isEn ? l.en : l.zh;
   }
 
@@ -795,6 +795,14 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
         if (!quiet && mounted) _toast(context.t('listen.micDenied'));
         return;
       }
+      // 运行时权限 granted ≠ 系统真让录：AppOps 被设成 ignore 时 AudioRecord
+      // 会被 AudioPolicy 直接拒绝。提前拦下并明确提示「没有麦克风权限」，
+      // 不再等开麦失败后弹含义模糊的「录音或识别失败」。
+      if (!await MicPermission.osAllowed()) {
+        unawaited(diagLog('listen: 开麦被拦 系统录音权限被禁(AppOps)'));
+        if (!quiet && mounted) _toast(context.t('listen.micDenied'));
+        return;
+      }
       _segments.clear();
       _queued = 0;
       _vad.reset();
@@ -862,7 +870,10 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     } catch (e) {
       _micWanted = false;
       unawaited(diagLog('listen: 开麦失败 $e'));
-      if (!quiet && mounted) _toast(context.t('listen.recFailed'));
+      // 权限在检查与开麦之间被收回（或 AppOps 被禁）时同样是权限问题，
+      // 不能一律说成「录音或识别失败」。
+      final hintKey = await MicPermission.failureKey();
+      if (!quiet && mounted) _toast(context.t(hintKey));
     }
   }
 
@@ -1263,7 +1274,9 @@ class _ListenPageState extends State<ListenPage> with WidgetsBindingObserver {
     if (!mounted) return;
     if (!ok) {
       _micWanted = false;
-      _toast(context.t('listen.recFailed'));
+      final hintKey = await MicPermission.failureKey();
+      if (!mounted) return;
+      _toast(context.t(hintKey));
       return; // 停在 paused，用户可再点一次
     }
     setState(() => _recState = 'recording');

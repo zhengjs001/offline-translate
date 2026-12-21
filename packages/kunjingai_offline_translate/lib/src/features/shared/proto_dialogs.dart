@@ -148,7 +148,8 @@ class _DlgBtn extends StatelessWidget {
         decoration: BoxDecoration(
           color: bg,
           border: primary ? null : Border.all(color: p.line),
-          borderRadius: BorderRadius.circular(14),
+          // 弹窗按钮统一全圆胶囊（产品截图要求）。
+          borderRadius: BorderRadius.circular(999),
         ),
         child: Center(child: Text(label, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: fg))),
       ),
@@ -235,7 +236,11 @@ class ProtoSheet extends StatelessWidget {
   }
 }
 
-/// 原型 #langMask：语种选择弹层（搜索 + 动态计数 + 点选即生效）。
+/// 语种选择：底部抽屉（搜索 + 动态计数 + 点选即生效）。
+///
+/// 全宽停靠底部、顶部圆角 22，从屏幕底部滑入（约 250ms）；不支持下滑关闭，
+/// 只能点遮罩 / 选中语种 / 系统返回。高度随内容收缩，最高 72% 屏高（并让开
+/// 软键盘）；筛选变少时顶边下移、底边不动，结果列表内部滚动。
 class LangPicker extends StatefulWidget {
   final String title;
   final String currentCode;
@@ -260,11 +265,25 @@ class LangPicker extends StatefulWidget {
   State<LangPicker> createState() => _LangPickerState();
 }
 
-class _LangPickerState extends State<LangPicker> {
+class _LangPickerState extends State<LangPicker> with SingleTickerProviderStateMixin {
   final _controller = TextEditingController();
+  late final AnimationController _anim;
+  late final Animation<double> _curve;
+  late final Animation<Offset> _slide;
+
+  @override
+  void initState() {
+    super.initState();
+    // 从屏幕底部滑入（约 250ms），遮罩同步淡入。
+    _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 250));
+    _curve = CurvedAnimation(parent: _anim, curve: Curves.easeOutCubic);
+    _slide = Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero).animate(_curve);
+    _anim.forward();
+  }
 
   @override
   void dispose() {
+    _anim.dispose();
     _controller.dispose();
     super.dispose();
   }
@@ -281,114 +300,154 @@ class _LangPickerState extends State<LangPicker> {
         ? context.t('picker.all', {'tot': '${all.length}'})
         : context.t('picker.match', {'n': '${matched.length}', 'tot': '${all.length}'});
 
-    // 顶边固定，搜索结果变少时卡片只缩短、不换 y：以前用 Alignment.center，
-    // 候选从 7 条筛到 1 条时卡片变矮又被居中，顶边当场往下跳，用户会以为
-    // 「弹窗 y 轴变了」。底部让开软键盘，结果列表自己滚，不再被键盘盖住。
-    const topInset = 88.0;
-    final keyboardInset = MediaQuery.of(context).viewInsets.bottom;
-    // 标题 + 搜索框 + 卡片上下内边距约 136；列表最多再给 300。
-    final maxCardH = (MediaQuery.of(context).size.height -
-            topInset -
-            keyboardInset -
-            16)
-        .clamp(180.0, 136.0 + 300.0)
-        .toDouble();
+    // 底部抽屉：底边固定（键盘弹起时贴键盘上沿），高度随内容收缩；
+    // 最高 72% 屏高，筛选变少时顶边下移、底边不动。
+    final media = MediaQuery.of(context);
+    final keyboardInset = media.viewInsets.bottom;
+    final screenH = media.size.height;
+    final topSafe = media.padding.top;
+    // 键盘弹起时底部安全区已被键盘占掉，不再额外垫底。
+    final bottomPad = keyboardInset > 0 ? 14.0 : media.padding.bottom + 14.0;
+    final available = screenH - keyboardInset - topSafe - 12;
+    final maxPanelH = screenH * 0.72 < available ? screenH * 0.72 : available;
 
-    return GestureDetector(
-      onTap: () => Navigator.of(context).pop(),
-      behavior: HitTestBehavior.opaque,
-      child: Container(
-        color: const Color(0x9E000000),
-        padding: EdgeInsets.fromLTRB(18, topInset, 18, keyboardInset + 16),
-        alignment: Alignment.topCenter,
-        child: GestureDetector(
-          onTap: () {},
-          child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: maxCardH),
-            child: Container(
-              key: const Key('lang-picker-card'),
-              width: double.infinity,
-              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 22),
-              decoration: BoxDecoration(color: p.elevated, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(22)),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.baseline,
-                  textBaseline: TextBaseline.alphabetic,
-                  children: [
-                    Text(widget.title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
-                    const SizedBox(width: 10),
-                    Text(countText, style: TextStyle(fontSize: 12, color: p.t3)),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  decoration: BoxDecoration(color: p.t3.withValues(alpha: 0.06), border: Border.all(color: p.line), borderRadius: BorderRadius.circular(12)),
-                  child: Row(
-                    children: [
-                      ProtoIconWidget('search', size: 16, color: p.t3),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _controller,
-                          onChanged: (_) => setState(() {}),
-                          style: TextStyle(fontSize: 13.5, color: p.t1),
-                          decoration: InputDecoration(
-                            hintText: context.t('picker.ph'),
-                            hintStyle: TextStyle(fontSize: 13.5, color: p.t3),
-                            border: InputBorder.none,
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(vertical: 11),
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, _) {
+        final t = _curve.value;
+        final scrim = Color.lerp(const Color(0x00000000), const Color(0x9E000000), t)!;
+        return GestureDetector(
+          onTap: () => Navigator.of(context).pop(),
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            color: scrim,
+            padding: EdgeInsets.only(bottom: keyboardInset),
+            alignment: Alignment.bottomCenter,
+            child: SlideTransition(
+              position: _slide,
+              child: GestureDetector(
+                onTap: () {},
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: maxPanelH < 0 ? 0 : maxPanelH),
+                  child: Container(
+                    key: const Key('lang-picker-card'),
+                    width: double.infinity,
+                    decoration: BoxDecoration(
+                      color: p.elevated,
+                      borderRadius: const BorderRadius.vertical(top: Radius.circular(22)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // 顶部把手
+                        Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Container(
+                            width: 36,
+                            height: 4,
+                            decoration: BoxDecoration(
+                              color: p.t3.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
                           ),
                         ),
-                      ),
-                    ],
+                        // 标题居中，两侧装饰线
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(24, 14, 24, 0),
+                          child: Row(
+                            children: [
+                              Expanded(child: Container(height: 1, color: p.line)),
+                              Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                child: Text(widget.title, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1)),
+                              ),
+                              Expanded(child: Container(height: 1, color: p.line)),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(countText, style: TextStyle(fontSize: 12, color: p.t3)),
+                        const SizedBox(height: 14),
+                        // 通栏搜索框：p.panel2 填充，无描边
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(12)),
+                            child: Row(
+                              children: [
+                                ProtoIconWidget('search', size: 16, color: p.t3),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _controller,
+                                    onChanged: (_) => setState(() {}),
+                                    style: TextStyle(fontSize: 14, color: p.t1),
+                                    decoration: InputDecoration(
+                                      hintText: context.t('picker.ph'),
+                                      hintStyle: TextStyle(fontSize: 14, color: p.t3),
+                                      border: InputBorder.none,
+                                      isDense: true,
+                                      contentPadding: const EdgeInsets.symmetric(vertical: 12),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Flexible(
+                          child: matched.isEmpty
+                              ? Padding(
+                                  padding: EdgeInsets.only(top: 30, bottom: bottomPad + 16),
+                                  child: Text(context.t('picker.empty'), style: TextStyle(fontSize: 13, color: p.t3)),
+                                )
+                              : ListView.builder(
+                                  shrinkWrap: true,
+                                  padding: EdgeInsets.only(top: 4, bottom: bottomPad),
+                                  itemCount: matched.length,
+                                  itemBuilder: (_, i) {
+                                    final l = matched[i];
+                                    final on = l.code == widget.currentCode;
+                                    return GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => widget.onSelected(l),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
+                                        child: Row(
+                                          children: [
+                                            // 选中：t1 加粗；未选：t2 常规
+                                            Text(
+                                              AppStrings.of(context).isEn ? l.en : l.zh,
+                                              style: TextStyle(
+                                                fontSize: 15,
+                                                fontWeight: on ? FontWeight.w600 : FontWeight.w400,
+                                                color: on ? p.t1 : p.t2,
+                                              ),
+                                            ),
+                                            if (widget.textOnlyCodes.contains(l.code)) ...[
+                                              const SizedBox(width: 8),
+                                              Text(context.t('picker.textOnly'), style: TextStyle(fontSize: 11, color: p.t3)),
+                                            ],
+                                            const Spacer(),
+                                            if (on) ProtoIconWidget('check', size: 16, color: p.t1),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                Flexible(
-                  child: matched.isEmpty
-                      ? Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 26),
-                          child: Text(context.t('picker.empty'), style: TextStyle(fontSize: 13, color: p.t3)),
-                        )
-                      : ListView.separated(
-                          shrinkWrap: true,
-                          itemCount: matched.length,
-                          separatorBuilder: (_, _) => const SizedBox(height: 2),
-                          itemBuilder: (_, i) {
-                            final l = matched[i];
-                            final on = l.code == widget.currentCode;
-                            return GestureDetector(
-                              onTap: () => widget.onSelected(l),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-                                decoration: BoxDecoration(borderRadius: BorderRadius.circular(10)),
-                                child: Row(
-                                  children: [
-                                    Text(AppStrings.of(context).isEn ? l.en : l.zh, style: TextStyle(fontSize: 14, fontWeight: on ? FontWeight.w600 : FontWeight.w400, color: on ? p.accent : p.t1)),
-                                    if (widget.textOnlyCodes.contains(l.code)) ...[
-                                      const SizedBox(width: 8),
-                                      Text(context.t('picker.textOnly'), style: TextStyle(fontSize: 11, color: p.t3)),
-                                    ],
-                                    const Spacer(),
-                                    if (on) ProtoIconWidget('check', size: 13, color: p.accent),
-                                  ],
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                ),
-              ],
+              ),
             ),
           ),
-        ),
-      ),
-    ),
+        );
+      },
     );
   }
 }
@@ -424,7 +483,7 @@ Future<String?> showGateDialog(
   );
 }
 
-/// 语种选择：返回选中语种。
+/// 语种选择：返回选中语种。滑入动画由 [LangPicker] 内部负责，路由本身不再叠加过渡。
 Future<Language?> showLangPicker(
   BuildContext context, {
   required String title,
@@ -432,11 +491,13 @@ Future<Language?> showLangPicker(
   List<Language>? languages,
   Set<String> textOnlyCodes = const {},
 }) {
-  return showDialog<Language>(
+  return showGeneralDialog<Language>(
     context: context,
-    // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
+    // 遮罩由 Widget 自身绘制（含淡入），路由层透明，避免双层叠加。
     barrierColor: Colors.transparent,
-    builder: (_) => Material(
+    barrierDismissible: false,
+    transitionDuration: Duration.zero,
+    pageBuilder: (_, _, _) => Material(
       color: Colors.transparent,
       child: LangPicker(
         title: title,

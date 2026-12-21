@@ -73,4 +73,25 @@ class SlidePageRoute<T> extends PageRouteBuilder<T> {
           transitionDuration: const Duration(milliseconds: 260),
           reverseTransitionDuration: const Duration(milliseconds: 240),
         );
+
+  /// 转场**不跟随系统的「动画时长缩放」开关**。
+  ///
+  /// Flutter 把安卓 `animator_duration_scale == 0`（开发者选项里关了动画、
+  /// 或无障碍里开了「移除动画」）映射成 `disableAnimations`；默认的
+  /// [AnimationBehavior.normal] 会让 AnimationController 直接跳到终点 ——
+  /// 表现就是"二级页一闪就换好了"，产品要求的从右往左完全看不到。
+  /// 真机（1123456789ABCDEF）三个动画缩放都是 0，正是这个现象。
+  ///
+  /// 产品明确要求二级页必须横向滑入/滑出，所以这里用 [AnimationBehavior.preserve]
+  /// 让这一条转场照常播放；其它页面（抽屉、弹窗）仍按系统设置走。
+  @override
+  AnimationController createAnimationController() {
+    return AnimationController(
+      duration: transitionDuration,
+      reverseDuration: reverseTransitionDuration,
+      debugLabel: debugLabel,
+      vsync: navigator!,
+      animationBehavior: AnimationBehavior.preserve,
+    );
+  }
 }

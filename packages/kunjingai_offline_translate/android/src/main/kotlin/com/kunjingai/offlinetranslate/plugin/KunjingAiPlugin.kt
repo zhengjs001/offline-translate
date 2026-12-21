@@ -428,6 +428,8 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
             "rxBytes" -> result.success(TrafficStats.getTotalRxBytes())
             "freeBytes" -> result.success(freeBytes())
             "online" -> result.success(isOnline())
+            // 系统层录音开关（运行时权限 + AppOps）：见 isMicAllowed 注释。
+            "micAllowed" -> result.success(isMicAllowed())
             // 当前有没有接耳机 / 外接音频输出：自动播报前问一次，没有耳机只上屏不出声。
             "audioOut" -> result.success(hasExternalAudioOut())
             // 诊断日志（23 号问题 A 的取证手段）：安卓 release 包原本一行都留不下来，
@@ -578,6 +580,39 @@ class KunjingAiPlugin : FlutterPlugin, ActivityAware,
         caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     } catch (_: Exception) {
         false
+    }
+
+    /**
+     * 系统层是否真的允许录音（运行时权限 + AppOps）。
+     *
+     * 只看运行时权限不够：安卓上 `RECORD_AUDIO` 可以显示 `granted=true`，
+     * 但 AppOps 仍是 `ignore`（权限管理里被禁或被系统隐私策略拦下）。这时
+     * AudioRecord 会被 AudioPolicy 以 `recording not allowed for uid ...`
+     * 直接拒绝，record 插件报 `PCM reader failed to initialize.`；Dart 侧若
+     * 只当成普通开麦失败，就会提示「录音或识别失败」，用户根本想不到是权限。
+     *
+     * MODE_FOREGROUND 也算允许：仅前台可录，而语音页正在前台。
+     * 取不到 AppOps（个别 ROM）时返回 true，不拦，交给开麦时自然判断。
+     */
+    private fun isMicAllowed(): Boolean {
+        if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return try {
+            val ops = appContext.getSystemService(Context.APP_OPS_SERVICE) as? android.app.AppOpsManager
+                ?: return true
+            val mode = ops.checkOpNoThrow(
+                android.app.AppOpsManager.OPSTR_RECORD_AUDIO,
+                android.os.Process.myUid(),
+                appContext.packageName,
+            )
+            mode == android.app.AppOpsManager.MODE_ALLOWED ||
+                mode == android.app.AppOpsManager.MODE_FOREGROUND
+        } catch (_: Exception) {
+            true
+        }
     }
 
     // ------------------------------------------------------------------

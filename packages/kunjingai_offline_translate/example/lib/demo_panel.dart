@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:kunjingai_offline_translate/host.dart' show SlidePageRoute;
 import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 
 import 'skins.dart';
@@ -115,7 +116,7 @@ class _DemoPanelPageState extends State<DemoPanelPage> {
           IconButton(
             tooltip: '自检 JSON',
             onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<void>(builder: (_) => const DiagnosticsPage()),
+              SlidePageRoute<void>(page: const DiagnosticsPage()),
             ),
             icon: const Icon(Icons.fact_check_outlined),
           ),

@@ -287,13 +287,11 @@ class Languages {
 
   static String name(Language l, {bool english = false}) => english ? l.en : l.zh;
 
-  /// 语种在界面上的显示名，规则与语种栏一致：
-  /// 英文固定显示 `English`（历史摘要、语种胶囊都按这个约定），
-  /// 其余随界面语言切换；查不到就原样返回 code，便于排查未收录语种。
+  /// 语种在界面上的显示名，随界面语言切换（中文界面 English 也显示「英语」）；
+  /// 查不到就原样返回 code，便于排查未收录语种。
   static String label(String code, {required bool isEn}) {
     final l = byCode(code);
     if (l == null) return code;
-    if (l.code == 'en') return l.en;
     return isEn ? l.en : l.zh;
   }
 

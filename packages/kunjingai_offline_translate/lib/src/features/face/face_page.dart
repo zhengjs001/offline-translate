@@ -9,8 +9,9 @@ import '../../app/routes.dart';
 import '../../app/tokens.dart';
 import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
-import '../../core/audio_route.dart';
+import '../../core/diag.dart';
 import '../../core/l10n/app_strings.dart';
+import '../../core/mic_permission.dart';
 import '../../core/promo_shots.dart';
 import '../../core/rec_config.dart';
 import '../../core/screen_awake.dart';
@@ -33,11 +34,12 @@ import 'face_turn.dart';
 /// 高保真原型 s-face：双向语种栏 + 双列对话气泡 + 左右双麦克风，1:1 还原。
 ///
 /// 管线：点某一侧麦克风 → 边说边识别（VAD 切句 + token 流式，与听译同一条）→
-/// 点「点击翻译」→ 收麦 → 补尾巴 → 管线 A 整段翻译 → 上屏 → **接耳机才自动念**，
-/// 没接只上屏，用户仍可手动点喇叭。
+/// 点「点击翻译」→ 收麦 → 补尾巴 → 管线 A 整段翻译 → 上屏 → **自动外放播报译文**。
 ///
-/// 哪怕面对面是收麦之后才播、不会录进下一轮，产品也要求全程戴耳机才出声：
-/// 自动播报和听译页同一条口径（[AudioRoute.hasHeadphones]），避免公共场所外放。
+/// 面对面和听译不同：两个人对着同一台手机，译文就是要让对面听见，所以**不接
+/// 耳机、不戴耳机都直接外放**（与 [kFaceRecordConfig] 的强制外放同一口径）。
+/// 听译页才需要耳机门控（[AudioRoute.hasHeadphones]）：那边麦克风常开，外放会
+/// 被录进下一句。面对面是收麦之后才播，不存在这个问题。
 class FacePage extends StatefulWidget {
   const FacePage({super.key});
 
@@ -340,6 +342,13 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         if (mounted) showProtoToast(context, context.t('listen.micDenied'));
         return;
       }
+      // 运行时权限 granted 但 AppOps 被禁时 AudioRecord 会被系统拒绝，
+      // 提前拦下并明确提示权限问题（与听译页一致）。
+      if (!await MicPermission.osAllowed()) {
+        unawaited(diagLog('face: 开麦被拦 系统录音权限被禁(AppOps)'));
+        if (mounted) showProtoToast(context, context.t('listen.micDenied'));
+        return;
+      }
       // 与听译页同一套参数（见 FaceTurn.hangoverMs 的注释）：一段的边界交给
       // 按钮，VAD 只负责切识别单元，所以不用再等 1.2 秒判句尾。
       final vad = VadSegmenter(
@@ -382,11 +391,13 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
         _silenceSince = DateTime.now();
       });
       _startClock();
-    } catch (_) {
+    } catch (e) {
       // 少数定制 ROM 不提供流式录音。面对面没有「录到文件」的回退路径：
       // 一段只有几秒，回退到文件模式等于每次都要等整段落盘，不如直接报错。
       await _stopMic();
-      if (mounted) showProtoToast(context, context.t('listen.recFailed'));
+      unawaited(diagLog('face: 开麦失败 $e'));
+      final hintKey = await MicPermission.failureKey();
+      if (mounted) showProtoToast(context, context.t(hintKey));
     }
   }
 
@@ -778,11 +789,14 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     }
   }
 
-  /// 自动播报译文（两侧都播）：**接耳机才自动念**，没接只上屏。
+  /// 自动播报译文（两侧都播）：**永远外放**，不看耳机。
   ///
-  /// 和听译页同一口径（[AudioRoute.hasHeadphones]）：宿主注入 DevicePort 时
-  /// 优先用它，否则走 SDK 自带原生系统路由探测；探测不到就静默，不自动外放。
-  /// 用户仍可手动点气泡旁喇叭 / 底部播报来听。
+  /// 面对面是两个人对着同一台手机，译文就是要让对面听见（和
+  /// [kFaceRecordConfig] 的强制外放同一理由）。听译页那套「没接耳机不自动念」
+  /// 的耳机门控（[AudioRoute.hasHeadphones]）在这里不适用：那是因为听译麦克风
+  /// 常开、外放会被录进下一句；面对面是收麦之后才播，且用户就是把手机摆中间。
+  /// 早先照搬了听译的耳机门控，结果没接耳机的用户点完「点击翻译」只有字没有
+  /// 声音，以为是播报坏了。
   ///
   /// [tag] 是这条气泡的身份（行下标；[_rows] 只追加不删除，所以稳定）。
   /// 不传的话同屏出现两行一样的译文会一起亮成波形。
@@ -798,12 +812,13 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     // 2 种仅文字语种（tl/fa）+ 安卓上的 th/ms 没有合成路径：直接跳过，
     // 不进 TtsService 白等 1~2s。文字已经落在屏幕上，对话成立；
     // 喇叭禁用态在气泡旁标出来。
-    if (!canSpeakLang(lang)) return;
-    // 没接耳机不自动外放（之前这里不要求耳机，SDK 会直接出声）。
-    if (!await AudioRoute.hasHeadphones(device: AppScope.of(context).device)) return;
-    if (!mounted) return;
+    if (!canSpeakLang(lang)) {
+      unawaited(diagLog('face: 自动播报跳过（$lang 不可播）'));
+      return;
+    }
     try {
       final r = await TtsService.instance.speak(text, lang: lang, tag: tag);
+      unawaited(diagLog('face: 自动播报 $lang -> $r'));
       if (!mounted) return;
       final String? key = switch (r) {
         TtsOutcome.noModel => 'toast.ttsMissing',
@@ -817,8 +832,9 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
       final primary = lang.contains('-') ? lang.split('-').first : lang.toLowerCase();
       if (!_speakWarnedLangs.add(primary)) return;
       showProtoToast(context, context.t(key));
-    } catch (_) {
+    } catch (e) {
       // 播报失败不该影响对话，文字已经在屏幕上了。
+      unawaited(diagLog('face: 自动播报异常 $e'));
     }
   }
 
@@ -959,8 +975,7 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
     // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
     final l = Languages.byCode(code);
     if (l == null) return context.t('picker.unknown');
-    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.code == 'en') return l.en;
+    // 随界面语言切换：中文界面 en 显示「英语」，英文界面才显示 English。
     return AppStrings.of(context).isEn ? l.en : l.zh;
   }
 
@@ -1364,14 +1379,18 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
               alignment: Alignment.center,
               decoration: BoxDecoration(
                 color: p.accent,
-                borderRadius: BorderRadius.circular(18),
+                // 全圆胶囊（与弹窗按钮同一口径）。
+                borderRadius: BorderRadius.circular(999),
               ),
               child: Text(
                 context.t('face.tapToEnd'),
-                style: const TextStyle(
+                // 底色是 p.accent，前景跟随 onAccent（按对比度自动选黑/白）：
+                // awei 明黄底出黑字，默认绿 / VUB 蓝底仍是白字。
+                // 不要写死 Colors.white：浅色主色上根本看不清。
+                style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  color: Colors.white,
+                  color: p.onAccent,
                 ),
               ),
             ),

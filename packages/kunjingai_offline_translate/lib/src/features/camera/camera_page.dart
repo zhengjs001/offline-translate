@@ -686,8 +686,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     // 查的是「两个引擎的并集」：Qwen3 独有的粤语、柬埔寨语也要能显示名字。
     final l = Languages.byCode(code);
     if (l == null) return context.t('picker.unknown');
-    // 英文语种固定显示 English（对齐原型语种栏），其余随界面语言切换。
-    if (l.code == 'en') return l.en;
+    // 随界面语言切换：中文界面 en 显示「英语」，英文界面才显示 English。
     return AppStrings.of(context).isEn ? l.en : l.zh;
   }
 

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:kunjingai_offline_translate/host.dart' show SlidePageRoute;
 import 'package:kunjingai_offline_translate/kunjingai_offline_translate.dart';
 
 import 'demo_panel.dart';
@@ -92,7 +93,7 @@ class DemoApp extends StatelessWidget {
                   IconButton(
                     tooltip: '品牌调节 · 自检',
                     onPressed: () => Navigator.of(context).push(
-                      MaterialPageRoute<void>(builder: (_) => const DemoPanelPage()),
+                      SlidePageRoute<void>(page: const DemoPanelPage()),
                     ),
                     icon: const Icon(Icons.tune),
                   ),

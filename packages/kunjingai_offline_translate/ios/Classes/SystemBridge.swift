@@ -88,6 +88,15 @@ public class SystemBridge: NSObject {
     case "audioOut":
       result(Self.hasHeadphones())
 
+    /// 系统层是否真的允许录音。
+    ///
+    /// 安卓侧除了运行时权限还要查 AppOps（运行时权限 granted 但 AppOps=ignore
+    /// 时 AudioRecord 会被 AudioPolicy 拒绝）；iOS 没有 AppOps，这里读
+    /// AVCaptureDevice 的授权状态，与 record 插件 hasPermission 同源。
+    /// 注意：Dart 侧只在 record.hasPermission() 之后才调用，授权弹框由 record 负责。
+    case "micAllowed":
+      result(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+
     /// 屏幕常亮（问题 F）。
     ///
     /// `isIdleTimerDisabled` 是 iOS 唯一的「别自动锁屏」开关，**不需要权限**。
