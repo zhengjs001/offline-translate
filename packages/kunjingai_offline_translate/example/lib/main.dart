@@ -83,7 +83,7 @@ class DemoApp extends StatelessWidget {
               appBar: AppBar(
                 title: const Text('客户 App（空壳集成）'),
                 actions: [
-                  // demo 附加件 ①：换客户外观（默认 / VUB / 追豆）
+                  // demo 附加件 ①：换客户外观（默认 / VUB / 追豆 / awei / 拍问）
                   IconButton(
                     tooltip: '换客户外观',
                     onPressed: () => showSkinSheet(context),
@@ -117,7 +117,7 @@ class DemoApp extends StatelessWidget {
                   const Text(
                     '点任意一格会直接进入 SDK 的页面；\n'
                     'Android 权限、前台服务、通道、资源、路由全部由 SDK 自带。\n\n'
-                    '右上角 palette 换客户外观（默认 / VUB / 追豆），'
+                    '右上角 palette 换客户外观（默认 / VUB / 追豆 / awei / 拍问），'
                     'tune 调品牌与自检 —— 两个都是 demo 附加件，客户 App 不需要它。',
                     style: TextStyle(fontSize: 12, color: Colors.black54),
                   ),

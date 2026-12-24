@@ -289,10 +289,11 @@ class Languages {
 
   /// 语种在界面上的显示名，随界面语言切换（中文界面 English 也显示「英语」）；
   /// 查不到就原样返回 code，便于排查未收录语种。
-  static String label(String code, {required bool isEn}) {
+  static String label(String code, {bool zh = false}) {
     final l = byCode(code);
     if (l == null) return code;
-    return isEn ? l.en : l.zh;
+    // 中文界面（简体 / 繁体）显示中文名；其余界面统一显示英文名。
+    return zh ? l.zh : l.en;
   }
 
   /// 按 code 反查，找不到返回 null（用于从持久化存档恢复语种对）。

@@ -56,7 +56,7 @@ class KunjingAiTranslateKit {
   ///
   /// 与 `pubspec.yaml` 的 version 手工同步：SDK 不引入 build_runner，
   /// 一行常量换掉（`test/sdk_version_test.dart` 会断言两者一致）。
-  static const String version = '0.1.5';
+  static const String version = '0.1.6';
 
   static AppState? _state;
   static Future<void>? _initializing;
@@ -250,9 +250,11 @@ class KunjingAiTranslateKit {
     );
   }
 
-  /// SDK 支持的界面语言，直接填进宿主 `MaterialApp.supportedLocales`。
+  /// SDK 支持的界面语言（14 种），直接填进宿主 `MaterialApp.supportedLocales`。
   ///
-  /// 顺序是 `[en, zh]`：宿主 locale 不在表里时 Flutter 回落**第一个**。
+  /// 顺序是 `[en, ...]`：宿主 locale 不在表里时 Flutter 回落**第一个**（英文）。
+  /// 含 `zh-Hant`（脚本码 `Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant')`），
+  /// 其余 13 种见 `AppStrings.supportedLocales`。
   static const List<Locale> supportedLocales = AppStrings.supportedLocales;
 
   /// 本地化代理，填进宿主 `MaterialApp.localizationsDelegates`。
@@ -417,8 +419,8 @@ class _LocaleSyncState extends State<_LocaleSync> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // 取**解析后**的语言码：宿主 locale 是 es（我们只有 en/zh）时，这里已经是
-    // en —— 和界面文案用的同一口径，不会出现「界面英文、语种对按 es 算」。
+    // 取**解析后**的语言码：宿主 locale 不在 14 种表内时这里已经是 en ——
+    // 和界面文案用的同一口径，不会出现「界面英文、语种对按表外语种算」。
     final code = AppStrings.of(context).locale.languageCode;
     final prev = _seen;
     _seen = code;

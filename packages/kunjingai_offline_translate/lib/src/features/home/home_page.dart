@@ -7,6 +7,7 @@ import '../../core/app_nav.dart';
 import '../../core/app_state.dart';
 import '../../core/l10n/app_strings.dart';
 import '../shared/proto_icon.dart';
+import '../shared/proto_scaffold.dart';
 import 'entry_grid.dart';
 
 /// 高保真原型 s-home：设备 Hero 卡 + 六宫格，1:1 还原。
@@ -16,7 +17,7 @@ class HomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
+    return ProtoBackground(child: Scaffold(
       body: Stack(
         // 必须 expand：否则 Stack 会缩到 SingleChildScrollView 内容高度，
         // Positioned(bottom:0) 的 Tab 栏会悬在内容底部而非屏幕底部。
@@ -43,7 +44,7 @@ class HomePage extends StatelessWidget {
           ),
         ],
       ),
-    );
+    ));
   }
 }
 

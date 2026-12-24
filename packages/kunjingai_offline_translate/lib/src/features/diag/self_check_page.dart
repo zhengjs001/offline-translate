@@ -219,8 +219,9 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
-      backgroundColor: p.bg,
+    return ProtoBackground(
+      child: Scaffold(
+      backgroundColor: p.bgGradient != null ? Colors.transparent : p.bg,
       body: SafeArea(
         top: false,
         child: Column(
@@ -323,7 +324,7 @@ class _SelfCheckPageState extends State<SelfCheckPage> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   Widget _sectionTitle(Palette p, String title) => Padding(

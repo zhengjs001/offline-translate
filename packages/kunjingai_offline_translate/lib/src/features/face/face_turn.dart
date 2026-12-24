@@ -135,19 +135,19 @@ class FaceTurn {
   static bool shouldAutoSpeak(String side) => true;
 
   /// 历史条目的摘要：面对面是双向对话，语言对用双箭头。
-  static String summary(HistoryEntry entry, {required bool isEn}) =>
-      summaryOf((entry.srcLang, entry.tgtLang), isEn: isEn);
+  static String summary(HistoryEntry entry, {required bool zh}) =>
+      summaryOf((entry.srcLang, entry.tgtLang), zh: zh);
 
-  static String summaryOf((String, String) pair, {required bool isEn}) {
-    final a = _label(pair.$1, isEn);
-    final b = _label(pair.$2, isEn);
+  static String summaryOf((String, String) pair, {required bool zh}) {
+    final a = _label(pair.$1, zh);
+    final b = _label(pair.$2, zh);
     return '$a⇄$b';
   }
 
-  static String _label(String code, bool isEn) {
+  static String _label(String code, bool zh) {
     final l = Languages.byCode(code);
     if (l == null) return code;
-    // 随界面语言切换：中文界面 en 显示「英语」，英文界面才显示 English。
-    return isEn ? l.en : l.zh;
+    // 随界面语言切换：中文界面 en 显示「英语」，其它界面才显示 English。
+    return zh ? l.zh : l.en;
   }
 }

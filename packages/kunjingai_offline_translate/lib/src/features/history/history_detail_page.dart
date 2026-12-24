@@ -88,7 +88,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
       );
     }
 
-    return Scaffold(
+    return ProtoBackground(child: Scaffold(
       // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
       body: SafeArea(top: false,
         child: Column(
@@ -115,7 +115,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
                           // 不能读当前页面的选择：用户可能早就换成别的语种了。
                           _Pill(
                             text: Languages.label(srcLang,
-                                isEn: AppStrings.of(context).isEn),
+                                zh: AppStrings.of(context).isZh),
                             p: p,
                           ),
                           const SizedBox(width: 16),
@@ -126,7 +126,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
                           const SizedBox(width: 16),
                           _Pill(
                             text: Languages.label(tgtLang,
-                                isEn: AppStrings.of(context).isEn),
+                                zh: AppStrings.of(context).isZh),
                             p: p,
                           ),
                         ],
@@ -165,7 +165,7 @@ class _HistoryDetailPageState extends State<HistoryDetailPage> {
           ],
         ),
       ),
-    );
+    ));
   }
 }
 

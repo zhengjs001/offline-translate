@@ -4,7 +4,7 @@
 打成一个 Flutter 包。客户 App 加一条依赖、写十行代码，就有离线翻译能力 —— 不需要写原生、
 不需要配路由、不需要往自己的 `AndroidManifest.xml` 抄权限。
 
-**平台支持（v0.1.5）。** Android 与 iOS 均为 8 屏可用。两端都接了系统通道（电量 / 网络 /
+**平台支持（v0.1.6）。** Android 与 iOS 均为 8 屏可用。两端都接了系统通道（电量 / 网络 /
 通知 / 后台下载保活）与 ML Kit 文字、拍照翻译；iOS 语音两屏（同传 / 面对面）自 0.1.2 起
 也已开放 —— 录音走 `record_darwin`，中文 TTS 走 `KokoroTtsEngine`，不依赖原生桥，
 `voiceSupported == true`。**iOS 侧尚未完成真机全量验收**，客户要接 iOS 请先与我们确认
@@ -61,17 +61,33 @@ class MyApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // wrap 必须套在 MaterialApp 外面：不套也能跑，但下载进度、连接状态
-    // 不会自动重画（要你自己 rebuild）。
-    return KunjingAiTranslateKit.wrap(
-      child: MaterialApp(
-        // 刻意不需要 onGenerateRoute —— SDK 自带页面表，六宫格自己跳
-        home: const Scaffold(body: KunjingAiEntryGrid()),
+    return MaterialApp(
+      // 界面语言跟着宿主切：宿主改 locale 即可，SDK 文案自动跟随（14 种）。
+      // 想跟随系统就删掉 locale 这一行，或传 platformDispatcher.locale。
+      locale: const Locale('zh'),
+      supportedLocales: KunjingAiTranslateKit.supportedLocales,
+      localizationsDelegates: KunjingAiTranslateKit.localizationsDelegates,
+      // 刻意不需要 onGenerateRoute —— SDK 自带页面表，六宫格自己跳
+      home: KunjingAiTranslateKit.wrap(
+        child: const Scaffold(body: KunjingAiEntryGrid()),
       ),
     );
   }
 }
 ```
+
+> `wrap` 放在 `MaterialApp` **里面**（`home` 或 `builder`）：里面的语言监听器
+> 要读宿主解析后的 locale 才能把四个翻译屏的默认源语同步成新界面语言。
+> 放在 `MaterialApp` 外面也能让 SDK 文案跟随宿主切，但这条源语联动不生效。
+
+### 界面语言联动（14 种）
+
+SDK 自带 14 种界面字典：简体中文 `zh`、繁体中文 `zh-Hant`、English `en`、
+日本語 `ja`、한국어 `ko`、Español `es`、Português `pt`、Français `fr`、
+العربية `ar`、Deutsch `de`、Italiano `it`、Русский `ru`、ภาษาไทย `th`、Tiếng Việt `vi`。
+宿主切语言**只需要改自己的 `MaterialApp.locale`**（例如 `setState(() => _locale = const Locale('ja'))`），
+不需要调 SDK 的任何接口；繁体要用 `const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant')`。
+表外语言统一回落英文（`supportedLocales` 第一项）。
 
 到这里就完了：首页六宫格六项 → 文字翻译 / 拍照翻译 / 同传听译 / 面对面 / 资源管理 / 更多，
 点进去都能用，返回栈由 SDK 接管。
@@ -131,7 +147,7 @@ debugPrint(report);   // 客服让客户截图这一屏，能回答 80% 的报�
 
 ```json
 {
-  "sdkVersion": "0.1.5",
+  "sdkVersion": "0.1.6",
   "platform": "android",
   "platformSupported": true,
   "deviceRamMb": 5867,

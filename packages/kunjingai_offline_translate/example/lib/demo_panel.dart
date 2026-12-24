@@ -32,6 +32,7 @@ class _DemoPanelPageState extends State<DemoPanelPage> {
     ('VUB 蓝', Color(0xFF0A84FF)),
     ('追豆钢蓝', Color(0xFF68A6C5)),
     ('awei 黄', Color(0xFFFEF02F)),
+    ('拍问薄荷绿', Color(0xFF66D4AF)),
     ('青绿', Color(0xFF2AA88F)),
     ('橙', Color(0xFFE8833A)),
     ('红', Color(0xFFE5484D)),

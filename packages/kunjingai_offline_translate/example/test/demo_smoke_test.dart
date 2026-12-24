@@ -54,6 +54,7 @@ void main() {
     expect(find.text('VUB AI'), findsOneWidget);
     expect(find.text('追豆 padu'), findsOneWidget);
     expect(find.text('awei ai'), findsOneWidget);
+    expect(find.text('拍问'), findsOneWidget);
 
     await tester.tap(find.text('VUB AI'));
     await tester.pumpAndSettle();
@@ -99,6 +100,37 @@ void main() {
     final appTheme = Theme.of(tester.element(find.byType(Scaffold).first));
     expect(appTheme.scaffoldBackgroundColor, const Color(0xFFF4F5F7),
         reason: '页面底必须是浅灰 #F4F5F7，不能被黄种子染成暖黄');
+  });
+
+  testWidgets('palette 能切到拍问（墨绿近黑底 + 薄荷绿主色）', (tester) async {
+    useSkin(demoSkins.first);
+    addTearDown(() => useSkin(demoSkins.first));
+
+    await tester.pumpWidget(const DemoApp());
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byIcon(Icons.palette_outlined));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('拍问'));
+    await tester.pumpAndSettle();
+
+    expect(currentSkin.value.name, '拍问');
+    expect(currentSkin.value.dark, isTrue, reason: '拍问是深色主题');
+    expect(find.text('当前外观：拍问'), findsOneWidget);
+    final cfg = KunjingAiTheme.config.value;
+    expect(cfg.brand.accent, const Color(0xFF66D4AF), reason: '主色是薄荷绿');
+    expect(cfg.brand.brightness, Brightness.dark);
+    expect(cfg.palette?.bg, const Color(0xFF0B0C0E), reason: '页面底近黑（兜底色）');
+    expect(cfg.palette?.bgGradient, const [
+      Color(0xFF1C3C31),
+      Color(0xFF142B25),
+      Color(0xFF0B0C0E),
+    ], reason: '页面背景是墨绿 → 近黑渐变');
+    expect(cfg.palette?.card, const Color(0xFF1C2023), reason: '卡片/麦克风胶囊深灰');
+    expect(cfg.palette?.fill, const Color(0xFF17302A), reason: '语种胶囊填充墨绿');
+    expect(cfg.palette?.line, const Color(0xFF66D4AF), reason: '胶囊描边薄荷绿');
+    expect(cfg.palette?.primaryFg, const Color(0xFF111111), reason: '薄荷绿底用深字');
+    expect(cfg.chrome.topNav, KunjingAiTopNav.minimal, reason: '透明顶栏 + 细箭头');
   });
 }
 

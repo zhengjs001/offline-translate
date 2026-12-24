@@ -56,7 +56,7 @@ class HistoryPage extends StatefulWidget {
   /// 历史条目是保存时的快照数据；切到英文界面时在展示层做姓名替换。
   /// 中文界面直接返回原文，保证既有文案与 golden 不变。
   static String localizeHistory(String raw, BuildContext context) {
-    if (!AppStrings.of(context).isEn) return raw;
+    if (AppStrings.of(context).isZh) return raw;
     var s = raw;
     for (final e in const {
       '文字翻译': 'hist.text',
@@ -197,7 +197,7 @@ class _HistoryPageState extends State<HistoryPage> {
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
     final state = AppScope.of(context);
-    final isEn = AppStrings.of(context).isEn;
+    final zh = AppStrings.of(context).isZh;
     // 问题 F：本页常亮。用 ScreenAwakeKeeper 这层壳顶替
     // initState / dispose 的 hold-release，布局完全不变（壳原样返回 child）。
     return ScreenAwakeKeeper(
@@ -212,7 +212,7 @@ class _HistoryPageState extends State<HistoryPage> {
             final arrow =
                 e.type == '面对面' ? HistoryPage.faceArrow : HistoryPage.oneWayArrow;
             final langs =
-                '${Languages.label(pair.$1, isEn: isEn)} $arrow ${Languages.label(pair.$2, isEn: isEn)}';
+                '${Languages.label(pair.$1, zh: zh)} $arrow ${Languages.label(pair.$2, zh: zh)}';
             return (
               entry: e,
               icon: HistoryPage._iconFor(e.type),
@@ -230,7 +230,7 @@ class _HistoryPageState extends State<HistoryPage> {
           final selectedCount = selectedKeys.length;
           final allSelected = rows.isNotEmpty && selectedCount == rows.length;
 
-          final Widget body = Scaffold(
+          final Widget body = ProtoBackground(child: Scaffold(
             // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
             body: SafeArea(
               top: false,
@@ -327,7 +327,7 @@ class _HistoryPageState extends State<HistoryPage> {
                 ],
               ),
             ),
-          );
+          ));
 
           // 多选模式下系统返回先退出多选、留在列表页；再按才离开页面。
           return PopScope(

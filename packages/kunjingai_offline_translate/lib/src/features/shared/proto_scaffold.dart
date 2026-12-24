@@ -160,3 +160,29 @@ class ProtoTopNav extends StatelessWidget {
     );
   }
 }
+
+/// 页面背景：客户配了 `KunjingAiPalette.bgGradient` 时，在页面底下铺一整屏
+/// 顶 → 底渐变；没配就原样返回（Scaffold 照旧吃宿主背景色）。
+///
+/// 为什么用 `DecoratedBox` 包 Scaffold 而不是给 Scaffold 设 backgroundColor：
+/// Scaffold 只吃纯色，渐变只能画在它下面；这里把内层 Scaffold 的背景临时置透明，
+/// 渐变才透得出来。没配渐变时整棵树与原来完全一样（golden 零像素变化）。
+class ProtoBackground extends StatelessWidget {
+  const ProtoBackground({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Tokens.of(context);
+    final gradient = p.bgLinearGradient;
+    if (gradient == null) return child;
+    return DecoratedBox(
+      decoration: BoxDecoration(color: p.bg, gradient: gradient),
+      child: Theme(
+        data: Theme.of(context).copyWith(scaffoldBackgroundColor: Colors.transparent),
+        child: child,
+      ),
+    );
+  }
+}

@@ -419,7 +419,7 @@ class _LangPickerState extends State<LangPicker> with SingleTickerProviderStateM
                                           children: [
                                             // 选中：t1 加粗；未选：t2 常规
                                             Text(
-                                              AppStrings.of(context).isEn ? l.en : l.zh,
+                                              AppStrings.of(context).isZh ? l.zh : l.en,
                                               style: TextStyle(
                                                 fontSize: 15,
                                                 fontWeight: on ? FontWeight.w600 : FontWeight.w400,

@@ -54,8 +54,45 @@ class MtSwitchOutcome {
   bool get changed => dropped.isNotEmpty || mapped.isNotEmpty;
 }
 
-/// 界面语言选项（原型 LANG_APP_OPTS：跟随系统 / 简体中文 / English）。
-enum AppLang { follow, zh, en }
+/// 界面语言选项：跟随系统 + 14 种界面语言。
+///
+/// 顺序即「我的 → 语言」列表顺序（简体中文、English 后接 12 种新增语言）。
+/// 持久化存 `name`，老的 `follow` / `zh` / `en` 值原样兼容。
+enum AppLang {
+  follow('', ''),
+  zh('zh', '简体中文'),
+  en('en', 'English'),
+  ja('ja', '日本語'),
+  ko('ko', '한국어'),
+  es('es', 'Español'),
+  pt('pt', 'Português'),
+  fr('fr', 'Français'),
+  zhHant('zh-Hant', '中文繁體'),
+  ar('ar', 'العربية'),
+  de('de', 'Deutsch'),
+  it('it', 'Italiano'),
+  ru('ru', 'Русский'),
+  th('th', 'ไทย'),
+  vi('vi', 'Tiếng Việt');
+
+  const AppLang(this.code, this.nativeName);
+
+  /// 语言码（`zh-Hant` 是唯一带脚本的写法）。[follow] 为空串。
+  final String code;
+
+  /// 本族语写法（语言列表右侧那列）：日本語 / 한국어 / Español …
+  final String nativeName;
+
+  /// App 内文案语言列表里的 key 后缀：`langApp.<name>`。
+  String get key => name;
+
+  /// 传给 `MaterialApp.locale` 的值；[follow] 返回 null（由宿主决定跟随谁）。
+  Locale? get locale => switch (this) {
+        follow => null,
+        zhHant => const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+        _ => Locale(code),
+      };
+}
 
 /// 拍照历史里的一块译文（归一化包围盒 + 译文）。
 ///
@@ -680,8 +717,11 @@ class AppState extends ChangeNotifier {
   ///
   /// 入参是正在下载的**引擎任务 id**（如 `asr.qwen3-asr-0.6b`），所以只能按前缀
   /// 判类别，不能反查 UI 的 asr/tts/mt1 —— 那几个 id 是 UI 侧的叫法。
+  /// 系统通知栏文案选英文还是中文：非中文界面都先走英文（通知不进 App 内字典）。
+  bool get _noticeEn => _appLang != AppLang.zh && _appLang != AppLang.follow;
+
   String _downloadNotice(List<String> activeIds, int done, int total) {
-    final en = _appLang == AppLang.en;
+    final en = _noticeEn;
     final pct = total > 0 ? ' ${(done * 100) ~/ total}%' : '';
     if (activeIds.length > 1) {
       return en
@@ -748,7 +788,7 @@ class AppState extends ChangeNotifier {
     var done = -1;
     var total = -1;
     if (pkgActive && langActive) {
-      text = _appLang == AppLang.en
+      text = _noticeEn
           ? 'Downloading 2 items'
           : '正在下载 2 项资源';
     } else if (pkgActive) {
@@ -768,10 +808,10 @@ class AppState extends ChangeNotifier {
   }
 
   String _finishNoticeText() =>
-      _appLang == AppLang.en ? 'Download complete' : '资源已下载完成';
+      _noticeEn ? 'Download complete' : '资源已下载完成';
 
   String _langNoticeText(LangDownloadHub hub) {
-    final en = _appLang == AppLang.en;
+    final en = _noticeEn;
     if (hub.batchRunning) {
       return en
           ? 'Downloading language packs ${hub.batchDone}/${hub.batchTotal}'

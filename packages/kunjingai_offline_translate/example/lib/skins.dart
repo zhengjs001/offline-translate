@@ -49,7 +49,7 @@ class DemoSkin {
   Color get accent => config.brand.accent ?? const Color(0xFF2AA88F);
 }
 
-/// 四套样本。顺序即弹窗里的顺序，第一项是启动默认。
+/// 五套样本。顺序即弹窗里的顺序，第一项是启动默认。
 const demoSkins = <DemoSkin>[
   DemoSkin(
     name: 'SDK 默认',
@@ -177,6 +177,47 @@ const demoSkins = <DemoSkin>[
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),
     ),
     dark: false,
+  ),
+  // 拍问：深墨绿渐变底（顶部 #1C3C31 → 中段 #142B25 → 底部近黑 #0B0C0E）+ 薄荷绿主色 #66D4AF。
+  // 渐变走 palette.bgGradient，SDK 各页用 ProtoBackground 铺在 Scaffold 底下；bg 留作兜底纯色。
+  DemoSkin(
+    name: '拍问',
+    note: '墨绿近黑底 + 薄荷绿主色，语种胶囊带薄荷描边，顶栏只留细箭头',
+    config: KunjingAiConfig(
+      brand: KunjingAiBrand(
+        accent: Color(0xFF66D4AF), // 主色：薄荷绿（稿中播放圆钮 / 语种胶囊描边）
+        brightness: Brightness.dark, // 强制深色（不跟随系统）
+        // fontScale 未传 = 默认 1.0（不缩放字号）
+      ),
+      // grid 未传 = 默认 2 列 / 卡高 99.5 / 间距 14 / 圆角 22
+      // 色板 10 个字段写全，取自稿子截图采样值；其余派生值保持 SDK 规则。
+      palette: KunjingAiPalette(
+        bg: Color(0xFF0B0C0E), // 兜底底色（渐变不可用时的近黑）
+        // 页面背景渐变：顶 → 底。取自稿子整屏采样：顶部墨绿 → 中段墨绿 → 底部近黑。
+        bgGradient: [
+          Color(0xFF1C3C31), // 顶部：墨绿
+          Color(0xFF142B25), // 中段
+          Color(0xFF0B0C0E), // 底部：近黑
+        ],
+        card: Color(0xFF1C2023), // 卡片面：面对面底部两枚麦克风胶囊的深灰
+        elevated: Color(0xFF1F2528), // 弹窗 / 抽屉 / 浮层：比卡片亮一档
+        fill: Color(0xFF17302A), // 语种胶囊 / 输入框 / 译文区填充底：墨绿
+        // 稿子里两枚语种胶囊是 1px 薄荷绿描边；SDK 的胶囊描边走 line，所以这里直接给主色。
+        // line2 会跟着同色，分隔线 / 选中态等也统一成薄荷绿。
+        line: Color(0xFF66D4AF),
+        t1: Color(0xFFFFFFFF), // 主文字：纯白（标题 / 胶囊 / 计时）
+        t2: Color(0xFFB8C5C0), // 次级文字：说明 / 时间 / 未选中
+        t3: Color(0xFF7A8883), // 占位符、禁用态、弱提示
+        primaryBg: Color(0xFF66D4AF), // 弹窗主按钮 + 历史左滑删除胶囊：薄荷绿底
+        // 薄荷绿上的白字对比度约 1.8（< 2.8，不达标）→ 用深字（与追豆同一判据）；
+        // 稿里的白色播放三角是听译录音条写死的白色图标，不走 onAccent。
+        primaryFg: Color(0xFF111111),
+      ),
+      // 顶栏用 minimal：透明底 + 细箭头（稿子顶栏就是叠在墨绿渐变上的）
+      chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),
+      // hairlineBorder 保持默认 true：语种胶囊的薄荷描边要靠它；其余常规描边也一并带薄荷色
+    ),
+    dark: true,
   ),
 ];
 

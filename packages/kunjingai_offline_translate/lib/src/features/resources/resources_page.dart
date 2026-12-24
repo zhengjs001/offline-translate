@@ -244,7 +244,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
+    return ProtoBackground(child: Scaffold(
       // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
       body: SafeArea(top: false,
         child: Column(
@@ -298,7 +298,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
           ],
         ),
       ),
-    );
+    ));
   }
 
   /// 2026-12-13 资源页改版：九格只留一行大字（优点词），小字行全部删除。

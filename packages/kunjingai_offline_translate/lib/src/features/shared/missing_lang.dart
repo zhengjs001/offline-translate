@@ -19,7 +19,7 @@ import 'proto_dialogs.dart';
 String langDisplayName(BuildContext context, String code) {
   final l = Languages.byCode(code);
   if (l == null) return context.t('picker.unknown');
-  return AppStrings.of(context).isEn ? l.en : l.zh;
+  return AppStrings.of(context).isZh ? l.zh : l.en;
 }
 
 /// 缺语种模型时的统一弹窗：说清楚**缺哪个语言**，点「去下载」就直接下它。

@@ -1,19 +1,87 @@
 import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 
-/// 中英字典 + context.t() 取值层（03 §13.7）。
+import 'dialects/ar.dart';
+import 'dialects/de.dart';
+import 'dialects/es.dart';
+import 'dialects/fr.dart';
+import 'dialects/it.dart';
+import 'dialects/ja.dart';
+import 'dialects/ko.dart';
+import 'dialects/pt.dart';
+import 'dialects/ru.dart';
+import 'dialects/th.dart';
+import 'dialects/vi.dart';
+import 'dialects/zh_hant.dart';
+
+/// 14 种界面语言字典 + context.t() 取值层（03 §13.7）。
 /// 文案与 高保真原型.html 的 I18N 对齐：中文逐字一致，英文复用原型译文。
-/// W3 补齐 12 屏 / 共享组件 / 门控与提示的全部文案。
+/// 2026-12-24：界面语言从 中/英 扩到 14 种（新增繁中 + 日韩西葡法阿德意俄泰越）。
 class AppStrings {
-  /// SDK 支持的界面语言。
+  /// SDK 支持的界面语言（14 种）。
   ///
   /// **顺序不能反**：Flutter 在宿主 locale 不在表里时，回落到这里的**第一个**。
-  /// 写 `[zh, en]` 会让西语 / 阿语用户看到中文界面；`[en, zh]` 才是「看不懂时
+  /// 写 `[zh, en]` 会让西语 / 阿语用户看到中文界面；`[en, ...]` 才是「看不懂时
   /// 给英文」这个预期。宿主 App 把它直接填进 `MaterialApp.supportedLocales`。
-  static const supportedLocales = [Locale('en'), Locale('zh')];
+  static const supportedLocales = [
+    Locale('en'),
+    Locale('zh'),
+    Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant'),
+    Locale('ja'),
+    Locale('ko'),
+    Locale('es'),
+    Locale('pt'),
+    Locale('fr'),
+    Locale('ar'),
+    Locale('de'),
+    Locale('it'),
+    Locale('ru'),
+    Locale('th'),
+    Locale('vi'),
+  ];
 
-  /// 表外语言的落点。二期加第三、第四种语言时改这里即可。
+  /// 表外语言的落点。
   static const Locale fallbackLocale = Locale('en');
+
+  /// 界面语言字典表：key = 归一化语言码（`zh_Hant` 与 `zh` 分开）。
+  static const Map<String, Map<String, String>> _dicts = {
+    'zh': _zh,
+    'zh_Hant': _zhHant,
+    'en': _en,
+    'ja': _ja,
+    'ko': _ko,
+    'es': _es,
+    'pt': _pt,
+    'fr': _fr,
+    'ar': _ar,
+    'de': _de,
+    'it': _it,
+    'ru': _ru,
+    'th': _th,
+    'vi': _vi,
+  };
+
+  /// 把 Locale 归一成字典码：台湾/香港/澳门或带 Hant 脚本的中文 → `zh_Hant`；
+  /// 其余按语言码查表，表外一律回到 `en`。
+  static String codeOf(Locale locale) {
+    final lang = locale.languageCode.toLowerCase();
+    if (lang == 'zh') {
+      final script = locale.scriptCode;
+      if (script == 'Hant' || script == 'hant') return 'zh_Hant';
+      final country = (locale.countryCode ?? '').toUpperCase();
+      if (country == 'TW' || country == 'HK' || country == 'MO') return 'zh_Hant';
+      return 'zh';
+    }
+    return _dicts.containsKey(lang) ? lang : 'en';
+  }
+
+  /// 某语言码在 `MaterialApp.locale` 里对应的 Locale（`zh_Hant` 用脚本码表达）。
+  static Locale localeOf(String code) {
+    if (code == 'zh_Hant') {
+      return const Locale.fromSubtags(languageCode: 'zh', scriptCode: 'Hant');
+    }
+    return Locale(code);
+  }
 
   static const _zh = <String, String>{
     'online': '在线',
@@ -330,7 +398,20 @@ class AppStrings {
     'theme.sheet': '选择外观',
     'langApp.follow': '跟随系统',
     'langApp.zh': '简体中文',
+    'langApp.zhHant': '中文（繁体）',
     'langApp.en': 'English',
+    'langApp.ja': '日语',
+    'langApp.ko': '韩语',
+    'langApp.es': '西班牙语',
+    'langApp.pt': '葡萄牙语',
+    'langApp.fr': '法语',
+    'langApp.ar': '阿拉伯语',
+    'langApp.de': '德语',
+    'langApp.it': '意大利语',
+    'langApp.ru': '俄语',
+    'langApp.th': '泰语',
+    'langApp.vi': '越南语',
+    'me.uiLangTitle': '界面语言',
     'about.title': '关于',
     'about.brandFull': '译了么',
     'about.versionLine': '版本 1.0.0',
@@ -731,8 +812,21 @@ class AppStrings {
     'theme.dark': 'Dark',
     'theme.sheet': 'Choose appearance',
     'langApp.follow': 'Follow system',
-    'langApp.zh': '简体中文',
+    'langApp.zh': 'Simplified Chinese',
+    'langApp.zhHant': 'Traditional Chinese',
     'langApp.en': 'English',
+    'langApp.ja': 'Japanese',
+    'langApp.ko': 'Korean',
+    'langApp.es': 'Spanish',
+    'langApp.pt': 'Portuguese',
+    'langApp.fr': 'French',
+    'langApp.ar': 'Arabic',
+    'langApp.de': 'German',
+    'langApp.it': 'Italian',
+    'langApp.ru': 'Russian',
+    'langApp.th': 'Thai',
+    'langApp.vi': 'Vietnamese',
+    'me.uiLangTitle': 'UI Language',
     'about.title': 'About',
     'about.brandFull': 'Yileme',
     'about.versionLine': 'Version 1.0.0',
@@ -848,21 +942,41 @@ class AppStrings {
     'voice.speak': 'Playing: {x}',
   };
 
+  static const _zhHant = kDictZhHant;
+  static const _ja = kDictJa;
+  static const _ko = kDictKo;
+  static const _es = kDictEs;
+  static const _pt = kDictPt;
+  static const _fr = kDictFr;
+  static const _ar = kDictAr;
+  static const _de = kDictDe;
+  static const _it = kDictIt;
+  static const _ru = kDictRu;
+  static const _th = kDictTh;
+  static const _vi = kDictVi;
+
   final Locale locale;
 
   AppStrings(this.locale);
 
-  bool get isEn => locale.languageCode == 'en';
+  /// 归一化语言码：`zh` / `zh_Hant` / `en` / `ja` / ... / 表外回落 `en`。
+  String get langCode => codeOf(locale);
+
+  bool get isEn => langCode == 'en';
+
+  /// 是否中文界面（简体或繁体）。语种名等「中文界面显中文」的判断统一用它。
+  bool get isZh => langCode == 'zh' || langCode == 'zh_Hant';
 
   /// vars 替换原型占位符，如 t('toast.connected', {'x': name})。
   String t(String key, [Map<String, String>? vars]) {
-    // 表外语言一律取英文字典：客户 App 是西语 / 阿语时，SDK 里掉中文比掉英文
-    // 更糟（两种都不对，但英文至少能猜）。二期补字典时在这里加 case。
-    final dict = switch (locale.languageCode) {
-      'zh' => _zh,
-      _ => _en,
-    };
-    var s = dict[key] ?? _zh[key] ?? key;
+    final code = langCode;
+    final dict = _dicts[code] ?? _en;
+    // 字典缺项时：繁中先回落到简体，再英文；其余回落英文 / 简体。
+    var s = dict[key] ??
+        (code == 'zh_Hant' ? _zh[key] : null) ??
+        _en[key] ??
+        _zh[key] ??
+        key;
     if (vars != null) {
       vars.forEach((k, v) => s = s.replaceAll('{$k}', v));
     }
@@ -885,7 +999,7 @@ class AppStringsDelegate extends LocalizationsDelegate<AppStrings> {
 
   @override
   bool isSupported(Locale locale) =>
-      AppStrings.supportedLocales.any((l) => l.languageCode == locale.languageCode);
+      AppStrings.supportedLocales.any((l) => AppStrings.codeOf(l) == AppStrings.codeOf(locale));
 
   @override
   Future<AppStrings> load(Locale locale) =>

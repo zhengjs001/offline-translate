@@ -687,7 +687,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
     final l = Languages.byCode(code);
     if (l == null) return context.t('picker.unknown');
     // 随界面语言切换：中文界面 en 显示「英语」，英文界面才显示 English。
-    return AppStrings.of(context).isEn ? l.en : l.zh;
+    return AppStrings.of(context).isZh ? l.zh : l.en;
   }
 
   /// 当前源语种的文字系统有没有 OCR 模型。
@@ -922,7 +922,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
         if (didPop) return;
         unawaited(_leavePage());
       },
-      child: Scaffold(
+      child: ProtoBackground(child: Scaffold(
         // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
         body: SafeArea(top: false,
           child: Column(
@@ -1037,7 +1037,7 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
             ],
           ),
         ),
-      ),
+      )),
     );
   }
 

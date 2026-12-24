@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 
 /// 品牌外观配置。
@@ -206,6 +207,7 @@ class KunjingAiConfig {
 class KunjingAiPalette {
   const KunjingAiPalette({
     this.bg,
+    this.bgGradient,
     this.card,
     this.elevated,
     this.fill,
@@ -217,8 +219,14 @@ class KunjingAiPalette {
     this.primaryFg,
   });
 
-  /// 页面底色。
+  /// 页面底色（纯色）。配了 [bgGradient] 时它作为渐变不可用时的兜底色。
   final Color? bg;
+
+  /// 页面背景渐变：从页面顶部到底部依次铺开（至少两个色）。
+  ///
+  /// 例如拍问的「墨绿 → 近黑」传 `[Color(0xFF1C3C31), Color(0xFF142B25), Color(0xFF0B0C0E)]`。
+  /// null = 纯色 [bg]（SDK 默认行为，其它皮肤一个像素都不动）。
+  final List<Color>? bgGradient;
 
   /// 卡片 / 列表行 / 输入区的面。
   final Color? card;
@@ -251,6 +259,7 @@ class KunjingAiPalette {
   /// 一个字段都没给（等价于没配）。
   bool get isEmpty =>
       bg == null &&
+      bgGradient == null &&
       card == null &&
       elevated == null &&
       fill == null &&
@@ -263,6 +272,7 @@ class KunjingAiPalette {
 
   KunjingAiPalette copyWith({
     Color? bg,
+    List<Color>? bgGradient,
     Color? card,
     Color? elevated,
     Color? fill,
@@ -275,6 +285,7 @@ class KunjingAiPalette {
   }) {
     return KunjingAiPalette(
       bg: bg ?? this.bg,
+      bgGradient: bgGradient ?? this.bgGradient,
       card: card ?? this.card,
       elevated: elevated ?? this.elevated,
       fill: fill ?? this.fill,
@@ -291,6 +302,7 @@ class KunjingAiPalette {
   bool operator ==(Object other) =>
       other is KunjingAiPalette &&
       other.bg == bg &&
+      listEquals(other.bgGradient, bgGradient) &&
       other.card == card &&
       other.elevated == elevated &&
       other.fill == fill &&
@@ -303,7 +315,17 @@ class KunjingAiPalette {
 
   @override
   int get hashCode => Object.hash(
-      bg, card, elevated, fill, line, t1, t2, t3, primaryBg, primaryFg);
+      bg,
+      Object.hashAll(bgGradient ?? const []),
+      card,
+      elevated,
+      fill,
+      line,
+      t1,
+      t2,
+      t3,
+      primaryBg,
+      primaryFg);
 }
 
 /// 顶栏形态。
