@@ -215,7 +215,7 @@ const demoSkins = <DemoSkin>[
         primaryBg: Color(0xFF66D4AF), // 弹窗主按钮 + 历史左滑删除胶囊：薄荷绿底
         // 薄荷绿上的白字对比度约 1.8（< 2.8，不达标）→ 用深字（与追豆同一判据）；
         // 稿里的白色播放三角是听译录音条写死的白色图标，不走 onAccent。
-        primaryFg: Color(0xFF111111),
+        primaryFg: Color(0xFFFFFFFF), // 主色底文字用白色（面对面「点击翻译」），minimal 弹窗按钮走 accent 不受影响
       ),
       // 顶栏用 minimal：透明底 + 细箭头（稿子顶栏就是叠在墨绿渐变上的）
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),

@@ -135,7 +135,7 @@ void main() {
     expect(cfg.palette?.fill, const Color(0xFF17302A), reason: '语种胶囊填充墨绿');
     expect(cfg.palette?.line, const Color(0x00000000), reason: '描边与分隔线全透明');
     expect(cfg.palette?.pillLine, const Color(0xFF66D4AF), reason: '仅语种胶囊保留薄荷绿描边');
-    expect(cfg.palette?.primaryFg, const Color(0xFF111111), reason: '薄荷绿底用深字');
+    expect(cfg.palette?.primaryFg, const Color(0xFFFFFFFF), reason: '主色底文字用白色');
     expect(cfg.chrome.topNav, KunjingAiTopNav.minimal, reason: '透明顶栏 + 细箭头');
     expect(cfg.dialogAnimation, isTrue, reason: '仅拍问开启弹窗进出场动画');
     expect(cfg.dialogStyle, KunjingAiDialogStyle.minimal, reason: '仅拍问用极简弹窗样式');

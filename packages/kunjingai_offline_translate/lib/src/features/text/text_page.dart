@@ -404,7 +404,7 @@ class _SmallBtn extends StatelessWidget {
     final style = TextStyle(
       fontSize: 12,
       fontWeight: FontWeight.w600,
-      color: primary ? p.onAccent : p.t1,
+      color: primary ? p.primaryFg : p.t1,
     );
     Widget text(String s) => Text(s, style: style);
     return GestureDetector(

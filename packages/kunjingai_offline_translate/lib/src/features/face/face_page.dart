@@ -1384,13 +1384,12 @@ class _FacePageState extends State<FacePage> with SingleTickerProviderStateMixin
               ),
               child: Text(
                 context.t('face.tapToEnd'),
-                // 底色是 p.accent，前景跟随 onAccent（按对比度自动选黑/白）：
-                // awei 明黄底出黑字，默认绿 / VUB 蓝底仍是白字。
-                // 不要写死 Colors.white：浅色主色上根本看不清。
+                // 前景走 p.primaryFg：默认与 onAccent 一致（按对比度自动选黑/白），
+                // 客户可通过 palette.primaryFg 单独指定（拍问薄荷绿底上要白字）。
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w600,
-                  color: p.onAccent,
+                  color: p.primaryFg,
                 ),
               ),
             ),
