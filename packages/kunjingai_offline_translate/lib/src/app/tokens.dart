@@ -85,7 +85,7 @@ class Tokens {
     final palette = config.palette;
     var out = (palette == null || palette.isEmpty) ? base : base.merge(palette);
     final brand = config.brand.accent;
-    if (brand != null) out = out.withAccent(brand);
+    if (brand != null) out = out.withAccent(brand, override: palette);
     return out;
   }
 }
@@ -219,7 +219,7 @@ class Palette {
   ///
   /// 只换强调色，不动背景 / 文字 / 分隔线 —— 那几层是原型 1:1 的设计基线，
   /// 客户换主色是想让自己的品牌色出现在按钮和进度条上，不是想把整个界面重刷。
-  Palette withAccent(Color accent) {
+  Palette withAccent(Color accent, {KunjingAiPalette? override}) {
     // 新主色对应的前景色（与 [onAccent] 同一判据）。
     final nextOnAccent = _contrast(accent, const Color(0xFFFFFFFF)) >= 2.8
         ? const Color(0xFFFFFFFF)
@@ -243,9 +243,14 @@ class Palette {
       t1: t1,
       t2: t2,
       t3: t3,
-      // 换主色时：没被单独覆盖的「弹窗主按钮」跟着新主色走；覆盖过的保留。
-      primaryBg: primaryBg == this.accent ? accent : primaryBg,
-      primaryFg: primaryFg == onAccent ? nextOnAccent : primaryFg,
+      // 换主色时：只有「客户没显式覆盖」的 primaryBg/primaryFg 才跟着新主色重算；
+      // 显式覆盖过的（如拍问 primaryFg=#FFFFFF）必须原样保留。
+      primaryBg: (override?.primaryBg == null && primaryBg == this.accent)
+          ? accent
+          : primaryBg,
+      primaryFg: (override?.primaryFg == null && primaryFg == onAccent)
+          ? nextOnAccent
+          : primaryFg,
     );
   }
 
