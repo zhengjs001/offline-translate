@@ -138,9 +138,8 @@ Future<TtsOutcome> speakText(
 /// 18 号文档：副标题（「语音包未下载（约 N MB）」）按产品要求移除，所以这里
 /// 不再读取 `downloadSizeMB` —— 弹窗只剩标题 + 两个按钮。
 Future<bool> _askPack(BuildContext context) async {
-  final ok = await showDialog<bool>(
+  final ok = await showProtoDialog<bool>(
     context: context,
-    barrierColor: Colors.transparent,
     builder: (ctx) => Material(
       color: Colors.transparent,
       child: ProtoDialog(

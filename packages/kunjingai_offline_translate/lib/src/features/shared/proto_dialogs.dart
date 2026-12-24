@@ -42,120 +42,153 @@ class ProtoDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
     final animate = KunjingAiTheme.config.value.dialogAnimation;
-    return GestureDetector(
-      onTap: onMaskTap ?? onCancel ?? () => Navigator.of(context).pop(),
-      behavior: HitTestBehavior.opaque,
+    // 进出场都跟着路由动画走：showProtoDialog 的 animation 进场 0→1、退场 1→0，
+    // 所以遮罩与卡片在打开和关闭两个方向都有动画。
+    final routeAnim = animate ? ModalRoute.of(context)?.animation : null;
+
+    final Widget card = GestureDetector(
+      onTap: () {},
       child: Container(
-        color: const Color(0x9E000000), // rgba(0,0,0,.62)
-        alignment: Alignment.center,
-        padding: const EdgeInsets.all(30),
-        child: _DialogEnterAnimation(
-          enabled: animate,
-          child: GestureDetector(
-            onTap: () {},
-            child: Container(
-            width: double.infinity,
-            decoration: BoxDecoration(
-              color: p.elevated,
-              border: Border.all(color: p.line),
-              borderRadius: BorderRadius.circular(22),
-            ),
-            child: Stack(
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: p.elevated,
+          border: Border.all(color: p.line),
+          borderRadius: BorderRadius.circular(22),
+        ),
+        child: Stack(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 22, 20, 22),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 产品要求：所有弹窗去掉顶部图标，右上角加 X 关闭。
+                  // 标题两侧留出 X 的宽度，短标题居中不被压到一边。
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 22),
+                    child: Text(
+                      title,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1),
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 6),
+                    Text(subtitle!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.6, color: p.t2)),
+                  ],
+                  // 没有副标题时（保存确认），标题和按钮之间要留够呼吸：
+                  // 原来 6 太挤，看起来像按钮粘在标题上。
+                  SizedBox(height: subtitle == null ? 14 : 18),
+                  Row(
                     children: [
-                      // 产品要求：所有弹窗去掉顶部图标，右上角加 X 关闭。
-                      // 标题两侧留出 X 的宽度，短标题居中不被压到一边。
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 22),
-                        child: Text(
-                          title,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600, color: p.t1),
-                        ),
-                      ),
-                      if (subtitle != null) ...[
-                        const SizedBox(height: 6),
-                        Text(subtitle!, textAlign: TextAlign.center, style: TextStyle(fontSize: 12.5, height: 1.6, color: p.t2)),
+                      if (showCancel) ...[
+                        Expanded(child: _DlgBtn(label: cancelText ?? context.t('commonCancel'), primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
+                        const SizedBox(width: 10),
                       ],
-                      // 没有副标题时（保存确认），标题和按钮之间要留够呼吸：
-                      // 原来 6 太挤，看起来像按钮粘在标题上。
-                      SizedBox(height: subtitle == null ? 14 : 18),
-                      Row(
-                        children: [
-                          if (showCancel) ...[
-                            Expanded(child: _DlgBtn(label: cancelText ?? context.t('commonCancel'), primary: false, p: p, onTap: onCancel ?? () => Navigator.of(context).pop())),
-                            const SizedBox(width: 10),
-                          ],
-                          Expanded(child: _DlgBtn(label: okText, primary: true, p: p, onTap: onOk)),
-                        ],
-                      ),
+                      Expanded(child: _DlgBtn(label: okText, primary: true, p: p, onTap: onOk)),
                     ],
                   ),
-                ),
-                Positioned(
-                  top: 4,
-                  right: 4,
-                  child: Semantics(
-                    button: true,
-                    label: context.t('commonClose'),
-                    child: GestureDetector(
-                      key: const Key('proto-dialog-close'),
-                      behavior: HitTestBehavior.opaque,
-                      onTap: onCancel ?? () => Navigator.of(context).pop(),
-                      child: SizedBox(
-                        width: 40,
-                        height: 40,
-                        child: Center(
-                          // 截图：X 落在浅色圆形底上（panel2/fill），图标用次级字色。
-                          child: Container(
-                            width: 26,
-                            height: 26,
-                            decoration: BoxDecoration(color: p.panel2, shape: BoxShape.circle),
-                            child: Center(child: ProtoIconWidget('x', size: 14, color: p.t2)),
-                          ),
-                        ),
+                ],
+              ),
+            ),
+            Positioned(
+              top: 4,
+              right: 4,
+              child: Semantics(
+                button: true,
+                label: context.t('commonClose'),
+                child: GestureDetector(
+                  key: const Key('proto-dialog-close'),
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onCancel ?? () => Navigator.of(context).pop(),
+                  child: SizedBox(
+                    width: 40,
+                    height: 40,
+                    child: Center(
+                      // 截图：X 落在浅色圆形底上（panel2/fill），图标用次级字色。
+                      child: Container(
+                        width: 26,
+                        height: 26,
+                        decoration: BoxDecoration(color: p.panel2, shape: BoxShape.circle),
+                        child: Center(child: ProtoIconWidget('x', size: 14, color: p.t2)),
                       ),
                     ),
                   ),
                 ),
-              ],
+              ),
             ),
-          ),
-          ),
+          ],
         ),
       ),
+    );
+
+    void dismiss() {
+      final a = onMaskTap ?? onCancel ?? () => Navigator.of(context).pop();
+      a();
+    }
+
+    if (routeAnim == null) {
+      return GestureDetector(
+        onTap: dismiss,
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          color: const Color(0x9E000000), // rgba(0,0,0,.62)
+          alignment: Alignment.center,
+          padding: const EdgeInsets.all(30),
+          child: card,
+        ),
+      );
+    }
+
+    return AnimatedBuilder(
+      animation: routeAnim,
+      builder: (context, _) {
+        final t = routeAnim.value.clamp(0.0, 1.0);
+        return GestureDetector(
+          onTap: dismiss,
+          behavior: HitTestBehavior.opaque,
+          child: Container(
+            color: Color(0x9E000000).withValues(alpha: 0.62 * t),
+            alignment: Alignment.center,
+            padding: const EdgeInsets.all(30),
+            child: Transform.scale(
+              scale: 0.88 + 0.12 * Curves.easeOutBack.transform(t),
+              child: Opacity(
+                key: const Key('proto-dialog-animated-card'),
+                opacity: t,
+                child: card,
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
-/// 弹窗进场动画：从中心轻微放大 + 淡入（220 ms）。
+/// 统一的弹窗路由：把进出场动画交给路由 [ModalRoute.animation] 驱动。
 ///
-/// 由 [KunjingAiConfig.dialogAnimation] 控制，默认关闭 —— 既有客户皮肤一个像素
-/// 都不动；只有拍问这类需要弹窗动效的皮肤开启。仅做进场，关闭仍即时收起。
-class _DialogEnterAnimation extends StatelessWidget {
-  const _DialogEnterAnimation({required this.enabled, required this.child});
-
-  final bool enabled;
-  final Widget child;
-
-  @override
-  Widget build(BuildContext context) {
-    if (!enabled) return child;
-    return TweenAnimationBuilder<double>(
-      tween: Tween<double>(begin: 0, end: 1),
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOut,
-      builder: (context, t, child) => Transform.scale(
-        scale: 0.88 + 0.12 * Curves.easeOutBack.transform(t),
-        child: Opacity(opacity: t.clamp(0.0, 1.0), child: child),
-      ),
-      child: child,
-    );
-  }
+/// 为什么不用 `showDialog`：它的 `DialogRoute` 默认只有 150ms 淡入、无缩放，
+/// 且 `transitionBuilder` 无法自定义；这里用 `showGeneralDialog` 自定义时长，
+/// 由 [ProtoDialog] 按 `dialogAnimation` 开关决定遮罩与卡片是否做进出场动画。
+/// 开关默认关闭，其它客户皮肤行为与原来完全一致。
+Future<T?> showProtoDialog<T extends Object?>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+}) {
+  return showGeneralDialog<T>(
+    context: context,
+    barrierColor: Colors.transparent,
+    barrierDismissible: false, // 遮罩点击由 ProtoDialog 自己处理（含 onMaskTap 语义）
+    transitionDuration: const Duration(milliseconds: 220),
+    pageBuilder: (ctx, _, __) => Material(
+      color: Colors.transparent,
+      child: builder(ctx),
+    ),
+    // 不在这里叠 FadeTransition：遮罩和卡片由 ProtoDialog 分别驱动，
+    // 避免整块遮罩跟着缩放。
+    transitionBuilder: (_, __, ___, child) => child,
+  );
 }
 
 class _DlgBtn extends StatelessWidget {
@@ -494,10 +527,9 @@ Future<String?> showGateDialog(
   required String okText,
   required String result,
 }) async {
-  return showDialog<String>(
+  return showProtoDialog<String>(
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
-    barrierColor: Colors.transparent,
     builder: (_) => Material(
       // showDialog 的路由无 Material 祖先时，部分 Android 机型会给 Text 套上
       // 平台默认 textAppearance（纯黄下划线/边框），显式 Material + transparent 消除。
@@ -525,7 +557,6 @@ Future<Language?> showLangPicker(
   return showGeneralDialog<Language>(
     context: context,
     // 遮罩由 Widget 自身绘制（含淡入），路由层透明，避免双层叠加。
-    barrierColor: Colors.transparent,
     barrierDismissible: false,
     transitionDuration: Duration.zero,
     pageBuilder: (_, _, _) => Material(
@@ -546,10 +577,9 @@ Future<Language?> showLangPicker(
 /// 不写副标题：用户实测那句「当前有未保存的翻译内容…」纯属复述标题，
 /// 弹窗上多两行小字只会让人多读一遍。标题「是否保存记录？」已经把事说清了。
 Future<bool?> showSaveConfirm(BuildContext context) {
-  return showDialog<bool>(
+  return showProtoDialog<bool>(
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
-    barrierColor: Colors.transparent,
     builder: (ctx) => Material(
       color: Colors.transparent,
       child: ProtoDialog(
@@ -573,10 +603,9 @@ Future<bool?> showSaveConfirm(BuildContext context) {
 /// primaryBg/primaryFg（追豆蓝底黑字、awei 黑底黄字）。
 /// 返回 true 才真删；点遮罩 / 取消 / X 都返回 false。
 Future<bool> showDeleteHistoryDialog(BuildContext context) async {
-  final ok = await showDialog<bool>(
+  final ok = await showProtoDialog<bool>(
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
-    barrierColor: Colors.transparent,
     builder: (ctx) => Material(
       color: Colors.transparent,
       child: ProtoDialog(
@@ -595,10 +624,9 @@ Future<bool> showDeleteHistoryDialog(BuildContext context) async {
 /// 全部下载完成提示层：原型 L1055-1064 只有一个「知道了」，L1827 确认后回首页。
 Future<void> showAllDoneDialog(BuildContext context) {
   final navigator = Navigator.of(context);
-  return showDialog<void>(
+  return showProtoDialog<void>(
     context: context,
     // 遮罩由 Widget 自身绘制，showDialog 路由层透明，避免双层叠加。
-    barrierColor: Colors.transparent,
     builder: (ctx) => Material(
       color: Colors.transparent,
       child: ProtoDialog(

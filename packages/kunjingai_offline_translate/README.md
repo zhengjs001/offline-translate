@@ -4,7 +4,7 @@
 打成一个 Flutter 包。客户 App 加一条依赖、写十行代码，就有离线翻译能力 —— 不需要写原生、
 不需要配路由、不需要往自己的 `AndroidManifest.xml` 抄权限。
 
-**平台支持（v0.1.7）。** Android 与 iOS 均为 8 屏可用。两端都接了系统通道（电量 / 网络 /
+**平台支持（v0.1.8）。** Android 与 iOS 均为 8 屏可用。两端都接了系统通道（电量 / 网络 /
 通知 / 后台下载保活）与 ML Kit 文字、拍照翻译；iOS 语音两屏（同传 / 面对面）自 0.1.2 起
 也已开放 —— 录音走 `record_darwin`，中文 TTS 走 `KokoroTtsEngine`，不依赖原生桥，
 `voiceSupported == true`。**iOS 侧尚未完成真机全量验收**，客户要接 iOS 请先与我们确认
@@ -147,7 +147,7 @@ debugPrint(report);   // 客服让客户截图这一屏，能回答 80% 的报�
 
 ```json
 {
-  "sdkVersion": "0.1.7",
+  "sdkVersion": "0.1.8",
   "platform": "android",
   "platformSupported": true,
   "deviceRamMb": 5867,

@@ -349,9 +349,8 @@ class _CameraPageState extends State<CameraPage> with WidgetsBindingObserver {
   /// 一句「去设置里打开」比一张假图有用得多。
   Future<void> _askCameraPermission() async {
     if (!mounted) return;
-    final go = await showDialog<bool>(
+    final go = await showProtoDialog<bool>(
       context: context,
-      barrierColor: Colors.transparent,
       builder: (ctx) => Material(
         color: Colors.transparent,
         child: ProtoDialog(

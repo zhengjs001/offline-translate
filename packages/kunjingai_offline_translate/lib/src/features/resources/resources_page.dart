@@ -206,7 +206,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Future<void> _maybeWarnLegacyMt() async {
     final dirs = await _state.legacyMtPackDirs();
     if (dirs.isEmpty || !mounted) return;
-    await showDialog<void>(
+    await showProtoDialog<void>(
       context: context,
       builder: (_) => ProtoDialog(
         title: context.t('res.legacyMtTitle'),
