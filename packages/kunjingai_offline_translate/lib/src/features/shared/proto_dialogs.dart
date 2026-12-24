@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../api/kunjingai_theme.dart';
 import '../../app/tokens.dart';
 import '../../core/languages.dart';
 import '../../core/l10n/app_strings.dart';
@@ -40,6 +41,7 @@ class ProtoDialog extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
+    final animate = KunjingAiTheme.config.value.dialogAnimation;
     return GestureDetector(
       onTap: onMaskTap ?? onCancel ?? () => Navigator.of(context).pop(),
       behavior: HitTestBehavior.opaque,
@@ -47,9 +49,11 @@ class ProtoDialog extends StatelessWidget {
         color: const Color(0x9E000000), // rgba(0,0,0,.62)
         alignment: Alignment.center,
         padding: const EdgeInsets.all(30),
-        child: GestureDetector(
-          onTap: () {},
-          child: Container(
+        child: _DialogEnterAnimation(
+          enabled: animate,
+          child: GestureDetector(
+            onTap: () {},
+            child: Container(
             width: double.infinity,
             decoration: BoxDecoration(
               color: p.elevated,
@@ -121,8 +125,35 @@ class ProtoDialog extends StatelessWidget {
               ],
             ),
           ),
+          ),
         ),
       ),
+    );
+  }
+}
+
+/// 弹窗进场动画：从中心轻微放大 + 淡入（220 ms）。
+///
+/// 由 [KunjingAiConfig.dialogAnimation] 控制，默认关闭 —— 既有客户皮肤一个像素
+/// 都不动；只有拍问这类需要弹窗动效的皮肤开启。仅做进场，关闭仍即时收起。
+class _DialogEnterAnimation extends StatelessWidget {
+  const _DialogEnterAnimation({required this.enabled, required this.child});
+
+  final bool enabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!enabled) return child;
+    return TweenAnimationBuilder<double>(
+      tween: Tween<double>(begin: 0, end: 1),
+      duration: const Duration(milliseconds: 220),
+      curve: Curves.easeOut,
+      builder: (context, t, child) => Transform.scale(
+        scale: 0.88 + 0.12 * Curves.easeOutBack.transform(t),
+        child: Opacity(opacity: t.clamp(0.0, 1.0), child: child),
+      ),
+      child: child,
     );
   }
 }

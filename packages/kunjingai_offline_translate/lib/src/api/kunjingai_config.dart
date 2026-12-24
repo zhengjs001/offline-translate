@@ -122,6 +122,7 @@ class KunjingAiConfig {
     this.palette,
     this.chrome = const KunjingAiChrome(),
     this.hairlineBorder = true,
+    this.dialogAnimation = false,
   });
 
   final KunjingAiBrand brand;
@@ -158,12 +159,18 @@ class KunjingAiConfig {
   /// 改动上面任何一处描边判断时，请同步更新本列表。
   final bool hairlineBorder;
 
+  /// 弹窗进场动画（从中心轻微缩放 + 淡入，220 ms）。
+  ///
+  /// 默认 `false` = 所有既有客户皮肤行为不变；需要弹窗动效的客户皮肤单独打开。
+  final bool dialogAnimation;
+
   KunjingAiConfig copyWith({
     KunjingAiBrand? brand,
     KunjingAiGrid? grid,
     KunjingAiPalette? palette,
     KunjingAiChrome? chrome,
     bool? hairlineBorder,
+    bool? dialogAnimation,
   }) {
     return KunjingAiConfig(
       brand: brand ?? this.brand,
@@ -171,6 +178,7 @@ class KunjingAiConfig {
       palette: palette ?? this.palette,
       chrome: chrome ?? this.chrome,
       hairlineBorder: hairlineBorder ?? this.hairlineBorder,
+      dialogAnimation: dialogAnimation ?? this.dialogAnimation,
     );
   }
 
@@ -181,10 +189,12 @@ class KunjingAiConfig {
       other.grid == grid &&
       other.palette == palette &&
       other.chrome == chrome &&
-      other.hairlineBorder == hairlineBorder;
+      other.hairlineBorder == hairlineBorder &&
+      other.dialogAnimation == dialogAnimation;
 
   @override
-  int get hashCode => Object.hash(brand, grid, palette, chrome, hairlineBorder);
+  int get hashCode =>
+      Object.hash(brand, grid, palette, chrome, hairlineBorder, dialogAnimation);
 }
 
 /// 色板覆盖：10 个色（8 个基础色 + 弹窗主按钮的底色与字色）。
@@ -208,6 +218,7 @@ class KunjingAiPalette {
   const KunjingAiPalette({
     this.bg,
     this.bgGradient,
+    this.bgGradientStops,
     this.card,
     this.elevated,
     this.fill,
@@ -227,6 +238,12 @@ class KunjingAiPalette {
   /// 例如拍问的「墨绿 → 近黑」传 `[Color(0xFF1C3C31), Color(0xFF142B25), Color(0xFF0B0C0E)]`。
   /// null = 纯色 [bg]（SDK 默认行为，其它皮肤一个像素都不动）。
   final List<Color>? bgGradient;
+
+  /// 渐变色标位置（0.0~1.0，长度须与 [bgGradient] 一致，递增）。
+  ///
+  /// 不传 = 颜色均匀铺开。用于「绿只在最顶上一小段、下面全是近黑」这类
+  /// 非均匀渐变，例如 `[0.0, 0.06, 0.15, 0.22]`。
+  final List<double>? bgGradientStops;
 
   /// 卡片 / 列表行 / 输入区的面。
   final Color? card;
@@ -260,6 +277,7 @@ class KunjingAiPalette {
   bool get isEmpty =>
       bg == null &&
       bgGradient == null &&
+      bgGradientStops == null &&
       card == null &&
       elevated == null &&
       fill == null &&
@@ -273,6 +291,7 @@ class KunjingAiPalette {
   KunjingAiPalette copyWith({
     Color? bg,
     List<Color>? bgGradient,
+    List<double>? bgGradientStops,
     Color? card,
     Color? elevated,
     Color? fill,
@@ -286,6 +305,7 @@ class KunjingAiPalette {
     return KunjingAiPalette(
       bg: bg ?? this.bg,
       bgGradient: bgGradient ?? this.bgGradient,
+      bgGradientStops: bgGradientStops ?? this.bgGradientStops,
       card: card ?? this.card,
       elevated: elevated ?? this.elevated,
       fill: fill ?? this.fill,
@@ -303,6 +323,7 @@ class KunjingAiPalette {
       other is KunjingAiPalette &&
       other.bg == bg &&
       listEquals(other.bgGradient, bgGradient) &&
+      listEquals(other.bgGradientStops, bgGradientStops) &&
       other.card == card &&
       other.elevated == elevated &&
       other.fill == fill &&
@@ -317,6 +338,7 @@ class KunjingAiPalette {
   int get hashCode => Object.hash(
       bg,
       Object.hashAll(bgGradient ?? const []),
+      Object.hashAll(bgGradientStops ?? const []),
       card,
       elevated,
       fill,

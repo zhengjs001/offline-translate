@@ -97,6 +97,9 @@ class Palette {
   /// 页面背景渐变（顶 → 底）。null = 纯色 [bg]。
   final List<Color>? bgGradient;
 
+  /// 渐变色标位置；null = 均匀铺开。
+  final List<double>? bgGradientStops;
+
   /// 弹窗 / 抽屉 / 浮层的面。默认与 [panel2] 同值 —— 原型里这两处本来就一个色，
   /// 拆成两个字段只是为了让客户能单独抬高弹窗（追豆的弹窗比卡片亮一档）。
   final Color elevated;
@@ -114,6 +117,7 @@ class Palette {
     required this.accentLine,
     required this.bg,
     this.bgGradient,
+    this.bgGradientStops,
     required this.panel,
     required this.panel2,
     required this.card,
@@ -138,13 +142,20 @@ class Palette {
   /// 默认主色翻成深字 —— 整套界面变样。对比度 2.8 是三条实测色值共同的
   /// 分界线（默认 2.98 白字 / VUB 3.64 白字 / 追豆 2.76 深字）。
   /// 页面背景用的渐变（null = 不渐变，保持纯色 [bg]）。
-  LinearGradient? get bgLinearGradient => bgGradient == null
-      ? null
-      : LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: bgGradient!,
-        );
+  LinearGradient? get bgLinearGradient {
+    if (bgGradient == null) return null;
+    final stops = bgGradientStops;
+    final validStops = stops != null &&
+        stops.length == bgGradient!.length &&
+        stops.first >= 0 &&
+        stops.last <= 1;
+    return LinearGradient(
+      begin: Alignment.topCenter,
+      end: Alignment.bottomCenter,
+      colors: bgGradient!,
+      stops: validStops ? stops : null,
+    );
+  }
 
   Color get onAccent =>
       _contrast(accent, const Color(0xFFFFFFFF)) >= 2.8
@@ -183,6 +194,7 @@ class Palette {
       accentLine: accentLine,
       bg: nBg,
       bgGradient: o.bgGradient ?? bgGradient,
+      bgGradientStops: o.bgGradientStops ?? bgGradientStops,
       panel: o.bg != null ? nElevated : panel,
       panel2: o.fill ?? (o.bg != null ? _lift(nBg, 0.08) : panel2),
       card: nCard,
@@ -214,6 +226,7 @@ class Palette {
       accentLine: accent.withValues(alpha: 0.30),
       bg: bg,
       bgGradient: bgGradient,
+      bgGradientStops: bgGradientStops,
       panel: panel,
       panel2: panel2,
       card: card,

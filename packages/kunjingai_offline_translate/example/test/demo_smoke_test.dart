@@ -120,17 +120,21 @@ void main() {
     final cfg = KunjingAiTheme.config.value;
     expect(cfg.brand.accent, const Color(0xFF66D4AF), reason: '主色是薄荷绿');
     expect(cfg.brand.brightness, Brightness.dark);
-    expect(cfg.palette?.bg, const Color(0xFF0B0C0E), reason: '页面底近黑（兜底色）');
+    expect(cfg.palette?.bg, const Color(0xFF080A0A), reason: '页面底近黑（兜底色）');
     expect(cfg.palette?.bgGradient, const [
-      Color(0xFF1C3C31),
-      Color(0xFF142B25),
-      Color(0xFF0B0C0E),
-    ], reason: '页面背景是墨绿 → 近黑渐变');
+      Color(0xFF114638),
+      Color(0xFF0D2D24),
+      Color(0xFF09100E),
+      Color(0xFF080A0A),
+    ], reason: '页面背景是顶部暗绿迅速收成近黑');
+    expect(cfg.palette?.bgGradientStops, const [0.0, 0.06, 0.15, 0.22],
+        reason: '绿只占顶部 15% 左右');
     expect(cfg.palette?.card, const Color(0xFF1C2023), reason: '卡片/麦克风胶囊深灰');
     expect(cfg.palette?.fill, const Color(0xFF17302A), reason: '语种胶囊填充墨绿');
-    expect(cfg.palette?.line, const Color(0xFF66D4AF), reason: '胶囊描边薄荷绿');
+    expect(cfg.palette?.line, const Color(0x00000000), reason: '描边与分隔线全透明');
     expect(cfg.palette?.primaryFg, const Color(0xFF111111), reason: '薄荷绿底用深字');
     expect(cfg.chrome.topNav, KunjingAiTopNav.minimal, reason: '透明顶栏 + 细箭头');
+    expect(cfg.dialogAnimation, isTrue, reason: '仅拍问开启弹窗进场动画');
   });
 }
 
