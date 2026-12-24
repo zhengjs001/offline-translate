@@ -282,7 +282,7 @@ class _LangPill extends StatelessWidget {
           decoration: BoxDecoration(
             color: color.panel2,
             border: KunjingAiTheme.config.value.hairlineBorder
-                ? Border.all(color: color.line)
+                ? Border.all(color: color.pillLine)
                 : null,
             borderRadius: BorderRadius.circular(22),
           ),

@@ -207,6 +207,8 @@ const demoSkins = <DemoSkin>[
         // 描边 + 分隔线全透明，line2 自动跟着同色（语种胶囊、输入框、译文框、按钮、
         // 弹窗、资源页卡片与分隔线一并去掉 1px 描边），只留底色与薄荷绿主色。
         line: Color(0x00000000),
+        // 语种胶囊单独加回薄荷绿细框（全站其它描边仍全透明）
+        pillLine: Color(0xFF66D4AF),
         t1: Color(0xFFFFFFFF), // 主文字：纯白（标题 / 胶囊 / 计时）
         t2: Color(0xFFB8C5C0), // 次级文字：说明 / 时间 / 未选中
         t3: Color(0xFF7A8883), // 占位符、禁用态、弱提示
@@ -218,7 +220,8 @@ const demoSkins = <DemoSkin>[
       // 顶栏用 minimal：透明底 + 细箭头（稿子顶栏就是叠在墨绿渐变上的）
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),
       // hairlineBorder 保持默认 true 也不影响：line 已是全透明，所有常规描边一并消失
-      dialogAnimation: true, // 仅拍问开启弹窗从中间缩放淡入的进场动画
+      dialogAnimation: true, // 仅拍问开启弹窗进出场动画
+      dialogStyle: KunjingAiDialogStyle.minimal, // 仅拍问：左对齐大标题、无小字、右下纯文字按钮
     ),
     dark: true,
   ),

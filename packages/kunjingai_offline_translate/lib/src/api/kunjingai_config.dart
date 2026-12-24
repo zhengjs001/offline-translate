@@ -123,6 +123,7 @@ class KunjingAiConfig {
     this.chrome = const KunjingAiChrome(),
     this.hairlineBorder = true,
     this.dialogAnimation = false,
+    this.dialogStyle = KunjingAiDialogStyle.classic,
   });
 
   final KunjingAiBrand brand;
@@ -164,6 +165,10 @@ class KunjingAiConfig {
   /// 默认 `false` = 所有既有客户皮肤行为不变；需要弹窗动效的客户皮肤单独打开。
   final bool dialogAnimation;
 
+  /// 弹窗版式。默认 [KunjingAiDialogStyle.classic]（SDK 基线）；
+  /// [KunjingAiDialogStyle.minimal] 是拍问的「左对齐大标题 + 右下纯文字按钮 + 无小字」样式。
+  final KunjingAiDialogStyle dialogStyle;
+
   KunjingAiConfig copyWith({
     KunjingAiBrand? brand,
     KunjingAiGrid? grid,
@@ -171,6 +176,7 @@ class KunjingAiConfig {
     KunjingAiChrome? chrome,
     bool? hairlineBorder,
     bool? dialogAnimation,
+    KunjingAiDialogStyle? dialogStyle,
   }) {
     return KunjingAiConfig(
       brand: brand ?? this.brand,
@@ -179,6 +185,7 @@ class KunjingAiConfig {
       chrome: chrome ?? this.chrome,
       hairlineBorder: hairlineBorder ?? this.hairlineBorder,
       dialogAnimation: dialogAnimation ?? this.dialogAnimation,
+      dialogStyle: dialogStyle ?? this.dialogStyle,
     );
   }
 
@@ -190,11 +197,12 @@ class KunjingAiConfig {
       other.palette == palette &&
       other.chrome == chrome &&
       other.hairlineBorder == hairlineBorder &&
-      other.dialogAnimation == dialogAnimation;
+      other.dialogAnimation == dialogAnimation &&
+      other.dialogStyle == dialogStyle;
 
   @override
-  int get hashCode =>
-      Object.hash(brand, grid, palette, chrome, hairlineBorder, dialogAnimation);
+  int get hashCode => Object.hash(
+      brand, grid, palette, chrome, hairlineBorder, dialogAnimation, dialogStyle);
 }
 
 /// 色板覆盖：10 个色（8 个基础色 + 弹窗主按钮的底色与字色）。
@@ -223,6 +231,7 @@ class KunjingAiPalette {
     this.elevated,
     this.fill,
     this.line,
+    this.pillLine,
     this.t1,
     this.t2,
     this.t3,
@@ -257,6 +266,11 @@ class KunjingAiPalette {
   /// 分隔线与描边。深色客户常常给 `Colors.transparent`（他们的界面靠留白分层）。
   final Color? line;
 
+  /// 语种胶囊专属描边。不传则沿用 [line]（或基线）。
+  ///
+  /// 用于「全站去掉描边、但语种栏仍要保留一圈框」的客户皮肤（拍问）。
+  final Color? pillLine;
+
   /// 主文字。
   final Color? t1;
 
@@ -282,6 +296,7 @@ class KunjingAiPalette {
       elevated == null &&
       fill == null &&
       line == null &&
+      pillLine == null &&
       t1 == null &&
       t2 == null &&
       t3 == null &&
@@ -296,6 +311,7 @@ class KunjingAiPalette {
     Color? elevated,
     Color? fill,
     Color? line,
+    Color? pillLine,
     Color? t1,
     Color? t2,
     Color? t3,
@@ -310,6 +326,7 @@ class KunjingAiPalette {
       elevated: elevated ?? this.elevated,
       fill: fill ?? this.fill,
       line: line ?? this.line,
+      pillLine: pillLine ?? this.pillLine,
       t1: t1 ?? this.t1,
       t2: t2 ?? this.t2,
       t3: t3 ?? this.t3,
@@ -328,6 +345,7 @@ class KunjingAiPalette {
       other.elevated == elevated &&
       other.fill == fill &&
       other.line == line &&
+      other.pillLine == pillLine &&
       other.t1 == t1 &&
       other.t2 == t2 &&
       other.t3 == t3 &&
@@ -343,6 +361,7 @@ class KunjingAiPalette {
       elevated,
       fill,
       line,
+      pillLine,
       t1,
       t2,
       t3,
@@ -380,4 +399,13 @@ class KunjingAiChrome {
 
   @override
   int get hashCode => topNav.hashCode;
+}
+
+/// 弹窗版式。
+enum KunjingAiDialogStyle {
+  /// SDK 设计基线：居中标题 + 双按钮胶囊 + 可选副标题。
+  classic,
+
+  /// 拍问样式：左对齐大标题、无小字、右下纯文字主色按钮、灰圆 X。
+  minimal,
 }

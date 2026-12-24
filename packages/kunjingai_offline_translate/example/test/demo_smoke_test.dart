@@ -66,6 +66,8 @@ void main() {
     final cfg = KunjingAiTheme.config.value;
     expect(cfg.brand.accent, const Color(0xFF0A84FF));
     expect(cfg.palette?.bg, const Color(0xFF000000));
+    expect(cfg.palette?.pillLine, isNull, reason: '其它皮肤不配 pillLine');
+    expect(cfg.dialogStyle, KunjingAiDialogStyle.classic, reason: '其它皮肤保持经典弹窗');
     expect(cfg.chrome.topNav, KunjingAiTopNav.minimal);
   });
 
@@ -132,9 +134,11 @@ void main() {
     expect(cfg.palette?.card, const Color(0xFF1C2023), reason: '卡片/麦克风胶囊深灰');
     expect(cfg.palette?.fill, const Color(0xFF17302A), reason: '语种胶囊填充墨绿');
     expect(cfg.palette?.line, const Color(0x00000000), reason: '描边与分隔线全透明');
+    expect(cfg.palette?.pillLine, const Color(0xFF66D4AF), reason: '仅语种胶囊保留薄荷绿描边');
     expect(cfg.palette?.primaryFg, const Color(0xFF111111), reason: '薄荷绿底用深字');
     expect(cfg.chrome.topNav, KunjingAiTopNav.minimal, reason: '透明顶栏 + 细箭头');
-    expect(cfg.dialogAnimation, isTrue, reason: '仅拍问开启弹窗进场动画');
+    expect(cfg.dialogAnimation, isTrue, reason: '仅拍问开启弹窗进出场动画');
+    expect(cfg.dialogStyle, KunjingAiDialogStyle.minimal, reason: '仅拍问用极简弹窗样式');
   });
 }
 

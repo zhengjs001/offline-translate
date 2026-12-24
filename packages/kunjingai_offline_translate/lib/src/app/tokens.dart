@@ -94,6 +94,9 @@ class Palette {
   final Color accent, accentDeep, accentSoft, accentLine;
   final Color bg, panel, panel2, card, card2, line, line2;
 
+  /// 语种胶囊专属描边，默认与 [line] 同色。
+  final Color pillLine;
+
   /// 页面背景渐变（顶 → 底）。null = 纯色 [bg]。
   final List<Color>? bgGradient;
 
@@ -130,7 +133,8 @@ class Palette {
     required this.t3,
     required this.primaryBg,
     required this.primaryFg,
-  });
+    Color? pillLine,
+  }) : pillLine = pillLine ?? line;
 
   /// 主色上的前景色（按钮文字 / 图标）。
   ///
@@ -202,6 +206,7 @@ class Palette {
       elevated: nElevated,
       line: nLine,
       line2: o.line != null ? nLine : line2,
+      pillLine: o.pillLine ?? (o.line != null ? nLine : pillLine),
       t1: o.t1 ?? t1,
       t2: o.t2 ?? t2,
       t3: o.t3 ?? t3,
@@ -234,6 +239,7 @@ class Palette {
       elevated: elevated,
       line: line,
       line2: line2,
+      pillLine: pillLine,
       t1: t1,
       t2: t2,
       t3: t3,

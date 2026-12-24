@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../api/kunjingai_config.dart';
 import '../../api/kunjingai_theme.dart';
 import '../../app/tokens.dart';
 import '../../core/languages.dart';
@@ -46,9 +47,12 @@ class ProtoDialog extends StatelessWidget {
     // 所以遮罩与卡片在打开和关闭两个方向都有动画。
     final routeAnim = animate ? ModalRoute.of(context)?.animation : null;
 
-    final Widget card = GestureDetector(
-      onTap: () {},
-      child: Container(
+    final style = KunjingAiTheme.config.value.dialogStyle;
+    final Widget card = style == KunjingAiDialogStyle.minimal
+        ? _minimalCard(context, p)
+        : GestureDetector(
+            onTap: () {},
+            child: Container(
         width: double.infinity,
         decoration: BoxDecoration(
           color: p.elevated,
@@ -120,7 +124,7 @@ class ProtoDialog extends StatelessWidget {
           ],
         ),
       ),
-    );
+          );
 
     void dismiss() {
       final a = onMaskTap ?? onCancel ?? () => Navigator.of(context).pop();
@@ -164,6 +168,81 @@ class ProtoDialog extends StatelessWidget {
       },
     );
   }
+
+  Widget _minimalCard(BuildContext context, Palette p) {
+  return GestureDetector(
+    onTap: () {},
+    child: Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: const Color(0xFF161616),
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Stack(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 18),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(fontSize: 22, fontWeight: FontWeight.w600, color: p.t1),
+                ),
+                // 按产品要求：minimal 样式不渲染 subtitle（无小字）。
+                const SizedBox(height: 48),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    if (showCancel) ...[
+                      _DlgTextBtn(
+                        label: cancelText ?? context.t('commonCancel'),
+                        color: p.accent,
+                        onTap: onCancel ?? () => Navigator.of(context).pop(),
+                      ),
+                      const SizedBox(width: 20),
+                    ],
+                    _DlgTextBtn(
+                      label: okText,
+                      color: p.accent,
+                      onTap: onOk,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          Positioned(
+            top: 10,
+            right: 10,
+            child: Semantics(
+              button: true,
+              label: context.t('commonClose'),
+              child: GestureDetector(
+                key: const Key('proto-dialog-close'),
+                behavior: HitTestBehavior.opaque,
+                onTap: onCancel ?? () => Navigator.of(context).pop(),
+                child: Container(
+                  width: 26,
+                  height: 26,
+                  decoration: const BoxDecoration(
+                    color: Color(0xFF8E8E8E),
+                    shape: BoxShape.circle,
+                  ),
+                  child: Center(
+                    child: ProtoIconWidget('x', size: 14, color: const Color(0xFF161616)),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 }
 
 /// 统一的弹窗路由：把进出场动画交给路由 [ModalRoute.animation] 驱动。
@@ -189,6 +268,30 @@ Future<T?> showProtoDialog<T extends Object?>({
     // 避免整块遮罩跟着缩放。
     transitionBuilder: (_, __, ___, child) => child,
   );
+}
+
+/// minimal 样式的纯文字按钮：无底色、无描边，仅主色文字。
+class _DlgTextBtn extends StatelessWidget {
+  const _DlgTextBtn({required this.label, required this.color, required this.onTap});
+
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+        child: Text(
+          label,
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: color),
+        ),
+      ),
+    );
+  }
 }
 
 class _DlgBtn extends StatelessWidget {
