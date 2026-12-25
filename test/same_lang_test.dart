@@ -80,7 +80,7 @@ void main() {
     await pumpReady(tester, state);
     await tester.pushNamedAndSettle(AppRoutes.text);
 
-    await pickFromBar(tester, 'English', '中文');
+    await pickFromBar(tester, '英语', '中文');
 
     expect(state.langPair(AppRoutes.text), ('en', 'zh'), reason: '目标变中文后源应换成英文');
     expectNoSameLangToast();
@@ -92,7 +92,7 @@ void main() {
     await pumpReady(tester, state);
     await tester.pushNamedAndSettle(AppRoutes.camera);
 
-    await pickFromBar(tester, 'English', '中文');
+    await pickFromBar(tester, '英语', '中文');
 
     expect(state.langPair(AppRoutes.camera), ('en', 'zh'), reason: '目标变中文后源应换成英文');
     expectNoSameLangToast();
@@ -104,7 +104,7 @@ void main() {
     await pumpReady(tester, state);
     await tester.pushNamedAndSettle(AppRoutes.listen);
 
-    await pickFromBar(tester, 'English', '中文');
+    await pickFromBar(tester, '英语', '中文');
 
     expect(state.langPair(AppRoutes.listen), ('en', 'zh'));
     expectNoSameLangToast();
@@ -116,7 +116,7 @@ void main() {
     await pumpReady(tester, state);
     await tester.pushNamedAndSettle(AppRoutes.face);
 
-    await pickFromBar(tester, 'English', '中文');
+    await pickFromBar(tester, '英语', '中文');
 
     expect(state.langPair(AppRoutes.face), ('en', 'zh'));
     expectNoSameLangToast();
@@ -156,10 +156,10 @@ void main() {
     expect(state.langPair(AppRoutes.text), ('en', 'zh'), reason: '点箭头应对调');
     expect(arrow, findsOneWidget, reason: '对调只换语言，箭头形状不变');
     expect(
-      tester.getCenter(find.text('English')).dx <
+      tester.getCenter(find.text('英语')).dx <
           tester.getCenter(find.text('中文')).dx,
       isTrue,
-      reason: 'English 应换到左边显示',
+      reason: '英语 应换到左边显示',
     );
   });
 

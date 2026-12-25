@@ -8,7 +8,7 @@ import 'package:kunjingai_offline_translate/src/app/routes.dart';
 ///
 /// 2026-12-05 用户问「所有的返回弹窗都改了吗？」时查出的不一致：
 /// 听译页和面对面页有 `PopScope`，拍照页和文字页没有 —— 同一台机器上
-/// 点箭头会弹「保存本次翻译？」，侧滑就直接走人，未保存的翻译静默丢失。
+/// 点箭头会弹「是否保存记录？」，侧滑就直接走人，未保存的翻译静默丢失。
 ///
 /// 这两条不是测「能不能弹」，是测**两条返回路径走同一套逻辑**：
 /// 触发方式用 `handlePopRoute()`（等价于 Android 实体返回键与侧滑手势
@@ -44,7 +44,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await frames(tester);
 
-    expect(find.text('保存本次翻译？'), findsOneWidget,
+    expect(find.text('是否保存记录？'), findsOneWidget,
         reason: '系统返回不能绕过保存确认');
     expect(find.byKey(const Key('camera-preview')), findsOneWidget,
         reason: '弹窗期间页面不能被 pop 掉');
@@ -69,7 +69,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await frames(tester);
 
-    expect(find.text('保存本次翻译？'), findsOneWidget,
+    expect(find.text('是否保存记录？'), findsOneWidget,
         reason: '系统返回不能绕过保存确认');
     expect(find.byType(TextField), findsOneWidget, reason: '弹窗期间页面不能被 pop 掉');
 
@@ -88,7 +88,7 @@ void main() {
     await tester.binding.handlePopRoute();
     await frames(tester);
 
-    expect(find.text('保存本次翻译？'), findsNothing,
+    expect(find.text('是否保存记录？'), findsNothing,
         reason: '没有可保存的内容就不该弹窗');
     expect(find.byType(TextField), findsNothing, reason: '应直接离开');
 

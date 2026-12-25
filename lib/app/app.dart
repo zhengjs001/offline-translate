@@ -130,10 +130,9 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
     super.dispose();
   }
 
-  Locale get _locale => switch (_appState.appLang) {
-        AppLang.en => const Locale('en'),
-        _ => const Locale('zh'),
-      };
+  /// 界面语言 → MaterialApp.locale（14 种由 AppLang.locale 给出；跟随系统维持
+  /// 原有行为落到中文，不跟测试机 / 系统 locale 飘）。
+  Locale get _locale => _appState.appLang.locale ?? const Locale('zh');
 
   @override
   Widget build(BuildContext context) {

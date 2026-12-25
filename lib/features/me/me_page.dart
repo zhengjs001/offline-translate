@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:kunjingai_offline_translate/host.dart';
 import '../shell/app_tab_bar.dart';
 import '../../app/host_routes.dart';
+import 'language_page.dart';
 
 
 /// 高保真原型 s-me：设置列表（外观 / 语言 / 清理缓存 / 关于 / 联系我们），1:1 还原。
@@ -75,11 +76,7 @@ class _MePageState extends State<MePage> {
       animation: state,
       builder: (context, _) {
         final themeLabel = state.themeMode == ThemeMode.dark ? context.t('theme.dark') : context.t('theme.light');
-        final langLabel = switch (state.appLang) {
-          AppLang.en => context.t('langApp.en'),
-          AppLang.zh => context.t('langApp.zh'),
-          AppLang.follow => context.t('langApp.follow'),
-        };
+        final langLabel = context.t('langApp.${state.appLang.key}');
         return Scaffold(
           body: Stack(
             // 必须 expand：否则 Stack 缩到设置列表内容高度，Tab 栏悬空。
@@ -101,7 +98,7 @@ class _MePageState extends State<MePage> {
                       child: Column(
                         children: [
                           _Row(icon: 'palette', label: context.t('me.theme'), value: themeLabel, p: p, divider: true, onTap: () => _pickTheme(context, state)),
-                          _Row(icon: 'globe', label: context.t('me.language'), value: langLabel, p: p, divider: true, onTap: () => _pickAppLang(context, state)),
+                          _Row(icon: 'globe', label: context.t('me.language'), value: langLabel, p: p, divider: true, onTap: () => _openLangPage(context)),
                           _Row(icon: 'trash', label: context.t('me.cache'), value: state.cacheSize, p: p, divider: true, onTap: () => _confirmClearCache(state)),
                           _Row(icon: 'doc', label: context.t('me.about'), p: p, divider: true, onTap: () => AppNav.go(context, HostRoutes.about)),
                           _Row(icon: 'mail', label: context.t('me.contact'), p: p, onTap: () => AppNav.go(context, HostRoutes.contact)),
@@ -141,31 +138,11 @@ class _MePageState extends State<MePage> {
     }
   }
 
-  Future<void> _pickAppLang(BuildContext context, AppState state) async {
-    final picked = await showDialog<int>(
-      context: context,
-      // 遮罩由 ProtoSheet 自身绘制，避免双层叠加。
-      barrierColor: Colors.transparent,
-      builder: (_) => Material(
-        color: Colors.transparent,
-        child: ProtoSheet(
-          title: context.t('me.langSheet'),
-          options: [
-            (context.t('langApp.follow'), state.appLang == AppLang.follow),
-            (context.t('langApp.zh'), state.appLang == AppLang.zh),
-            (context.t('langApp.en'), state.appLang == AppLang.en),
-          ],
-          onSelected: (i) => Navigator.of(context).pop(i),
-        ),
-      ),
+  /// 打开「界面语言」整页列表（14 种语言 + 跟随系统，单选圈样式）。
+  Future<void> _openLangPage(BuildContext context) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const LanguagePage()),
     );
-    if (picked != null && context.mounted) {
-      state.setAppLang(switch (picked) {
-        1 => AppLang.zh,
-        2 => AppLang.en,
-        _ => AppLang.follow,
-      });
-    }
   }
 
   /// 用 State 自己的 context，不再从外面传：`await` 之后那个参数 context

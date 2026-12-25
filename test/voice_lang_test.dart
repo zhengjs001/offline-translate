@@ -163,7 +163,7 @@ void main() {
       await tester.pump();
     }
 
-    testWidgets('听译页语种弹窗：共 28 种，只有 2 种标「仅文字」', (tester) async {
+    testWidgets('听译页语种弹窗：总共 28 种语言，只有 2 种标「仅文字」', (tester) async {
       final state = AppState()..prepareReady();
       // 不手动 dispose：OfflineTranslateApp 卸载时会 dispose 同一个 state。
       await pumpPhone(tester, state);
@@ -174,7 +174,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('选择源语言'), findsOneWidget);
-      expect(find.text('共 28 种'), findsOneWidget);
+      expect(find.text('总共 28 种语言'), findsOneWidget);
 
       // 菲律宾语（tl）没模型、iOS 也没发音人：仍然是「仅文字」。
       await tester.enterText(find.byType(TextField).first, '菲律宾');
@@ -205,7 +205,7 @@ void main() {
       await tester.tap(find.text('中文').first);
       await tester.pumpAndSettle();
 
-      expect(find.text('共 ${Languages.forEngine("qwen3").length} 种'), findsOneWidget);
+      expect(find.text('总共 ${Languages.forEngine("qwen3").length} 种语言'), findsOneWidget);
       expect(find.text('仅文字'), findsNothing);
     });
   });

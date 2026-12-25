@@ -64,7 +64,7 @@ void main() {
 
   group('历史摘要', () {
     test('面对面是双向对话，用双箭头', () {
-      expect(FaceTurn.summaryOf(('zh', 'en'), isEn: false), '中文⇄English');
+      expect(FaceTurn.summaryOf(('zh', 'en'), isEn: false), '中文⇄英语');
     });
 
     test('英文界面下语种名跟着切', () {
@@ -72,7 +72,7 @@ void main() {
     });
 
     test('不认识的语种码原样显示，不抛', () {
-      expect(FaceTurn.summaryOf(('xx', 'en'), isEn: false), 'xx⇄English');
+      expect(FaceTurn.summaryOf(('xx', 'en'), isEn: false), 'xx⇄英语');
     });
   });
 

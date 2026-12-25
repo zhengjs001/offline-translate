@@ -20,7 +20,7 @@ Future<void> pumpApp(WidgetTester tester) async {
   await tester.pump();
 }
 
-offsetOf(WidgetTester tester) {
+Offset offsetOf(WidgetTester tester) {
   final st = tester.widget<SlideTransition>(
     find.byType(SlideTransition).last,
   );
@@ -101,6 +101,36 @@ void main() {
     await tester.pump(const Duration(milliseconds: 60));
     final exitB = offsetOf(tester);
     expect(exitB.dx, greaterThan(exitA.dx), reason: '返回时持续向右移动（dx 变大）');
+    await tester.pumpAndSettle();
+    expect(find.text('同传听译'), findsOneWidget);
+  });
+
+  testWidgets('系统关了动画（animator_duration_scale=0），二级页仍从右往左滑入、返回往右滑出', (tester) async {
+    // 真机 1123456789ABCDEF 三个动画缩放都是 0：Flutter 会置 disableAnimations，
+    // 默认 AnimationBehavior.normal 的控制器直接跳到终点，看起来就是「没有转场」。
+    tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
+
+    await pumpApp(tester);
+
+    await tester.tap(find.text('历史记录'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final enter = offsetOf(tester);
+    expect(enter.dx, inExclusiveRange(0.0, 1.0),
+        reason: '关掉系统动画也必须从右侧滑入，不能瞬移');
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(offsetOf(tester).dx, lessThan(enter.dx), reason: '持续向左移动');
+    await tester.pumpAndSettle();
+    expect(find.text('暂无翻译记录'), findsOneWidget);
+
+    final nav = tester.state<NavigatorState>(find.byType(Navigator).first);
+    nav.pop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 60));
+    final exitA = offsetOf(tester);
+    expect(exitA.dx, greaterThan(0.0), reason: '返回时应往右滑出');
     await tester.pumpAndSettle();
     expect(find.text('同传听译'), findsOneWidget);
   });

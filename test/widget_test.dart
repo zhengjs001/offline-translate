@@ -297,7 +297,7 @@ void main() {
     expect(find.text('我在楼下等你。'), findsOneWidget);
     // 语种胶囊来自记录自身（srcLang/tgtLang），不是当前页面的选择。
     expect(find.text('中文'), findsOneWidget);
-    expect(find.text('English'), findsOneWidget);
+    expect(find.text('英语'), findsOneWidget);
     expect(find.text('09:05'), findsOneWidget);
     // 单向类型（同传听译）的语种栏保持单箭头，别被面对面的双向箭头带跑。
     expect(
@@ -331,7 +331,7 @@ void main() {
     await tester.tap(find.text('历史记录').first);
     await tester.pumpAndSettle();
     // 面对面是双向对话：列表标题用双箭头，其余类型仍是单向箭头。
-    expect(find.text('中文 ⇄ English'), findsOneWidget);
+    expect(find.text('中文 ⇄ 英语'), findsOneWidget);
     await tester.tap(find.text('面对面').first);
     await tester.pumpAndSettle();
 
@@ -519,7 +519,7 @@ void main() {
     expect(state.resourcesReady, isFalse);
   });
 
-  testWidgets('W4 语种弹窗：动态计数「共 N 种」且可搜索', (tester) async {
+  testWidgets('W4 语种弹窗：动态计数「总共 N 种语言」且可搜索', (tester) async {
     final state = AppState()..prepareReady();
     await pumpPhone(tester, state: state);
 
@@ -529,7 +529,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('选择源语言'), findsOneWidget);
-    expect(find.text('共 ${Languages.forEngine("qwen3").length} 种'), findsOneWidget);
+    expect(find.text('总共 ${Languages.forEngine("qwen3").length} 种语言'), findsOneWidget);
     expect(find.text('英语'), findsWidgets); // 列表项
   });
 

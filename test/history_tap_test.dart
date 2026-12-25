@@ -143,13 +143,13 @@ void main() {
 
       final en = tester.getTopLeft(find.descendant(
         of: find.byType(HistoryDetailPage),
-        matching: find.text('English'),
+        matching: find.text('英语'),
       ));
       final zh = tester.getTopLeft(find.descendant(
         of: find.byType(HistoryDetailPage),
         matching: find.text('中文'),
       ));
-      expect(en.dx, lessThan(zh.dx), reason: 'English 是源语，必须在左边');
+      expect(en.dx, lessThan(zh.dx), reason: '英语 是源语，必须在左边');
     });
 
     testWidgets('新记录按存下来的字段显示（中→英）', (tester) async {
@@ -173,7 +173,7 @@ void main() {
       ));
       final en = tester.getTopLeft(find.descendant(
         of: find.byType(HistoryDetailPage),
-        matching: find.text('English'),
+        matching: find.text('英语'),
       ));
       expect(zh.dx, lessThan(en.dx), reason: '中文是源语，必须在左边');
     });

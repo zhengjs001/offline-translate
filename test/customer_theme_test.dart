@@ -77,6 +77,28 @@ void main() {
       expect(derived.panel2.toARGB32(), 0xFF141414);
     });
 
+    test('弹窗普通主按钮配色：默认跟随主色，色板可覆盖成黑底黄字（awei ai）', () {
+      expect(Palette.light.primaryBg, Tokens.lightAccent);
+      expect(Palette.light.primaryFg, const Color(0xFFFFFFFF));
+      expect(Palette.dark.primaryBg, Tokens.darkAccent);
+
+      final p = Palette.light.merge(const KunjingAiPalette(
+        primaryBg: Color(0xFF111111),
+        primaryFg: Color(0xFFFFF100),
+      ));
+      expect(p.primaryBg, const Color(0xFF111111));
+      expect(p.primaryFg, const Color(0xFFFFF100));
+
+      // 只换 main accent 时，默认的弹窗主按钮要跟着新主色与新前景色走；
+      // 被客户显式覆盖过的则保持不动。
+      final followed = Palette.light.withAccent(const Color(0xFF0A84FF));
+      expect(followed.primaryBg, const Color(0xFF0A84FF));
+      expect(followed.primaryFg, const Color(0xFFFFFFFF));
+      final kept = p.withAccent(const Color(0xFF0A84FF));
+      expect(kept.primaryBg, const Color(0xFF111111));
+      expect(kept.primaryFg, const Color(0xFFFFF100));
+    });
+
     test('只给一个字段时，其余保持基线（不是变黑也不是变透明）', () {
       final p = Palette.dark.merge(const KunjingAiPalette(t1: Color(0xFFEEEEEE)));
       expect(p.t1, const Color(0xFFEEEEEE));

@@ -79,7 +79,7 @@ void main() {
 
     await tester.tap(backButton);
     await tester.pumpAndSettle();
-    expect(find.text('保存本次翻译？'), findsOneWidget,
+    expect(find.text('是否保存记录？'), findsOneWidget,
         reason: '客户 push 的路由没有 settings.name，判据要落在页面自登记上');
 
     // 选「保存」：写进历史并回到客户的页面。

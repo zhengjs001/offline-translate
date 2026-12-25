@@ -411,7 +411,7 @@ void main() {
     // 步进（800ms 足够弹窗 / 路由动画跑完），断言的仍是"弹没弹"。
     await tester.tap(find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'back'));
     await _pumpFrames(tester);
-    expect(find.text('保存本次翻译？'), findsOneWidget,
+    expect(find.text('是否保存记录？'), findsOneWidget,
         reason: '拍过照就不能静默离开，保存过也一样');
 
     // 选「保存」：不能再插一条，也不能写桩内容。

@@ -42,7 +42,7 @@ void main() {
     // 所以每个语言名各出现两次：语种栏一次 + 对应那张卡一次。
     // 面对面是双向对话，语种栏是双箭头（swap 图标）
     expect(find.text('中文'), findsNWidgets(2));
-    expect(find.text('English'), findsNWidgets(2));
+    expect(find.text('英语'), findsNWidgets(2));
   });
 
   testWidgets('换了语种，按钮上的语言名跟着变（不是写死的「中文」）', (tester) async {
@@ -52,10 +52,10 @@ void main() {
     state.setLang(AppRoutes.face, src: 'en', tgt: 'ja');
     await tester.pumpAndSettle();
 
-    // 左卡跟着源语变成 English、右卡跟着目标语变成日语；语种栏同名各一次。
-    expect(find.text('English'), findsNWidgets(2));
+    // 左卡跟着源语变成英语、右卡跟着目标语变成日语；语种栏同名各一次。
+    expect(find.text('英语'), findsNWidgets(2));
     expect(find.text('日语'), findsNWidgets(2));
-    expect(find.text('我 · English'), findsNothing, reason: '旧前缀不能残留');
+    expect(find.text('我 · 英语'), findsNothing, reason: '旧前缀不能残留');
   });
 
   testWidgets('没有语音模型时点麦克风只给提示，不会进入「正在听」', (tester) async {

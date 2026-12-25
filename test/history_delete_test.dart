@@ -5,9 +5,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/app.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 
-/// 记录详情页的删除：二次确认、删完回列表、拍照记录连图一起删。
+/// 历史记录删除：左滑单删、长按多选批量删、详情页不再提供删除。
 void main() {
   HistoryEntry entry(String key, {String? imagePath, String? renderedPath}) {
     return HistoryEntry(
@@ -39,6 +40,8 @@ void main() {
   final trashIcon = find.byWidgetPredicate(
     (w) => w is ProtoIconWidget && w.name == 'trash',
   );
+  final swipeDelete = find.byKey(const Key('hist-swipe-delete'));
+  final deleteBar = find.byKey(const Key('hist-delete-bar'));
 
   test('removeHistory：条目移除、选中态清空、重复删不抛', () {
     final state = AppState();
@@ -79,38 +82,197 @@ void main() {
     expect(after.existsSync(), isFalse, reason: '译文图同样要删');
   });
 
-  testWidgets('详情页删除：取消不删、确认后回列表且记录消失', (tester) async {
+  testWidgets('详情页不再提供删除入口', (tester) async {
     final state = AppState()..prepareReady();
-    state.addHistory(entry('del-1'));
+    state.addHistory(entry('detail-1'));
     await pumpApp(tester, state);
     await pushNamed(tester, AppRoutes.history);
 
     await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
     expect(find.text('记录详情'), findsOneWidget);
-    expect(trashIcon, findsOneWidget, reason: '详情页右上角要有删除入口');
+    expect(trashIcon, findsNothing, reason: '删除只在历史列表（左滑 / 长按多选），详情页不该有垃圾桶');
+  });
 
-    // 取消：什么都不该变。
-    await tester.tap(trashIcon);
-    await tester.pumpAndSettle();
-    expect(find.text('删除这条记录？'), findsOneWidget);
-    // 18 号文档：弹窗副标题全量移除 —— 这句「删除后无法恢复。」不该再出现。
-    expect(find.text('删除后无法恢复。'), findsNothing, reason: '副标题已按产品要求删除');
-    await tester.tap(find.text('取消'));
-    await tester.pumpAndSettle();
-    expect(find.text('记录详情'), findsOneWidget, reason: '取消后应留在详情页');
-    expect(state.history.length, 1);
+  group('左滑删除', () {
+    testWidgets('左滑露出删除按钮 → 确认弹窗 → 取消保留、确认删除', (tester) async {
+      final state = AppState()..prepareReady();
+      state.addHistory(entry('swipe-a'));
+      state.addHistory(entry('swipe-b'));
+      await pumpApp(tester, state);
+      await pushNamed(tester, AppRoutes.history);
 
-    // 确认：回列表、条目消失。
-    await tester.tap(trashIcon);
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('删除'));
-    await tester.pumpAndSettle();
+      // 初始不显示删除按钮。
+      expect(swipeDelete, findsNothing);
 
-    expect(find.text('记录详情'), findsNothing, reason: '删完不能停在详情页');
-    expect(state.history, isEmpty);
-    expect(state.selectedHistory, isNull);
-    expect(find.text('文字翻译'), findsNothing);
-    expect(find.text('暂无翻译记录'), findsOneWidget);
+      await tester.drag(find.text('文字翻译').first, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      expect(swipeDelete, findsOneWidget, reason: '左滑后应露出删除按钮');
+
+      // 点删除 → 确认弹窗：与返回弹窗同一套 ProtoDialog —— 无顶部图标、
+      // 右上角 X 关闭、标题 + 取消/删除两个按钮。
+      await tester.tap(swipeDelete);
+      await tester.pumpAndSettle();
+      expect(find.text('确定要删除这条数据吗？'), findsOneWidget);
+      final closeX = find.byKey(const Key('proto-dialog-close'));
+      expect(closeX, findsOneWidget, reason: '所有弹窗右上角都要有 X');
+      expect(
+        find.descendant(
+          of: find.byType(ProtoDialog),
+          matching: find.byWidgetPredicate(
+            (w) => w is ProtoIconWidget && w.name == 'trash',
+          ),
+        ),
+        findsNothing,
+        reason: '弹窗顶部图标已按产品要求去掉',
+      );
+
+      // 点 X：等同取消，记录保留、卡片收起。
+      await tester.tap(closeX);
+      await tester.pumpAndSettle();
+      expect(find.text('确定要删除这条数据吗？'), findsNothing);
+      expect(state.history.length, 2);
+      expect(swipeDelete, findsNothing, reason: '关闭后卡片应收起');
+
+      // 再滑一次：点「取消」同样保留。
+      await tester.drag(find.text('文字翻译').first, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(swipeDelete);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('取消'));
+      await tester.pumpAndSettle();
+      expect(find.text('确定要删除这条数据吗？'), findsNothing);
+      expect(state.history.length, 2);
+
+      // 再滑一次并确认删除。
+      await tester.drag(find.text('文字翻译').first, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      await tester.tap(swipeDelete);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('删除'));
+      await tester.pumpAndSettle();
+
+      // addHistory 头插：列表第一条是后加的 swipe-b，删掉的就是它。
+      expect(state.history.map((e) => e.key), ['swipe-a']);
+      expect(find.text('文字翻译'), findsOneWidget);
+    });
+
+    testWidgets('展开后点卡片只收回、不跳详情', (tester) async {
+      final state = AppState()..prepareReady();
+      state.addHistory(entry('close-a'));
+      await pumpApp(tester, state);
+      await pushNamed(tester, AppRoutes.history);
+
+      await tester.drag(find.text('文字翻译').first, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      expect(swipeDelete, findsOneWidget);
+
+      await tester.tap(find.text('文字翻译').first);
+      await tester.pumpAndSettle();
+      expect(find.text('记录详情'), findsNothing, reason: '展开状态点卡片应先收回');
+      expect(swipeDelete, findsNothing);
+      expect(find.text('历史记录'), findsWidgets);
+    });
+  });
+
+  group('长按多选删除', () {
+    testWidgets('长按进入多选、全选切换、完成退出', (tester) async {
+      final state = AppState()..prepareReady();
+      state.addHistory(entry('multi-a'));
+      state.addHistory(entry('multi-b'));
+      await pumpApp(tester, state);
+      await pushNamed(tester, AppRoutes.history);
+
+      await tester.longPress(find.text('文字翻译').first);
+      await tester.pumpAndSettle();
+
+      expect(find.text('全选'), findsOneWidget);
+      expect(find.text('已选择1项'), findsOneWidget, reason: '长按的那条自动选中');
+      expect(find.text('完成'), findsOneWidget);
+      expect(deleteBar, findsOneWidget);
+
+      // 多选模式下点卡片 = 切换勾选。
+      await tester.tap(find.text('文字翻译').last);
+      await tester.pumpAndSettle();
+      expect(find.text('已选择2项'), findsOneWidget);
+
+      // 全选 → 取消全选。
+      expect(find.text('全选'), findsNothing, reason: '已全选时按钮文案变为取消全选');
+      await tester.tap(find.text('取消全选'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选择0项'), findsOneWidget);
+      expect(find.text('全选'), findsOneWidget);
+
+      await tester.tap(find.text('全选'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选择2项'), findsOneWidget);
+
+      // 完成：退出多选、不删除。
+      await tester.tap(find.text('完成'));
+      await tester.pumpAndSettle();
+      expect(find.text('完成'), findsNothing);
+      expect(find.text('历史记录'), findsWidgets);
+      expect(state.history.length, 2);
+    });
+
+    testWidgets('多选删除：未选时按钮禁用，确认后批量删除并退出多选', (tester) async {
+      final state = AppState()..prepareReady();
+      state.addHistory(entry('del-a'));
+      state.addHistory(entry('del-b'));
+      state.addHistory(entry('del-c'));
+      await pumpApp(tester, state);
+      await pushNamed(tester, AppRoutes.history);
+
+      await tester.longPress(find.text('文字翻译').first);
+      await tester.pumpAndSettle();
+      expect(find.text('已选择1项'), findsOneWidget);
+
+      // 取消勾选到 0 项：删除栏点了不弹窗。
+      await tester.tap(find.text('文字翻译').first);
+      await tester.pumpAndSettle();
+      expect(find.text('已选择0项'), findsOneWidget);
+      await tester.tap(deleteBar);
+      await tester.pumpAndSettle();
+      expect(find.text('确定要删除这条数据吗？'), findsNothing,
+          reason: '没选中任何项时删除按钮应禁用');
+
+      // 全选后删除。
+      await tester.tap(find.text('全选'));
+      await tester.pumpAndSettle();
+      expect(find.text('已选择3项'), findsOneWidget);
+      await tester.tap(deleteBar);
+      await tester.pumpAndSettle();
+      expect(find.text('确定要删除这条数据吗？'), findsOneWidget);
+      await tester.tap(find.text('删除').last);
+      await tester.pumpAndSettle();
+
+      expect(state.history, isEmpty);
+      expect(find.text('暂无翻译记录'), findsOneWidget);
+      expect(find.text('全选'), findsNothing, reason: '删完自动退出多选');
+      expect(find.text('历史记录'), findsWidgets);
+    });
+
+    testWidgets('多选模式下左滑禁用、系统返回先退出多选', (tester) async {
+      final state = AppState()..prepareReady();
+      state.addHistory(entry('lock-a'));
+      state.addHistory(entry('lock-b'));
+      await pumpApp(tester, state);
+      await pushNamed(tester, AppRoutes.history);
+
+      await tester.longPress(find.text('文字翻译').first);
+      await tester.pumpAndSettle();
+
+      // 左滑不生效。
+      await tester.drag(find.text('文字翻译').first, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      expect(swipeDelete, findsNothing, reason: '多选模式下应禁用左滑');
+
+      // 系统返回：先退出多选，仍留在历史列表。
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('全选'), findsNothing);
+      expect(find.text('历史记录'), findsWidgets);
+      expect(state.history.length, 2);
+    });
   });
 }
