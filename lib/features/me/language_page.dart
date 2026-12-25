@@ -12,7 +12,8 @@ class LanguagePage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
     final state = AppScope.of(context);
-    return AnimatedBuilder(
+    return ProtoBackSwipe(
+      child: AnimatedBuilder(
       animation: state,
       builder: (context, _) {
         return Scaffold(
@@ -46,6 +47,7 @@ class LanguagePage extends StatelessWidget {
           ),
         );
       },
+      ),
     );
   }
 }

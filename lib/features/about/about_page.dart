@@ -11,7 +11,8 @@ class AboutPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
+    return ProtoBackSwipe(
+      child: Scaffold(
       // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
       body: SafeArea(top: false,
         child: Column(
@@ -23,27 +24,26 @@ class AboutPage extends StatelessWidget {
                 child: Column(
                   children: [
                     const SizedBox(height: 30),
+                    // 原型 .phone .about-logo：92×92、28 圆角、panel-2 底、无描边无阴影、图标 44/t1
                     Container(
-                      width: 96, height: 96,
+                      width: 92, height: 92,
                       decoration: BoxDecoration(
-                        color: p.accentSoft,
-                        border: Border.all(color: p.accentLine),
-                        borderRadius: BorderRadius.circular(26),
-                        boxShadow: [BoxShadow(color: p.accentSoft, blurRadius: 36)],
+                        color: p.panel2,
+                        borderRadius: BorderRadius.circular(28),
                       ),
-                      // Container 给了 96 紧约束，不包 Center 会把 46px 图标拉满
-                      child: Center(child: ProtoIconWidget('aboutLogo', size: 46, color: p.accent)),
+                      child: Center(child: ProtoIconWidget('aboutLogo', size: 44, color: p.t1)),
                     ),
                     const SizedBox(height: 22),
                     Text(context.t('about.brandFull'), style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: p.t1)),
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 6),
                     _VersionTap(
                       text: context.t('about.versionLine'),
                       style: TextStyle(fontSize: 13, color: p.t2),
                     ),
-                    const SizedBox(height: 28),
+                    const SizedBox(height: 26),
+                    // 原型 .phone .about-card：panel-2 底、无边框、20 圆角
                     Container(
-                      decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(18)),
+                      decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(20)),
                       child: Column(
                         children: [
                           _AboutRow(
@@ -60,16 +60,15 @@ class AboutPage extends StatelessWidget {
                         ],
                       ),
                     ),
+                    // 12-25 改版：卡片下方不再显示标语与版权文案，只保留留白。
                     const SizedBox(height: 36),
-                    Text(context.t('about.slogan'), style: TextStyle(fontSize: 12, letterSpacing: 0.6, color: p.t3)),
-                    const SizedBox(height: 10),
-                    Text(context.t('about.copyright'), style: TextStyle(fontSize: 12, color: p.t3)),
                   ],
                 ),
               ),
             ),
           ],
         ),
+      ),
       ),
     );
   }
@@ -104,14 +103,14 @@ class _AboutRow extends StatelessWidget {
         onTap: onTap,
         child: Container(
           width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
           decoration: BoxDecoration(
-            border: withTopBorder ? Border(top: BorderSide(color: p.line)) : null,
+            border: withTopBorder ? Border(top: BorderSide(color: p.line2)) : null,
           ),
           child: Row(
             children: [
-              Expanded(child: Text(label, style: TextStyle(fontSize: 15, color: p.t1))),
-              ProtoIconWidget('chev', size: 20, color: p.t3),
+              Expanded(child: Text(label, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w500, color: p.t1))),
+              ProtoIconWidget('chev', size: 16, color: p.t3),
             ],
           ),
         ),

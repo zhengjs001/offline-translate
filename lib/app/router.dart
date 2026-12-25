@@ -4,6 +4,7 @@ import 'package:kunjingai_offline_translate/host.dart';
 import '../features/about/about_page.dart';
 import '../features/about/contact_page.dart';
 import '../features/consent/consent_page.dart';
+import '../features/home/home_page.dart';
 import '../features/me/me_page.dart';
 import '../features/noise/noise_page.dart';
 import '../features/shell/app_tab_bar.dart';
@@ -50,9 +51,9 @@ class AppRouter {
         : InstantPageRoute(page: page, settings: settings);
   }
 
-  /// 首页 = SDK 的首页内容 + 本 App 的底栏。
+  /// 首页 = 宿主首页内容（12-25 改版）+ 本 App 的底栏。
   ///
   /// 独立成一个公开方法是因为「清空全部数据」后要回首页、原生通知点了要回首页，
   /// 这两处只有 route 名没有页面，得能拿到同一个组合。
-  static Widget homePage() => withAppTabBar(const HomePage(), 0);
+  static Widget homePage() => withAppTabBar(const HostHomePage(), 0);
 }

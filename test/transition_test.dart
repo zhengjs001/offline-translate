@@ -10,7 +10,7 @@ import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 /// 转场规则（16:40 定稿）：
 ///   * 平级切换（底部 Tab / 宿主首页与壳页）仍是零时长瞬时换屏 —— 原型 go(id)
 ///     切换 .screen.active，不该看起来像「进入下一级页面」；
-///   * 二/三级页面（同传听译 / 面对面 / 文字 / 拍照 / 资源包 / 历史记录 / 记录详情）
+///   * 二/三级页面（同传听译 / 面对面 / 文字 / 拍照 / 资源包 / 翻译记录 / 记录详情）
 ///     用 [SlidePageRoute]：新页从右往左滑入（260ms），返回从左往右滑出（240ms）。
 Future<void> pumpApp(WidgetTester tester) async {
   tester.view.physicalSize = const Size(390, 844);
@@ -79,8 +79,8 @@ void main() {
   testWidgets('进入二级页：从右往左滑入；返回：从左往右滑出', (tester) async {
     await pumpApp(tester);
 
-    // 六宫格进「历史记录」：二级页
-    await tester.tap(find.text('历史记录'));
+    // 六宫格进「翻译记录」：二级页
+    await tester.tap(find.text('翻译记录'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
     final enterA = offsetOf(tester);
@@ -114,7 +114,7 @@ void main() {
 
     await pumpApp(tester);
 
-    await tester.tap(find.text('历史记录'));
+    await tester.tap(find.text('翻译记录'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 60));
     final enter = offsetOf(tester);

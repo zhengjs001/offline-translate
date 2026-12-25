@@ -6,8 +6,41 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:kunjingai_offline_translate/host.dart';
 
 import '../core/bt_service.dart';
+import '../features/noise/noise_audio.dart';
+import '../features/noise/noise_controller.dart';
+import 'brand_palette.dart';
 import 'router.dart';
 import 'host_routes.dart';
+
+/// 监听路由栈顶变化，用来驱动白噪音的「进翻译页自动暂停 / 返回恢复」策略。
+class _RouteWatcher extends NavigatorObserver {
+  final ValueChanged<String?> onTopRoute;
+  _RouteWatcher(this.onTopRoute);
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    onTopRoute(route.settings.name);
+    super.didPush(route, previousRoute);
+  }
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    onTopRoute(previousRoute?.settings.name);
+    super.didPop(route, previousRoute);
+  }
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) {
+    onTopRoute(newRoute?.settings.name);
+    super.didReplace(newRoute: newRoute, oldRoute: oldRoute);
+  }
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    onTopRoute(previousRoute?.settings.name);
+    super.didRemove(route, previousRoute);
+  }
+}
 
 /// 应用根组件（一期：主题 / 语言切换可交互，12 屏为桩骨架）。
 class OfflineTranslateApp extends StatefulWidget {
@@ -18,7 +51,15 @@ class OfflineTranslateApp extends StatefulWidget {
   /// 否则等于绕过《个人信息保护法》要求的首次明示同意。
   final bool skipConsent;
 
-  const OfflineTranslateApp({super.key, this.state, this.skipConsent = false});
+  /// 仅测试用：给白噪音注入静默音频实现。
+  final NoiseAudio? noiseAudio;
+
+  const OfflineTranslateApp({
+    super.key,
+    this.state,
+    this.skipConsent = false,
+    this.noiseAudio,
+  });
 
   @override
   State<OfflineTranslateApp> createState() => _OfflineTranslateAppState();
@@ -31,6 +72,10 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
   /// 宿主的蓝牙状态源。SDK 不带蓝牙实现（见 `DevicePort`），由我们注入。
   /// 生命周期挂在 App 上：每建一个 App 就有一份，随 App dispose 一起收。
   late final BtService _bt = BtService();
+
+  /// 白噪音 App 级状态（切 Tab 不中断；翻译页 / TTS 播报自动暂停、返回恢复）。
+  late final NoiseController _noise = NoiseController(audio: widget.noiseAudio);
+  late final _RouteWatcher _routeWatcher = _RouteWatcher(_onRouteChanged);
 
   /// 是否由本组件装的外设端口。只有自己装的才在自己 dispose 时卸掉 ——
   /// 测试注入的端口由测试自己管。
@@ -50,6 +95,16 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+
+    // 12-25 改版：把宿主专属色板（浅色黑主色 / 深色浅主色）注入 SDK 的主题配置。
+    // 必须在第一帧之前就位，否则首帧会闪一下 SDK 默认青绿主色。
+    // 之后 themeMode 变化由监听同步（不要在 build 里写 notifier）。
+    _syncBrandPalette();
+    _appState.addListener(_syncBrandPalette);
+    // 白噪音策略：TTS 开始合成 / 播报 → 自动暂停；结束后恢复。
+    TtsService.instance.speaking.addListener(_onTtsChanged);
+    TtsService.instance.preparing.addListener(_onTtsChanged);
+    _onTtsChanged();
     // 注入外设端口并启动：不 await —— 蓝牙没授权 / 没有蓝牙都不该拖慢首帧，
     // 状态到了 AppState 会自己通知 UI 重画。
     //
@@ -71,6 +126,22 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
     // 之前由宿主注入 `AppNav.accessGate = _deviceGate` 拦下这两页，现在取消注入：
     // 钩子保持 SDK 默认 null（不拦），客户 App 契约零影响，六页照常可达。
     // 蓝牙状态源仍注入（首页设备卡 / 顶栏徽标要看），只是不再当准入条件。
+  }
+
+  /// 当前 themeMode 对应的宿主色板同步给 SDK（`Tokens.of` 读它）。
+  void _syncBrandPalette() {
+    KunjingAiTheme.apply(BrandPalette.of(_appState.themeMode));
+  }
+
+  void _onRouteChanged(String? name) {
+    _noise.setInSpeechRoute(
+      name == AppRoutes.listen || name == AppRoutes.face || name == AppRoutes.text,
+    );
+  }
+
+  void _onTtsChanged() {
+    final tts = TtsService.instance;
+    _noise.setTtsBusy(tts.speaking.value != null || tts.preparing.value != null);
   }
 
   /// 回到前台就补一次真实蓝牙状态。
@@ -120,6 +191,13 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _appState.removeListener(_syncBrandPalette);
+    TtsService.instance.speaking.removeListener(_onTtsChanged);
+    TtsService.instance.preparing.removeListener(_onTtsChanged);
+    _noise.dispose();
+    // 全局主题是静态的：不还原会把译了么的黑白色板泄漏给下一个 App 实例
+    // （widget 测试连续 pump 多个 App，SDK 测试也会读到）。
+    KunjingAiTheme.apply(const KunjingAiConfig());
     DownloadForeground.onOpenRoute = null;
     // 钩子是全局的：置 null 防止别处注入的钩子带着 state 串到下一个实例
     // （widget 测试会连续 pump 多个 App，上一个已 dispose 的 state 被点到就是
@@ -144,6 +222,7 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
           onGenerateTitle: (ctx) => AppStrings.of(ctx).t('appName'),
           debugShowCheckedModeBanner: false,
           navigatorKey: _navigatorKey,
+          navigatorObservers: [_routeWatcher],
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
           themeMode: _appState.themeMode,
@@ -161,7 +240,10 @@ class _OfflineTranslateAppState extends State<OfflineTranslateApp>
               ? AppRoutes.home
               : HostRoutes.consent,
           onGenerateRoute: AppRouter.onGenerateRoute,
-          builder: (context, child) => child ?? const SizedBox.shrink(),
+          builder: (context, child) => NoiseScope(
+            controller: _noise,
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
       ),
     );

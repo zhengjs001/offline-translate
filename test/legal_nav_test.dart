@@ -7,7 +7,7 @@ import 'package:kunjingai_offline_translate/src/core/app_links.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
 import 'package:kunjingai_offline_translate/src/core/prefs.dart';
 import 'package:offline_translate/features/about/legal_page.dart';
-import 'package:kunjingai_offline_translate/src/features/home/home_page.dart';
+import 'package:offline_translate/features/home/home_page.dart';
 
 /// 协议页导航策略（合规回归）：
 /// 点「用户协议 / 隐私政策」必须在 App 内打开，绝不能被踢到系统浏览器。
@@ -62,7 +62,7 @@ void main() {
     await tester.pumpWidget(OfflineTranslateApp(state: state));
     await tester.pump();
 
-    Navigator.of(tester.element(find.byType(HomePage))).pushNamed(HostRoutes.about);
+    Navigator.of(tester.element(find.byType(HostHomePage))).pushNamed(HostRoutes.about);
     await tester.pumpAndSettle();
 
     await tester.tap(find.text('用户协议'));

@@ -101,7 +101,7 @@ void main() {
     // 不能 await：`Navigator.push` 的 Future 要等这个页面被 pop 才完成。
     unawaited(AppNav.go(tester.element(find.byType(TextField)), AppRoutes.history));
     await tester.pumpAndSettle();
-    expect(find.text('历史记录'), findsWidgets, reason: '应进入历史页');
+    expect(find.text('翻译记录'), findsWidgets, reason: '应进入历史页');
 
     await tester.tap(backButton);
     await tester.pumpAndSettle();

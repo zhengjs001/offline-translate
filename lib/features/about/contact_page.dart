@@ -13,7 +13,8 @@ class ContactPage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
-    return Scaffold(
+    return ProtoBackSwipe(
+      child: Scaffold(
       // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
       body: SafeArea(top: false,
         child: Column(
@@ -28,7 +29,7 @@ class ContactPage extends StatelessWidget {
                     // 进来再重复一遍 + 一句客套话，纯占地方。
                     const SizedBox(height: 20),
                     Container(
-                      decoration: BoxDecoration(color: p.panel2, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(18)),
+                      decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(20)),
                       child: Column(
                         children: [
                           _ContactRow(icon: 'mail', label: context.t('contact.email'), value: '383990061@qq.com', p: p),
@@ -43,6 +44,7 @@ class ContactPage extends StatelessWidget {
           ],
         ),
       ),
+      ),
     );
   }
 }
@@ -55,20 +57,30 @@ class _ContactRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 17),
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
       decoration: BoxDecoration(
-        border: withTopBorder ? Border(top: BorderSide(color: p.line)) : null,
+        border: withTopBorder ? Border(top: BorderSide(color: p.line2)) : null,
       ),
       child: Row(
         children: [
-          Container(width: 38, height: 38, decoration: BoxDecoration(color: p.accentSoft, borderRadius: BorderRadius.circular(12)), child: ProtoIconWidget(icon, size: 19, color: p.accent)),
+          // 原型 1164 节：40×40 圆形，--tile 底（浅色纯白 / 深色白色 7%）+ t1 图标
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: dark ? p.panel2 : p.panel,
+              shape: BoxShape.circle,
+            ),
+            child: ProtoIconWidget(icon, size: 20, color: p.t1),
+          ),
           const SizedBox(width: 14),
           Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(label, style: TextStyle(fontSize: 13, color: p.t3)),
+            Text(label, style: TextStyle(fontSize: 13, color: p.t2)),
             const SizedBox(height: 3),
-            Text(value, style: TextStyle(fontSize: 15, color: p.t1), overflow: TextOverflow.ellipsis),
+            Text(value, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w500, color: p.t1), overflow: TextOverflow.ellipsis),
           ])),
         ],
       ),

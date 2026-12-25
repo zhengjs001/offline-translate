@@ -143,7 +143,9 @@ class _LegalPageState extends State<LegalPage> {
       _bgApplied = true;
       _controller?.setBackgroundColor(p.bg);
     }
-    return Scaffold(
+    return ProtoBackSwipe(
+      edgeOverlay: true,
+      child: Scaffold(
       body: SafeArea(
         top: false,
         child: Column(
@@ -165,6 +167,7 @@ class _LegalPageState extends State<LegalPage> {
             Expanded(child: _body(p)),
           ],
         ),
+      ),
       ),
     );
   }

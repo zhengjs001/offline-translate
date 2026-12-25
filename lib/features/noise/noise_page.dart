@@ -1,14 +1,15 @@
-import 'dart:async';
-
 import 'package:flutter/material.dart';
 import 'package:kunjingai_offline_translate/host.dart';
 import '../shell/app_tab_bar.dart';
 
-
 import 'noise_audio.dart';
+import 'noise_controller.dart';
 
-/// 高保真原型 s-noise：白噪音两列网格 + 定时关闭四档 + 播放状态栏，1:1 还原。
-/// W12 接入真实出声（audioplayers / 本地合成）；此处先建 UI 与状态。
+/// 高保真原型 s-noise（12-25 改版）：白噪音两列网格 + 定时关闭四档 + 播放状态栏。
+///
+/// 播放状态提升到 App 级 [NoiseController]：切 Tab 不中断；进翻译页 / TTS 播报
+/// 自动暂停、返回恢复。测试直接 pump 本页（无 [NoiseScope]）时退化为页面内
+/// 自建 controller，仍可用 [audio] 注入静默实现。
 class NoisePage extends StatefulWidget {
   /// 测试可注入 RecordingNoiseAudio；真机默认走 audioplayers。
   final NoiseAudio? audio;
@@ -20,8 +21,10 @@ class NoisePage extends StatefulWidget {
 }
 
 class _NoisePageState extends State<NoisePage> {
-  late final NoiseAudio _audio;
-  Timer? _countdownTimer;
+  static const double _padH = 22;
+
+  NoiseController? _owned;
+  NoiseController? _controller;
 
   // 第三项 / label 存 i18n key，渲染时由 context.t() 取当前界面语言。
   static const scenes = [
@@ -43,170 +46,143 @@ class _NoisePageState extends State<NoisePage> {
     (label: 'noise.min60', minutes: 60),
   ];
 
-  String _scene = 'rain';
-  int _timer = 15;
-  bool _playing = false;
-  int _remaining = 0; // 定时关闭剩余秒数
-
-  String get _sceneName => scenes.firstWhere((s) => s.$1 == _scene).$3;
-
   @override
-  void initState() {
-    super.initState();
-    _audio = widget.audio ?? AudioPlayersNoiseAudio();
-    _remaining = _timer * 60;
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final scoped = NoiseScope.maybeOf(context);
+    if (scoped != null) {
+      _owned?.dispose();
+      _owned = null;
+      _controller = scoped;
+    } else if (_controller == null) {
+      _owned = NoiseController(audio: widget.audio);
+      _controller = _owned;
+    }
   }
 
   @override
   void dispose() {
-    _countdownTimer?.cancel();
-    _audio.dispose();
+    _owned?.dispose();
     super.dispose();
   }
 
-  void _startPlayback() {
-    _audio.play(_scene);
-    // 切换场景时 _playing 可能已为 true，仍需 rebuild 以刷新状态栏场景名。
-    if (mounted) setState(() => _playing = true);
-    _resetCountdown();
-  }
-
-  void _stopPlayback() {
-    _countdownTimer?.cancel();
-    _remaining = _timer * 60;
-    _audio.stop();
-    if (_playing) setState(() => _playing = false);
-  }
-
-  void _resetCountdown() {
-    _countdownTimer?.cancel();
-    if (_timer == 0) {
-      _remaining = 0;
-      return;
-    }
-    _remaining = _timer * 60;
-    _countdownTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      setState(() => _remaining--);
-      if (_remaining <= 0) _stopPlayback();
-    });
-  }
+  String _sceneName(NoiseController c) =>
+      scenes.firstWhere((s) => s.$1 == c.scene).$3;
 
   @override
   Widget build(BuildContext context) {
-    final p = Tokens.of(context);
-    return Scaffold(
-      body: Stack(
-        // 必须 expand：确保 Tab 栏贴屏幕底，而非随内容高度缩水。
-        fit: StackFit.expand,
-        children: [
-          // 原型 .body.has-safe{padding-top:56px}：固定 56，与首页/我的保持一致
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.only(top: 56, bottom: 96),
-              child: Column(
-                children: [
-                  Expanded(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
-                      child: Column(
-                        children: [
-                          // 原型 L651：<div class="sec" style="margin-top:0">
-                          SecHeader(title: context.t('noise.scene'), marginTop: 0),
-                          // 原型 .noise-card：padding16*2 + 图标44 + gap11 + 文字 ≈ 107
-                          GridView.builder(
-                            shrinkWrap: true,
-                            // 不显式给 padding 时，GridView 会当 primary scroll view
-                            // 自动套 MediaQuery.padding，真机上等于在标题下多出一个状态栏高度。
-                            padding: EdgeInsets.zero,
-                            physics: const NeverScrollableScrollPhysics(),
-                            itemCount: scenes.length,
-                            gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                              crossAxisCount: 2,
-                              mainAxisSpacing: 12,
-                              crossAxisSpacing: 12,
-                              mainAxisExtent: 107,
-                            ),
-                            itemBuilder: (context, i) {
-                              final s = scenes[i];
-                              return _NoiseCard(
-                                icon: s.$2,
-                                label: context.t(s.$3),
-                                selected: s.$1 == _scene,
-                                playing: s.$1 == _scene && _playing,
-                                p: p,
-                                // TC-NZ-02：点卡片仅切选中态；已在播放时切歌，不默认开始播放。
-                                onTap: () {
-                                  final wasPlaying = _playing;
-                                  setState(() => _scene = s.$1);
-                                  if (wasPlaying) _audio.play(_scene);
+    final c = _controller!;
+    return ListenableBuilder(
+      listenable: c,
+      builder: (context, _) {
+        final p = Tokens.of(context);
+        return Scaffold(
+          body: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 原型 .body.has-safe{padding-top:56}：固定 56，与首页/我的保持一致
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 56, bottom: 96),
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: SingleChildScrollView(
+                          padding: const EdgeInsets.symmetric(horizontal: _padH),
+                          child: Column(
+                            children: [
+                              // 原型 21 节：#s-noise 首个 .sec margin:0 2px 12px
+                              SecHeader(
+                                title: context.t('noise.scene'),
+                                marginTop: 0,
+                                marginBottom: 12,
+                              ),
+                              GridView.builder(
+                                shrinkWrap: true,
+                                padding: EdgeInsets.zero,
+                                physics: const NeverScrollableScrollPhysics(),
+                                itemCount: scenes.length,
+                                gridDelegate:
+                                    const SliverGridDelegateWithFixedCrossAxisCount(
+                                  crossAxisCount: 2,
+                                  mainAxisSpacing: 12,
+                                  crossAxisSpacing: 12,
+                                  mainAxisExtent: 107,
+                                ),
+                                itemBuilder: (context, i) {
+                                  final s = scenes[i];
+                                  return _NoiseCard(
+                                    icon: s.$2,
+                                    label: context.t(s.$3),
+                                    selected: s.$1 == c.scene,
+                                    playing: s.$1 == c.scene && c.playing,
+                                    p: p,
+                                    // TC-NZ-02：点卡片仅切选中态；已在播放时切歌，不默认开始播放。
+                                    onTap: () => c.selectScene(s.$1),
+                                    // TC-NZ-03：圆形按钮切播放/暂停。
+                                    onPlayTap: () => c.tapPlayButton(s.$1),
+                                  );
                                 },
-                                // TC-NZ-03：圆形按钮切播放/暂停。
-                                onPlayTap: () {
-                                  if (_scene == s.$1) {
-                                    _playing ? _stopPlayback() : _startPlayback();
-                                  } else {
-                                    _scene = s.$1;
-                                    _startPlayback();
-                                  }
-                                },
-                              );
-                            },
+                              ),
+                            ],
                           ),
-                        ],
+                        ),
                       ),
-                    ),
+                      const SizedBox(height: 14),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: _padH),
+                        child: _timerPanel(context, p, c),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(left: _padH, right: _padH, top: 12),
+                        child: _sleepBar(context, p, c),
+                      ),
+                    ],
                   ),
-                  // 原型 L462：.timer-panel{flex:none;margin-top:14px}
-                  const SizedBox(height: 14),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: Tokens.bodyPadH),
-                    child: _timerPanel(p: p),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.only(
-                      left: Tokens.bodyPadH,
-                      right: Tokens.bodyPadH,
-                      top: 12,
-                    ),
-                    child: _sleepBar(p: p),
-                  ),
-                ],
+                ),
               ),
-            ),
+              const AppTabBar(currentIndex: 1),
+            ],
           ),
-          const AppTabBar(currentIndex: 1),
-        ],
-      ),
+        );
+      },
     );
   }
 
-  Widget _timerPanel({required Palette p}) {
+  Widget _timerPanel(BuildContext context, Palette p, NoiseController c) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 原型 L656：.timer-panel .sec{margin:0 0 10px}
-        SecHeader(title: context.t('noise.timer'), marginTop: 0, marginBottom: 10),
+        // 原型 .phone #s-noise .timer-panel .sec h2：14/w600/t1/0
+        SecHeader(
+          title: context.t('noise.timer'),
+          marginTop: 0,
+          marginBottom: 10,
+          titleColor: p.t1,
+          titleSize: 14,
+          titleLetterSpacing: 0,
+        ),
         Wrap(
           spacing: 8,
           children: [
             for (final t in timers)
               GestureDetector(
-                onTap: () {
-                  setState(() => _timer = t.minutes);
-                  if (_playing) _resetCountdown();
-                },
+                onTap: () => c.setTimer(t.minutes),
                 child: Container(
                   padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
                   decoration: BoxDecoration(
-                    border: Border.all(color: _timer == t.minutes ? p.accentLine : p.line),
-                    color: _timer == t.minutes ? p.accentSoft : p.t3.withValues(alpha: 0.03),
-                    borderRadius: BorderRadius.circular(99),
+                    color: c.timerMinutes == t.minutes ? p.accent : p.panel2,
+                    borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
                     context.t(t.label),
-                    style: TextStyle(fontSize: 12, color: _timer == t.minutes ? p.accent : p.t2),
+                    style: TextStyle(
+                      fontSize: 12,
+                      height: 1.4,
+                      fontWeight: c.timerMinutes == t.minutes ? FontWeight.w600 : FontWeight.w500,
+                      color: c.timerMinutes == t.minutes ? p.onAccent : p.t2,
+                    ),
                   ),
                 ),
               ),
@@ -216,47 +192,59 @@ class _NoisePageState extends State<NoisePage> {
     );
   }
 
-  Widget _sleepBar({required Palette p}) {
-    final mm = (_remaining ~/ 60).toString().padLeft(2, '0');
-    final ss = (_remaining % 60).toString().padLeft(2, '0');
-    final timerText = !_playing
-        ? context.t('noise.stoppedHint')
-        : _timer == 0
-            ? context.t('noise.noneCont')
-            : context.t('noise.autoClose', {'t': '$mm:$ss'});
+  String _timerText(BuildContext context, NoiseController c) {
+    if (!c.playing) return context.t('noise.stoppedHint');
+    if (c.timerMinutes == 0) return context.t('noise.noneCont');
+    final at = c.autoCloseAt;
+    final hhmm = at == null
+        ? ''
+        : '${at.hour.toString().padLeft(2, '0')}:${at.minute.toString().padLeft(2, '0')}';
+    return context.t('noise.autoClose', {'t': hhmm});
+  }
+
+  Widget _sleepBar(BuildContext context, Palette p, NoiseController c) {
+    final playing = c.playing;
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    final tile = dark ? p.accentSoft : p.panel;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
       decoration: BoxDecoration(
-        border: Border.all(color: _playing ? p.accentLine : p.line),
-        color: _playing ? p.accentSoft : p.card,
+        border: Border.all(color: playing ? p.accentLine : p.line),
+        color: playing ? p.accentSoft : p.card,
         borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          _Waveform(playing: _playing, p: p),
+          _Waveform(playing: playing, p: p),
           const SizedBox(width: 12),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('${context.t(_sceneName)} · ${_playing ? context.t('noise.playing') : context.t('noise.stopped')}',
-                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.t1)),
+                Text(
+                  '${context.t(_sceneName(c))} · ${playing ? context.t('noise.playing') : context.t('noise.stopped')}',
+                  style: TextStyle(fontSize: 12.5, height: 1.4, fontWeight: FontWeight.w600, color: p.t1),
+                ),
                 const SizedBox(height: 3),
-                Text(timerText, style: TextStyle(fontSize: 10, color: p.t3)),
+                Text(
+                  _timerText(context, c),
+                  style: TextStyle(fontSize: 10, height: 1.4, color: p.t2),
+                ),
               ],
             ),
           ),
           GestureDetector(
-            onTap: () => _playing ? _stopPlayback() : _startPlayback(),
+            onTap: c.toggle,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
               decoration: BoxDecoration(
-                // 原型 .btn.ghost：background:rgba(255,255,255,.06) + border:1px var(--line-2)
-                color: Tokens.white06,
-                border: Border.all(color: p.line2),
-                borderRadius: BorderRadius.circular(10),
+                color: tile,
+                borderRadius: BorderRadius.circular(999),
               ),
-              child: Text(_playing ? context.t('noise.stop') : context.t('noise.play'), style: TextStyle(fontSize: 12, color: p.t1)),
+              child: Text(
+                playing ? context.t('noise.stop') : context.t('noise.play'),
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.t1),
+              ),
             ),
           ),
         ],
@@ -301,7 +289,6 @@ class _WaveformState extends State<_Waveform> with SingleTickerProviderStateMixi
     super.dispose();
   }
 
-  // @keyframes wv：0%/100% -> 6px，50% -> 18px；每根错开相位形成交错。
   double _height(int i) {
     if (!widget.playing) return 5;
     final v = (_controller.value + i * 0.16) % 1.0;
@@ -354,20 +341,21 @@ class _NoiseCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final dark = Theme.of(context).brightness == Brightness.dark;
+    // 原型 --tile：浅色纯白、深色 rgba(255,255,255,.07)（近似 accentSoft）
+    final tile = dark ? p.accentSoft : p.panel;
+    final active = playing;
     return GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          // 原型 .noise-card 默认背景 var(--card)，仅选中播放态才 accent-soft。
-          color: playing ? p.accentSoft : p.card,
-          border: Border.all(color: selected ? p.accentLine : p.line),
+          // 原型 21 节：默认 panel-2；仅选中描边 accent；播放中 panel 底 + accent 描边
+          color: active ? p.panel : p.panel2,
+          border: Border.all(color: selected ? p.accent : Colors.transparent),
           borderRadius: BorderRadius.circular(Tokens.rNoise),
         ),
         child: Stack(
-          // 原型 .np 定位 top:14/right:14（相对卡片边缘），此处叠在 16px 内边距上
-          // 用 -2 还原；Stack 默认 Clip.hardEdge 会把超出内容区的左上圆弧裁掉，
-          // 导致圆形按钮缺口 / 暂停圆被切平，必须关闭裁剪。
           clipBehavior: Clip.none,
           children: [
             Column(
@@ -377,17 +365,23 @@ class _NoiseCard extends StatelessWidget {
                   width: 44,
                   height: 44,
                   decoration: BoxDecoration(
-                    color: p.accentSoft,
+                    color: active ? p.accent : tile,
                     borderRadius: BorderRadius.circular(15),
                   ),
-                  child: ProtoIconWidget(icon, size: 22, color: p.accent),
+                  child: ProtoIconWidget(icon, size: 22, color: active ? p.onAccent : p.t1),
                 ),
                 const SizedBox(height: 11),
-                // 原型 L454：.noise-card .nt b{font-size:13.5px}，<b> 默认 700
-                // 英文场景名更长，锁单行避免卡片内 Column 溢出（中文界面外观不变）。
-                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis,
-                    // height 1.15：中文字体行高比浏览器大，不压低会在卡片里溢出
-                    style: TextStyle(fontSize: 13.5, height: 1.15, fontWeight: FontWeight.w700, color: p.t1)),
+                Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    height: 1.15,
+                    fontWeight: FontWeight.w600,
+                    color: p.t1,
+                  ),
+                ),
               ],
             ),
             Positioned(
@@ -400,25 +394,14 @@ class _NoiseCard extends StatelessWidget {
                   height: 34,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    // 原型 .np：未播放 rgba(255,255,255,.06) + 1px --line-2；
-                    // 播放态 .noise-card.on .np：background --accent + border-color:transparent（保留 1px）
-                    color: playing ? p.accent : Tokens.white06,
-                    border: Border.all(color: playing ? Colors.transparent : p.line2),
+                    color: active ? p.accent : tile,
                   ),
-                  // 原型 play 为 fill-only 实心三角：path M7 4l12 8-12 8z 在 24×24 viewBox
-                  // 内仅占 12×16，CSS svg 宽高 15px → 三角约 7.5×10px（圆圈 34px 的小三角）。
-                  // 用 CustomPainter 按 viewBox 比例绘制，避免 flutter_svg 描边放大；
-                  // 外层 Center 保证 SizedBox 15×15 不被 Container 拉伸到 32×32。
-                  // pause 仍是原型 stroke 图标，保留 ProtoIconWidget。
-                  // 原型 .np 内 svg 固定 15×15（34px 圆内居中）；Container 的固定宽高
-                  // 会给子节点紧约束，必须用 Center + SizedBox 锁死 15px，否则图标
-                  // 被拉到 34px、暂停条过粗且贴边。
-                  child: playing
+                  child: active
                       ? Center(
                           child: SizedBox(
                             width: 15,
                             height: 15,
-                            child: ProtoIconWidget('pause', size: 15, color: Colors.white),
+                            child: ProtoIconWidget('pause', size: 15, color: p.onAccent),
                           ),
                         )
                       : Center(
@@ -439,8 +422,6 @@ class _NoiseCard extends StatelessWidget {
 }
 
 /// 原型 ICONS.play 的实心三角（path "M7 4l12 8-12 8z"，viewBox 0 0 24 24）。
-/// 用 CustomPainter 直接按 viewBox 比例绘制，避免 flutter_svg 给带 fill 的 path
-/// 额外描边导致三角形放大、溢出圆形按钮。
 class _PlayTrianglePainter extends CustomPainter {
   final Color color;
   const _PlayTrianglePainter(this.color);

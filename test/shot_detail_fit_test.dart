@@ -45,7 +45,7 @@ void main() {
     state.addHistory(entry);
     await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
     await tester.pump();
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text(entry.type).first);
     await tester.pumpAndSettle();

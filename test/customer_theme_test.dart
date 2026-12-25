@@ -189,8 +189,10 @@ void main() {
       await pumpText(tester, KunjingAiTopNav.normal);
 
       final height = tester.getSize(find.byType(ProtoTopNav)).height;
-      // 52（顶）+ 10（底）+ 32（返回键）= 94
-      expect(height, greaterThan(90));
+      // 12-25 原型对齐：52（顶）+ 10（底）+ 标题行高 ≈ 87。
+      // 返回键改为 40×40 透明定位件（ProtoIconWidget 24px），不撑高 Stack，
+      // 标题才能继续落在原型那一行上，不再凭空把顶栏拉高 40。
+      expect(height, greaterThan(80));
       expect(
         find.byWidgetPredicate((w) => w is ProtoIconWidget && w.name == 'back'),
         findsOneWidget,

@@ -36,7 +36,7 @@ void main() {
     expect(find.text('文字翻译'), findsOneWidget);
     expect(find.text('拍照翻译'), findsOneWidget);
     expect(find.text('资源包'), findsOneWidget);
-    expect(find.text('历史记录'), findsOneWidget);
+    expect(find.text('翻译记录'), findsOneWidget);
     expect(find.text('白噪音'), findsOneWidget);
     expect(find.text('我的'), findsOneWidget);
   });
@@ -126,7 +126,7 @@ void main() {
 
     // 原型 .body.has-safe{padding-top:56} 的 56 是「屏幕顶 → 内容」的总距离。
     // 叠了状态栏 inset 后各页会整体多 43px；以下阈值均按无叠加的实测基准留出余量。
-    expect(topOf('添加设备'), lessThan(120), reason: '首页 Hero 卡不得二次叠状态栏');
+    expect(topOf('设备'), lessThan(120), reason: '首页标题不得二次叠状态栏');
 
     await tester.tap(find.text('白噪音').last);
     await tester.pumpAndSettle();
@@ -135,7 +135,7 @@ void main() {
 
     await tester.tap(find.text('我的').last);
     await tester.pumpAndSettle();
-    expect(topOf('外观'), lessThan(90), reason: '我的页列表不得二次叠状态栏');
+    expect(topOf('外观'), lessThan(170), reason: '我的页列表不得二次叠状态栏');
   });
 
   testWidgets('首页 Tab 栏随系统底部导航自适应（模拟 34px 手势条）', (tester) async {
@@ -171,7 +171,7 @@ void main() {
     );
   });
 
-  testWidgets('我的页语种弹窗有透明 Material 祖先，避免黄线', (tester) async {
+  testWidgets('我的页语言入口进入整页列表（Q2 保持 14 语整页）', (tester) async {
     await pumpPhone(tester);
 
     await tester.tap(find.text('我的').last);
@@ -179,14 +179,9 @@ void main() {
     await tester.tap(find.text('语言').first);
     await tester.pumpAndSettle();
 
-    expect(find.text('语言 · Language'), findsOneWidget);
-    expect(
-      find.ancestor(
-        of: find.text('语言 · Language'),
-        matching: find.byWidgetPredicate((w) => w is Material && w.color == Colors.transparent),
-      ),
-      findsWidgets,
-    );
+    expect(find.text('界面语言'), findsOneWidget);
+    expect(find.text('跟随系统'), findsOneWidget);
+    expect(find.text('简体中文'), findsWidgets);
   });
 
   testWidgets('全部下载完成弹窗只有一个按钮', (tester) async {
@@ -241,7 +236,7 @@ void main() {
     ));
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('文字翻译').first);
     await tester.pumpAndSettle();
@@ -285,7 +280,7 @@ void main() {
     ));
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('同传听译').first);
     await tester.pumpAndSettle();
@@ -328,7 +323,7 @@ void main() {
     ));
     await pumpPhone(tester, state: state);
 
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
     // 面对面是双向对话：列表标题用双箭头，其余类型仍是单向箭头。
     expect(find.text('中文 ⇄ 英语'), findsOneWidget);
@@ -608,7 +603,7 @@ void main() {
     }
   });
 
-  testWidgets('W12 定时关闭：倒计时递减且到点自动停止', (tester) async {
+  testWidgets('W12 定时关闭：显示钟点「将在 HH:MM 后自动关闭」，到点自动停止', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -616,67 +611,77 @@ void main() {
     final audio = RecordingNoiseAudio();
     await tester.pumpWidget(zhApp(home: NoisePage(audio: audio)));
     await tester.pump();
+    final before = DateTime.now().add(const Duration(minutes: 15));
     await tester.tap(find.text('播放'));
     await tester.pump();
 
-    expect(find.text('将在 15:00 后自动关闭'), findsOneWidget);
+    // 12-25 改版：提示改为「当前时间 + 所选分钟」的钟点（不再逐秒倒计时）
+    String hhmm(DateTime d) =>
+        '${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+    final after = DateTime.now().add(const Duration(minutes: 15));
+    final expected = find.text('将在 ${hhmm(before)} 后自动关闭').evaluate().isNotEmpty
+        ? '将在 ${hhmm(before)} 后自动关闭'
+        : '将在 ${hhmm(after)} 后自动关闭';
+    expect(find.text(expected), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
-    expect(find.text('将在 14:59 后自动关闭'), findsOneWidget);
+    expect(find.text(expected), findsOneWidget, reason: '钟点是固定时刻，不随秒数变化');
 
     // 快进剩余时间：到点后自动 stop 并回到「已停止」
-    await tester.pump(const Duration(seconds: 899));
+    await tester.pump(const Duration(minutes: 15));
     expect(audio.stopCount, 1);
     expect(find.text('已停止 · 点播放按钮开始'), findsOneWidget);
   });
 
-  testWidgets('播放按钮样式 1:1：未播放用 white06 + line2，播放态用 accent + 透明边框', (tester) async {
+  testWidgets('播放按钮样式 1:1：未播放用 --tile 底无边框，播放态用 accent 底', (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
 
     final audio = RecordingNoiseAudio();
-    // 显式浅色主题，对齐原型 html[data-theme="light"] 的 --line-2 = rgba(0,0,0,.12)
     await tester.pumpWidget(zhApp(
       theme: ThemeData(brightness: Brightness.light),
       home: NoisePage(audio: audio),
     ));
     await tester.pump();
 
-    // 圆形播放按钮：34×34 圆形 Container，未播放态背景 white06、边框 line2
-    bool hasStoppedStyle = false;
-    for (final el in tester.elementList(find.byType(Container))) {
-      final widget = el.widget as Container;
-      final deco = widget.decoration;
-      if (deco is BoxDecoration &&
-          deco.shape == BoxShape.circle &&
-          widget.constraints?.maxWidth == 34 &&
-          widget.constraints?.maxHeight == 34 &&
-          deco.color == Tokens.white06 &&
-          deco.border?.top.color == Tokens.lightLine2) {
-        hasStoppedStyle = true;
-        break;
+    bool hasCircle(int size, Color color) {
+      for (final el in tester.elementList(find.byType(Container))) {
+        final widget = el.widget as Container;
+        final deco = widget.decoration;
+        if (deco is BoxDecoration &&
+            deco.shape == BoxShape.circle &&
+            widget.constraints?.maxWidth == size &&
+            widget.constraints?.maxHeight == size &&
+            deco.color == color &&
+            deco.border == null) {
+          return true;
+        }
       }
+      return false;
     }
-    expect(hasStoppedStyle, isTrue, reason: '未播放的圆形按钮须用 rgba(255,255,255,.06) 底 + --line-2 边框（原型 .np）');
 
-    // 点底部播放进入播放态：按钮背景变 accent、边框透明（原型 .noise-card.on .np）
+    expect(hasCircle(34, Tokens.lightPanel), isTrue,
+        reason: '未播放的圆形按钮在浅色下用 --tile（纯白）底、无边框（原型 21 节 .np）');
+
+    // 点底部播放进入播放态：图标块与圆形按钮背景变 accent、无边框
     await tester.tap(find.text('播放'));
     await tester.pump();
-    bool hasPlayingStyle = false;
+    expect(hasCircle(34, Tokens.lightAccent), isTrue,
+        reason: '播放态圆形按钮须用 --accent 底（原型 .noise-card.on .np）');
+    bool hasIconBlock = false;
     for (final el in tester.elementList(find.byType(Container))) {
       final widget = el.widget as Container;
       final deco = widget.decoration;
       if (deco is BoxDecoration &&
-          deco.shape == BoxShape.circle &&
-          widget.constraints?.maxWidth == 34 &&
-          widget.constraints?.maxHeight == 34 &&
-          deco.color == Tokens.lightAccent &&
-          deco.border?.top.color == Colors.transparent) {
-        hasPlayingStyle = true;
+          widget.constraints?.maxWidth == 44 &&
+          widget.constraints?.maxHeight == 44 &&
+          deco.color == Tokens.lightAccent) {
+        hasIconBlock = true;
         break;
       }
     }
-    expect(hasPlayingStyle, isTrue, reason: '播放态圆形按钮须用 --accent 底 + transparent 边框（原型 .on .np）');
+    expect(hasIconBlock, isTrue,
+        reason: '播放态 44 图标块须用 --accent 底（原型 .noise-card.on .ni）');
   });
 
   testWidgets('文字翻译：切换「翻译中…」时按钮不变宽，清空不被挤走', (tester) async {

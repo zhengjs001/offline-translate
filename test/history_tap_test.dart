@@ -30,7 +30,7 @@ void main() {
     await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
     await tester.pump();
     // 从首页进历史列表
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
     return state;
   }
@@ -96,7 +96,7 @@ void main() {
       state: AppState()..prepareReady(),
     ));
     await tester.pump();
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
 
     expect(find.byType(HistoryPage), findsOneWidget);
@@ -119,7 +119,7 @@ void main() {
       state.addHistory(e);
       await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
       await tester.pump();
-      await tester.tap(find.text('历史记录').first);
+      await tester.tap(find.text('翻译记录').first);
       await tester.pumpAndSettle();
       // 点第一张卡片（整卡可点，点标题即可）
       await tester.tap(find.text(e.type).first);
@@ -211,7 +211,7 @@ void main() {
 
     await tester.pumpWidget(OfflineTranslateApp(skipConsent: true, state: state));
     await tester.pump();
-    await tester.tap(find.text('历史记录').first);
+    await tester.tap(find.text('翻译记录').first);
     await tester.pumpAndSettle();
     await tester.tap(find.text('面对面').first);
     await tester.pumpAndSettle();

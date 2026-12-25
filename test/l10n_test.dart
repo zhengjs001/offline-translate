@@ -43,26 +43,28 @@ void main() {
     return state;
   }
 
-  test('支持的界面语言顺序是 [en, zh]：表外语言回落英文而不是中文', () {
+  test('支持的界面语言是 14 种，第一个仍是 en（表外语言回落英文而不是中文）', () {
     // Flutter 对宿主 locale 不在表里时，回落的是 supportedLocales 的**第一个**。
-    // 写成 [zh, en]，西语 / 阿语用户进来看到的就是中文。
+    // 12-24 起 14 种界面语言全部纳入 SDK（Q2 决定保留整页选择器），
+    // 因此这里断言「14 种 + 首项 en」，不再停留在旧的 [en, zh] 两语言口径。
+    expect(AppStrings.supportedLocales, hasLength(14));
+    expect(AppStrings.supportedLocales.first.languageCode, 'en');
     expect(
       AppStrings.supportedLocales.map((l) => l.languageCode).toList(),
-      ['en', 'zh'],
+      containsAll(['en', 'zh', 'ja', 'ko', 'es', 'pt', 'fr', 'ar', 'de', 'it', 'ru', 'th', 'vi']),
     );
-    expect(KunjingAiTranslateKit.supportedLocales.first.languageCode, 'en');
     // 四个 delegate 一起给：只给自己的字典，Material 控件（日期选择器等）
     // 还是英文，客户一眼能看出「这里面混了两种语言的组件」。
     expect(KunjingAiTranslateKit.localizationsDelegates, hasLength(4));
   });
 
   test('表外语言取英文字典，不掉中文', () {
-    // 西班牙语用户：SDK 里应当是英文，而不是中文。
-    final es = AppStrings(const Locale('es'));
-    expect(es.t('dock.text'), isNot('文字翻译'));
-    expect(es.t('dock.text'), AppStrings(const Locale('en')).t('dock.text'));
+    // 荷兰语不在 14 语种表内：SDK 里应当是英文，而不是中文。
+    final nl = AppStrings(const Locale('nl'));
+    expect(nl.t('dock.text'), isNot('文字翻译'));
+    expect(nl.t('dock.text'), AppStrings(const Locale('en')).t('dock.text'));
     // 字典里没有的 key 也要给出可读的东西，不能返回空串。
-    expect(es.t('__no_such_key__'), '__no_such_key__');
+    expect(nl.t('__no_such_key__'), '__no_such_key__');
   });
 
   testWidgets('宿主是英文时，SDK 页面文案就是英文（不是在页面里另设一遍）', (tester) async {
