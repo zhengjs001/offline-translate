@@ -47,6 +47,8 @@ const Map<String, String> kDictKo = <String, String>{
   'me.cache': '캐시 정리',
   'me.about': '정보',
   'me.contact': '문의하기',
+  'me.sec.common': '일반',
+  'me.sec.support': '서비스 및 지원',
   'contact.title': '문의하기',
   'contact.desc': '문제나 제안이 있으시면 아래 방법으로 연락해 주세요',
   'contact.email': '이메일',
@@ -404,5 +406,6 @@ const Map<String, String> kDictKo = <String, String>{
   'bt.myDevice': '미미의 REDMI K80',
   'home.online': '온라인',
   'home.addDevice': '기기 추가',
+  'home.offTitle': '기기',
   'voice.speak': '재생: {x}'
 };

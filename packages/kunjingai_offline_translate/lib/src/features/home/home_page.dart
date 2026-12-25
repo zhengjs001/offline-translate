@@ -96,7 +96,7 @@ class _HeroCard extends StatelessWidget {
                       const SizedBox(height: 4),
                       Row(
                         children: [
-                          Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: Tokens.ok)),
+                          Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: p.accent)),
                           const SizedBox(width: 6),
                           Text(context.t('home.online'), style: TextStyle(fontSize: 12, color: p.t2)),
                         ],
@@ -116,7 +116,7 @@ class _HeroCard extends StatelessWidget {
                                   alignment: Alignment.centerLeft,
                                   child: FractionallySizedBox(
                                     widthFactor: (battery / 100).clamp(0.08, 1.0),
-                                    child: Container(height: 8, decoration: BoxDecoration(color: Tokens.battery, borderRadius: BorderRadius.circular(2))),
+                                    child: Container(height: 8, decoration: BoxDecoration(color: p.accent, borderRadius: BorderRadius.circular(2))),
                                   ),
                                 ),
                               ),

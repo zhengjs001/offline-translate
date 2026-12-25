@@ -47,6 +47,8 @@ const Map<String, String> kDictRu = <String, String>{
   'me.cache': 'Очистить кэш',
   'me.about': 'О приложении',
   'me.contact': 'Контакты',
+  'me.sec.common': 'Общие',
+  'me.sec.support': 'Поддержка',
   'contact.title': 'Связаться с нами',
   'contact.desc': 'Есть вопросы или предложения? Свяжитесь с нами:',
   'contact.email': 'Эл. почта',
@@ -404,5 +406,6 @@ const Map<String, String> kDictRu = <String, String>{
   'bt.myDevice': 'REDMI K80 Мими',
   'home.online': 'Онлайн',
   'home.addDevice': 'Добавить устройство',
+  'home.offTitle': 'Устройства',
   'voice.speak': 'Озвучка: {x}',
 };

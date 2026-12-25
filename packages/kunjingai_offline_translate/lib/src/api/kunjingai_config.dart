@@ -224,13 +224,21 @@ class KunjingAiConfig {
 @immutable
 class KunjingAiPalette {
   const KunjingAiPalette({
+    this.accent,
+    this.accentDeep,
+    this.accentSoft,
+    this.accentLine,
     this.bg,
     this.bgGradient,
     this.bgGradientStops,
+    this.panel,
+    this.panel2,
     this.card,
+    this.card2,
     this.elevated,
     this.fill,
     this.line,
+    this.line2,
     this.pillLine,
     this.t1,
     this.t2,
@@ -238,6 +246,21 @@ class KunjingAiPalette {
     this.primaryBg,
     this.primaryFg,
   });
+
+  /// 主色。不传则走 `brand.accent` / SDK 默认主色。
+  ///
+  /// 需要「浅色黑主色、深色浅主色」这类跟主题反相的皮肤时用（译了么 12-25 改版）：
+  /// 宿主按当前 themeMode 注入对应整套色板，浅/深各一份。
+  final Color? accent;
+
+  /// 主色压暗档（选中态、按下态）。不传由 [accent] 派生。
+  final Color? accentDeep;
+
+  /// 主色浅底（选中卡片、图标块）。不传由 [accent] 按 10% 透明度派生。
+  final Color? accentSoft;
+
+  /// 主色描边（选中卡片边、胶囊边）。不传由 [accent] 按 30% 透明度派生。
+  final Color? accentLine;
 
   /// 页面底色（纯色）。配了 [bgGradient] 时它作为渐变不可用时的兜底色。
   final Color? bg;
@@ -254,8 +277,17 @@ class KunjingAiPalette {
   /// 非均匀渐变，例如 `[0.0, 0.06, 0.15, 0.22]`。
   final List<double>? bgGradientStops;
 
+  /// 顶栏 / 底栏 / 抽屉面。不传时：给了 [bg] 则跟 [elevated]，否则沿用基线。
+  final Color? panel;
+
+  /// 胶囊 / 输入框 / 译文区等「内凹」填充底。不传时：给了 [bg] 按提亮 8% 派生，否则沿用基线。
+  final Color? panel2;
+
   /// 卡片 / 列表行 / 输入区的面。
   final Color? card;
+
+  /// 次级卡片面（首页 Hero 渐变下半、对话气泡等）。不传按 [card] 提亮 6% 派生。
+  final Color? card2;
 
   /// 弹窗、底部抽屉、浮层的面。不传则按 [card] 提亮 6% 派生。
   final Color? elevated;
@@ -265,6 +297,9 @@ class KunjingAiPalette {
 
   /// 分隔线与描边。深色客户常常给 `Colors.transparent`（他们的界面靠留白分层）。
   final Color? line;
+
+  /// 次级分隔线（浅一档的描边 / 虚线）。不传时：给了 [line] 沿用 [line]，否则沿用基线。
+  final Color? line2;
 
   /// 语种胶囊专属描边。不传则沿用 [line]（或基线）。
   ///
@@ -289,13 +324,21 @@ class KunjingAiPalette {
 
   /// 一个字段都没给（等价于没配）。
   bool get isEmpty =>
+      accent == null &&
+      accentDeep == null &&
+      accentSoft == null &&
+      accentLine == null &&
       bg == null &&
       bgGradient == null &&
       bgGradientStops == null &&
+      panel == null &&
+      panel2 == null &&
       card == null &&
+      card2 == null &&
       elevated == null &&
       fill == null &&
       line == null &&
+      line2 == null &&
       pillLine == null &&
       t1 == null &&
       t2 == null &&
@@ -304,13 +347,21 @@ class KunjingAiPalette {
       primaryFg == null;
 
   KunjingAiPalette copyWith({
+    Color? accent,
+    Color? accentDeep,
+    Color? accentSoft,
+    Color? accentLine,
     Color? bg,
     List<Color>? bgGradient,
     List<double>? bgGradientStops,
+    Color? panel,
+    Color? panel2,
     Color? card,
+    Color? card2,
     Color? elevated,
     Color? fill,
     Color? line,
+    Color? line2,
     Color? pillLine,
     Color? t1,
     Color? t2,
@@ -319,13 +370,21 @@ class KunjingAiPalette {
     Color? primaryFg,
   }) {
     return KunjingAiPalette(
+      accent: accent ?? this.accent,
+      accentDeep: accentDeep ?? this.accentDeep,
+      accentSoft: accentSoft ?? this.accentSoft,
+      accentLine: accentLine ?? this.accentLine,
       bg: bg ?? this.bg,
       bgGradient: bgGradient ?? this.bgGradient,
       bgGradientStops: bgGradientStops ?? this.bgGradientStops,
+      panel: panel ?? this.panel,
+      panel2: panel2 ?? this.panel2,
       card: card ?? this.card,
+      card2: card2 ?? this.card2,
       elevated: elevated ?? this.elevated,
       fill: fill ?? this.fill,
       line: line ?? this.line,
+      line2: line2 ?? this.line2,
       pillLine: pillLine ?? this.pillLine,
       t1: t1 ?? this.t1,
       t2: t2 ?? this.t2,
@@ -338,13 +397,21 @@ class KunjingAiPalette {
   @override
   bool operator ==(Object other) =>
       other is KunjingAiPalette &&
+      other.accent == accent &&
+      other.accentDeep == accentDeep &&
+      other.accentSoft == accentSoft &&
+      other.accentLine == accentLine &&
       other.bg == bg &&
       listEquals(other.bgGradient, bgGradient) &&
       listEquals(other.bgGradientStops, bgGradientStops) &&
+      other.panel == panel &&
+      other.panel2 == panel2 &&
       other.card == card &&
+      other.card2 == card2 &&
       other.elevated == elevated &&
       other.fill == fill &&
       other.line == line &&
+      other.line2 == line2 &&
       other.pillLine == pillLine &&
       other.t1 == t1 &&
       other.t2 == t2 &&
@@ -354,19 +421,25 @@ class KunjingAiPalette {
 
   @override
   int get hashCode => Object.hash(
-      bg,
+      accent,
+      accentDeep,
+      accentSoft,
+      accentLine,
       Object.hashAll(bgGradient ?? const []),
       Object.hashAll(bgGradientStops ?? const []),
+      panel,
+      panel2,
       card,
+      card2,
       elevated,
       fill,
       line,
+      line2,
       pillLine,
       t1,
       t2,
       t3,
-      primaryBg,
-      primaryFg);
+      Object.hash(bg, primaryBg, primaryFg));
 }
 
 /// 顶栏形态。

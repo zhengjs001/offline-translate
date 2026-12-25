@@ -131,6 +131,8 @@ class AppStrings {
     'me.cache': '清理缓存',
     'me.about': '关于',
     'me.contact': '联系我们',
+  'me.sec.common': '通用',
+  'me.sec.support': '服务与支持',
     'contact.title': '联系我们',
     'contact.desc': '如有问题或建议，欢迎通过以下方式联系我们',
     'contact.email': '邮箱',
@@ -524,6 +526,7 @@ class AppStrings {
     'bt.myDevice': '米米的 REDMI K80',
     'home.online': '在线',
     'home.addDevice': '添加设备',
+  'home.offTitle': '设备',
     'voice.speak': '播报：{x}',
   };
 
@@ -575,6 +578,8 @@ class AppStrings {
     'me.cache': 'Clear cache',
     'me.about': 'About',
     'me.contact': 'Contact us',
+  'me.sec.common': 'General',
+  'me.sec.support': 'Support',
     'contact.title': 'Contact Us',
     'contact.desc': 'Questions or suggestions? Reach us below',
     'contact.email': 'Email',
@@ -939,6 +944,7 @@ class AppStrings {
     'bt.myDevice': 'My REDMI K80',
     'home.online': 'Online',
     'home.addDevice': 'Add Device',
+  'home.offTitle': 'Devices',
     'voice.speak': 'Playing: {x}',
   };
 

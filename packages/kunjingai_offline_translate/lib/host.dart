@@ -23,6 +23,9 @@ export 'src/app/routes.dart' show AppRoutes, InstantPageRoute, SlidePageRoute;
 // 主题基线（宿主 MaterialApp 用）
 export 'src/app/theme.dart';
 export 'src/app/tokens.dart';
+// 宿主专属色板注入（译了么改版按 themeMode 调 KunjingAiTheme.apply，客户主入口不导出）
+export 'src/api/kunjingai_config.dart' show KunjingAiConfig, KunjingAiPalette, KunjingAiBrand;
+export 'src/api/kunjingai_theme.dart' show KunjingAiTheme;
 
 // 状态、导航、播报、下载保活、文案
 export 'src/core/app_state.dart';
@@ -46,6 +49,7 @@ export 'src/engine/tts/tts_service.dart';
 // 白噪音 / 我的 / 关于 / 联系 / 协议五页已经从 SDK 搬到宿主
 // （`flutter_app/lib/features/…`），这里不再导出它们，SDK 里也没有这些文件。
 export 'src/features/home/home_page.dart' show HomePage;
+export 'src/features/home/entry_grid.dart' show KunjingAiEntryGrid;
 export 'src/features/listen/listen_page.dart' show ListenPage;
 export 'src/features/text/text_page.dart' show TextPage;
 export 'src/features/face/face_page.dart' show FacePage;
@@ -69,6 +73,6 @@ export 'src/core/app_wipe.dart';
 export 'src/core/app_links.dart';
 export 'src/features/shared/proto_icon.dart';
 export 'src/features/shared/proto_scaffold.dart' show ProtoTopNav;
-export 'src/features/shared/proto_widgets.dart' show SecHeader;
+export 'src/features/shared/proto_widgets.dart' show SecHeader, showProtoToast;
 export 'src/features/shared/proto_dialogs.dart'
     show ProtoSheet, ProtoDialog, showGateDialog;

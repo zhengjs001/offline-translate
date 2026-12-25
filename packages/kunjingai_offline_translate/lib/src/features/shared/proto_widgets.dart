@@ -662,7 +662,7 @@ void showProtoToast(BuildContext context, String message, {double bottom = 110})
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
             decoration: BoxDecoration(color: p.accent, borderRadius: BorderRadius.circular(99)),
-            child: Text(message, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: Colors.white)),
+            child: Text(message, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: p.onAccent)),
           ),
         ),
       ),

@@ -47,6 +47,8 @@ const Map<String, String> kDictJa = <String, String>{
   'me.cache': 'キャッシュ削除',
   'me.about': 'アプリ情報',
   'me.contact': 'お問い合わせ',
+  'me.sec.common': '一般',
+  'me.sec.support': 'サポート',
   'contact.title': 'お問い合わせ',
   'contact.desc': 'ご質問やご意見は、以下よりお問い合わせください',
   'contact.email': 'メール',
@@ -404,5 +406,6 @@ const Map<String, String> kDictJa = <String, String>{
   'bt.myDevice': 'ミミの REDMI K80',
   'home.online': 'オンライン',
   'home.addDevice': 'デバイスを追加',
+  'home.offTitle': 'デバイス',
   'voice.speak': '読み上げ：{x}'
 };

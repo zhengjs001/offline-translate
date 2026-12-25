@@ -60,13 +60,50 @@ class AppWipe {
     return out;
   }
 
-  /// 当前占用字节数。进入「我的」页时调一次，用于显示。
+  /// 当前占用字节数。进入「我的」页时调一次，用于显示（全量口径，供诊断/测试用）。
   static Future<int> measureBytes() async {
     var total = 0;
     for (final d in await _targets()) {
       total += await _sizeOf(d);
     }
     return total;
+  }
+
+  /// 缓存目录：临时目录 + 缓存目录（ML Kit / TTS / 录音中间文件、下载分片）。
+  ///
+  /// Q3（12-25 改版）：「清理缓存」只清这两处 —— 模型（support/models）、
+  /// 历史记录与拍照原图（support）、偏好与协议同意状态都保留。
+  static Future<List<Directory>> _cacheTargets() async {
+    final out = <Directory>[];
+    final seen = <String>{};
+    Future<void> add(Future<Directory> Function() get) async {
+      try {
+        final d = await get();
+        if (seen.add(d.path)) out.add(d);
+      } catch (_) {}
+    }
+
+    await add(getTemporaryDirectory);
+    await add(getApplicationCacheDirectory);
+    return out;
+  }
+
+  /// 当前缓存占用字节数（「我的 → 清理缓存」显示的数值）。
+  static Future<int> measureCacheBytes() async {
+    var total = 0;
+    for (final d in await _cacheTargets()) {
+      total += await _sizeOf(d);
+    }
+    return total;
+  }
+
+  /// 只清缓存，返回释放的字节数；模型、历史与偏好不动。
+  static Future<int> clearCacheFiles() async {
+    var freed = 0;
+    for (final d in await _cacheTargets()) {
+      freed += await _purge(d);
+    }
+    return freed;
   }
 
   /// 删除全部数据，返回释放的字节数。

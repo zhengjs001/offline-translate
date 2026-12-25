@@ -47,6 +47,8 @@ const Map<String, String> kDictAr = <String, String>{
   'me.cache': 'مسح الذاكرة المؤقتة',
   'me.about': 'حول',
   'me.contact': 'اتصل بنا',
+  'me.sec.common': 'عام',
+  'me.sec.support': 'الدعم',
   'contact.title': 'اتصل بنا',
   'contact.desc': 'لأي أسئلة أو اقتراحات، تواصل معنا عبر ما يلي',
   'contact.email': 'البريد الإلكتروني',
@@ -404,5 +406,6 @@ const Map<String, String> kDictAr = <String, String>{
   'bt.myDevice': 'REDMI K80 الخاص بي',
   'home.online': 'متصل',
   'home.addDevice': 'إضافة جهاز',
+  'home.offTitle': 'الأجهزة',
   'voice.speak': 'جارٍ التشغيل: {x}',
 };

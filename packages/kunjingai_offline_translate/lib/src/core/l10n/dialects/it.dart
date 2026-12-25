@@ -47,6 +47,8 @@ const Map<String, String> kDictIt = <String, String>{
   'me.cache': 'Svuota cache',
   'me.about': 'Info',
   'me.contact': 'Contattaci',
+  'me.sec.common': 'Generale',
+  'me.sec.support': 'Supporto',
   'contact.title': 'Contattaci',
   'contact.desc': 'Per domande o suggerimenti, contattaci:',
   'contact.email': 'Email',
@@ -404,5 +406,6 @@ const Map<String, String> kDictIt = <String, String>{
   'bt.myDevice': 'REDMI K80 di Mimi',
   'home.online': 'Online',
   'home.addDevice': 'Aggiungi dispositivo',
+  'home.offTitle': 'Dispositivi',
   'voice.speak': 'Ascolto: {x}',
 };

@@ -47,6 +47,8 @@ const Map<String, String> kDictDe = <String, String>{
   'me.cache': 'Cache leeren',
   'me.about': 'Über',
   'me.contact': 'Kontakt',
+  'me.sec.common': 'Allgemein',
+  'me.sec.support': 'Support',
   'contact.title': 'Kontakt',
   'contact.desc': 'Fragen oder Vorschläge? Kontaktieren Sie uns unten.',
   'contact.email': 'E-Mail',
@@ -404,5 +406,6 @@ const Map<String, String> kDictDe = <String, String>{
   'bt.myDevice': 'Mimis REDMI K80',
   'home.online': 'Online',
   'home.addDevice': 'Gerät hinzufügen',
+  'home.offTitle': 'Geräte',
   'voice.speak': 'Wiedergabe: {x}',
 };

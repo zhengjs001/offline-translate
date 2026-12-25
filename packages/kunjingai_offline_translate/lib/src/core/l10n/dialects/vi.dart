@@ -47,6 +47,8 @@ const Map<String, String> kDictVi = <String, String>{
   'me.cache': 'Xóa bộ nhớ đệm',
   'me.about': 'Giới thiệu',
   'me.contact': 'Liên hệ',
+  'me.sec.common': 'Chung',
+  'me.sec.support': 'Hỗ trợ',
   'contact.title': 'Liên hệ với chúng tôi',
   'contact.desc': 'Nếu có câu hỏi hoặc góp ý, vui lòng liên hệ theo cách dưới đây',
   'contact.email': 'Email',
@@ -404,5 +406,6 @@ const Map<String, String> kDictVi = <String, String>{
   'bt.myDevice': 'REDMI K80 của Mimi',
   'home.online': 'Trực tuyến',
   'home.addDevice': 'Thêm thiết bị',
+  'home.offTitle': 'Thiết bị',
   'voice.speak': 'Đọc: {x}',
 };

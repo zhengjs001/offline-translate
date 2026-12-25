@@ -47,6 +47,8 @@ const Map<String, String> kDictZhHant = <String, String>{
   'me.cache': '清除快取',
   'me.about': '關於',
   'me.contact': '聯絡我們',
+  'me.sec.common': '通用',
+  'me.sec.support': '服務與支援',
   'contact.title': '聯絡我們',
   'contact.desc': '如有問題或建議，歡迎透過以下方式聯絡我們',
   'contact.email': '電子郵件',
@@ -404,5 +406,6 @@ const Map<String, String> kDictZhHant = <String, String>{
   'bt.myDevice': '米米的 REDMI K80',
   'home.online': '線上',
   'home.addDevice': '新增裝置',
+  'home.offTitle': '設備',
   'voice.speak': '播報：{x}',
 };

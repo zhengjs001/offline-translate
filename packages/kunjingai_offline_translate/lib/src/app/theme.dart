@@ -1,10 +1,19 @@
 import 'package:flutter/material.dart';
 
-/// 浅 / 深主题定义（03 §13.7）。
-/// 默认浅色，主色 #2AA88F；深色主色 #3ED3B0。
+/// 宿主的 Material 主题（12-25 改版后对齐原型：浅色白底 + 黑主色 #242424，
+/// 深色 #161618 + 浅主色 #F1F0F5）。
+///
+/// 只负责 Material 基础面（scaffold 底色、输入框/弹窗的默认配色）；
+/// SDK 页面内部颜色仍由 `Tokens.of(context)` 从宿主注入的
+/// `BrandPalette`（`KunjingAiTheme.config`）里取，两者在这里保持同一套值。
 class AppTheme {
-  static const Color lightPrimary = Color(0xFF2AA88F);
-  static const Color darkPrimary = Color(0xFF3ED3B0);
+  /// 原型浅色：--accent #242424，--bg #ffffff。
+  static const Color lightPrimary = Color(0xFF242424);
+  static const Color lightBg = Color(0xFFFFFFFF);
+
+  /// 原型深色：--accent #f1f0f5，--bg #161618。
+  static const Color darkPrimary = Color(0xFFF1F0F5);
+  static const Color darkBg = Color(0xFF161618);
 
   static ThemeData get light => ThemeData(
         useMaterial3: true,
@@ -12,7 +21,7 @@ class AppTheme {
           seedColor: lightPrimary,
           brightness: Brightness.light,
         ),
-        scaffoldBackgroundColor: const Color(0xFFF5F6F8),
+        scaffoldBackgroundColor: lightBg,
       );
 
   static ThemeData get dark => ThemeData(
@@ -21,6 +30,6 @@ class AppTheme {
           seedColor: darkPrimary,
           brightness: Brightness.dark,
         ),
-        scaffoldBackgroundColor: const Color(0xFF0B0C0E),
+        scaffoldBackgroundColor: darkBg,
       );
 }
