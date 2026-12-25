@@ -5,10 +5,11 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:offline_translate/app/app.dart';
 import 'package:kunjingai_offline_translate/src/app/routes.dart';
 import 'package:kunjingai_offline_translate/src/core/app_state.dart';
+import 'package:kunjingai_offline_translate/src/features/history/history_page.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_dialogs.dart';
 import 'package:kunjingai_offline_translate/src/features/shared/proto_icon.dart';
 
-/// 历史记录删除：左滑单删、长按多选批量删、详情页不再提供删除。
+/// 翻译记录删除：左滑单删、长按多选批量删、详情页不再提供删除。
 void main() {
   HistoryEntry entry(String key, {String? imagePath, String? renderedPath}) {
     return HistoryEntry(
@@ -171,7 +172,27 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('记录详情'), findsNothing, reason: '展开状态点卡片应先收回');
       expect(swipeDelete, findsNothing);
-      expect(find.text('历史记录'), findsWidgets);
+      expect(find.text('翻译记录'), findsWidgets);
+    });
+
+    testWidgets('删除胶囊展开时右滑只收卡片、不返回上一页', (tester) async {
+      final state = AppState()..prepareReady();
+      state.addHistory(entry('right-a'));
+      state.addHistory(entry('right-b'));
+      await pumpApp(tester, state);
+      await pushNamed(tester, AppRoutes.history);
+      expect(find.byType(HistoryPage), findsOneWidget);
+
+      await tester.drag(find.text('文字翻译').first, const Offset(-120, 0));
+      await tester.pumpAndSettle();
+      expect(swipeDelete, findsOneWidget, reason: '左滑后应露出删除按钮');
+
+      // 从左往右滑：本意是把卡片推回、收起删除胶囊，不能被外层右滑返回抢走。
+      await tester.drag(find.text('文字翻译').first, const Offset(120, 0));
+      await tester.pumpAndSettle();
+      expect(find.byType(HistoryPage), findsOneWidget, reason: '页面应仍在翻译记录，而不是返回上一页');
+      expect(find.text('记录详情'), findsNothing);
+      expect(swipeDelete, findsNothing, reason: '右滑应把卡片推回原位、收起删除胶囊');
     });
   });
 
@@ -211,7 +232,7 @@ void main() {
       await tester.tap(find.text('完成'));
       await tester.pumpAndSettle();
       expect(find.text('完成'), findsNothing);
-      expect(find.text('历史记录'), findsWidgets);
+      expect(find.text('翻译记录'), findsWidgets);
       expect(state.history.length, 2);
     });
 
@@ -249,7 +270,7 @@ void main() {
       expect(state.history, isEmpty);
       expect(find.text('暂无翻译记录'), findsOneWidget);
       expect(find.text('全选'), findsNothing, reason: '删完自动退出多选');
-      expect(find.text('历史记录'), findsWidgets);
+      expect(find.text('翻译记录'), findsWidgets);
     });
 
     testWidgets('多选模式下左滑禁用、系统返回先退出多选', (tester) async {
@@ -271,7 +292,7 @@ void main() {
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       expect(find.text('全选'), findsNothing);
-      expect(find.text('历史记录'), findsWidgets);
+      expect(find.text('翻译记录'), findsWidgets);
       expect(state.history.length, 2);
     });
   });

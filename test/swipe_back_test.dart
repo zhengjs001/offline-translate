@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kunjingai_offline_translate/src/api/kunjingai_config.dart';
@@ -106,5 +107,44 @@ void main() {
     await swipe(tester, const Offset(20, 300), const Offset(180, 300));
     expect(find.text('首页'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  Widget guarded(ValueListenable<bool> suppress) => ProtoBackground(
+        suppressBackSwipe: suppress,
+        child: Scaffold(
+          body: Center(child: Text('二级页', textDirection: TextDirection.ltr)),
+        ),
+      );
+
+  testWidgets('suppressBackSwipe=true 时右滑不返回，解除后恢复', (tester) async {
+    final suppress = ValueNotifier<bool>(true);
+    addTearDown(suppress.dispose);
+    await openSecondPage(tester, second: guarded(suppress));
+
+    await swipe(tester, const Offset(20, 300), const Offset(180, 300));
+    expect(find.text('二级页'), findsOneWidget, reason: '抑制期间右滑不该返回上一页');
+
+    suppress.value = false;
+    await tester.pump();
+    await swipe(tester, const Offset(20, 300), const Offset(180, 300));
+    expect(find.text('二级页'), findsNothing, reason: '解除抑制后右滑应恢复正常返回');
+  });
+
+  testWidgets('按下后才进入抑制态：拖动中同样放弃返回', (tester) async {
+    final suppress = ValueNotifier<bool>(false);
+    addTearDown(suppress.dispose);
+    await openSecondPage(tester, second: guarded(suppress));
+
+    final gesture = await tester.startGesture(const Offset(20, 300));
+    await gesture.moveTo(const Offset(60, 300));
+    await tester.pump();
+    // 模拟：按下之后卡片才左滑展开，删除胶囊出现。
+    suppress.value = true;
+    await tester.pump();
+    await gesture.moveTo(const Offset(200, 300));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+    expect(find.text('二级页'), findsOneWidget, reason: '_onMove 也要复查抑制开关，不能只在 _onDown 查');
   });
 }

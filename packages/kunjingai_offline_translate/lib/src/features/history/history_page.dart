@@ -126,12 +126,29 @@ class _HistoryPageState extends State<HistoryPage> {
   /// 左滑展开的那一条（同一时间只允许一张展开）。
   String? _openKey;
 
+  /// 删除胶囊展开期间（[_openKey] 非空）暂停整页右滑返回：
+  /// 这时的右滑只用来把卡片推回原位、收起删除按钮，不该返回上一页。
+  final ValueNotifier<bool> _swipeBackSuppressed = ValueNotifier(false);
+
   /// 多选模式与已选中的记录 key。
   bool _selecting = false;
   final Set<String> _selected = {};
 
+  @override
+  void dispose() {
+    _swipeBackSuppressed.dispose();
+    super.dispose();
+  }
+
+  /// 把「是否有卡片左滑展开」同步给外层右滑返回手势。所有改 [_openKey] 的地方
+  /// 都要调用它；收起手势结束（onOpenChanged(false)）才放开，拖拽过程中保持抑制。
+  void _syncSwipeBackGuard() => _swipeBackSuppressed.value = _openKey != null;
+
   void _closeSwipe() {
-    if (_openKey != null) setState(() => _openKey = null);
+    if (_openKey != null) {
+      setState(() => _openKey = null);
+      _syncSwipeBackGuard();
+    }
   }
 
   void _enterSelect(HistoryEntry e) {
@@ -142,6 +159,7 @@ class _HistoryPageState extends State<HistoryPage> {
         ..clear()
         ..add(e.key);
     });
+    _syncSwipeBackGuard();
   }
 
   void _exitSelect() {
@@ -179,7 +197,10 @@ class _HistoryPageState extends State<HistoryPage> {
     if (!mounted) return;
     if (!ok) {
       // 取消：留在多选模式（若来自左滑则把卡片收回）。
-      if (!_selecting) setState(() => _openKey = null);
+      if (!_selecting) {
+        setState(() => _openKey = null);
+        _syncSwipeBackGuard();
+      }
       return;
     }
     for (final k in keys) {
@@ -191,6 +212,7 @@ class _HistoryPageState extends State<HistoryPage> {
       _selecting = false;
       _selected.clear();
     });
+    _syncSwipeBackGuard();
   }
 
   @override
@@ -230,7 +252,9 @@ class _HistoryPageState extends State<HistoryPage> {
           final selectedCount = selectedKeys.length;
           final allSelected = rows.isNotEmpty && selectedCount == rows.length;
 
-          final Widget body = ProtoBackground(child: Scaffold(
+          final Widget body = ProtoBackground(
+            suppressBackSwipe: _swipeBackSuppressed,
+            child: Scaffold(
             // ProtoTopNav 自带 52px 顶部 padding（原型 .topnav），不能再叠 SafeArea 状态栏高度。
             body: SafeArea(
               top: false,
@@ -291,6 +315,7 @@ class _HistoryPageState extends State<HistoryPage> {
                                     } else if (_openKey == entry.key) {
                                       setState(() => _openKey = null);
                                     }
+                                    _syncSwipeBackGuard();
                                   },
                                   onDeleteTap: () => _confirmDelete({entry.key}),
                                   onTap: () {

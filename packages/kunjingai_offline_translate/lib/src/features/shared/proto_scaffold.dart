@@ -1,5 +1,6 @@
 import 'dart:ui' show PointerDeviceKind;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 
@@ -199,7 +200,12 @@ class ProtoBackSwipe extends StatelessWidget {
   /// 横向位移需明显大于纵向位移，避免竖向滚动误触。
   static const double minHorizontalRatio = 1.2;
 
-  const ProtoBackSwipe({super.key, required this.child, this.edgeOverlay = false});
+  const ProtoBackSwipe({
+    super.key,
+    required this.child,
+    this.edgeOverlay = false,
+    this.suppressBackSwipe,
+  });
 
   final Widget child;
 
@@ -207,20 +213,35 @@ class ProtoBackSwipe extends StatelessWidget {
   /// 打开此项在左缘叠一条透明手势带，保证从左侧右滑仍能触发返回。
   final bool edgeOverlay;
 
+  /// 调用方要求暂时禁用右滑返回时置 `true`（如翻译记录页删除胶囊展开期间，
+  /// 右滑只用于收起卡片、不该返回上一页）。`null` = 不启用，行为与原来一致。
+  final ValueListenable<bool>? suppressBackSwipe;
+
   @override
   Widget build(BuildContext context) {
-    if (!edgeOverlay) return _SwipeListener(child: child);
+    if (!edgeOverlay) {
+      return _SwipeListener(
+        suppressBackSwipe: suppressBackSwipe,
+        child: child,
+      );
+    }
     // 两条手势带各自持有独立指针状态，不能共用同一份 State，否则
     // 两个 translucent Listener 同时收到 down 时会把对方的 in-flight 手势作废。
     return Stack(
       children: [
-        _SwipeListener(child: child),
+        _SwipeListener(
+          suppressBackSwipe: suppressBackSwipe,
+          child: child,
+        ),
         Positioned(
           left: 0,
           top: 0,
           bottom: 0,
           width: 28,
-          child: _SwipeListener(child: const SizedBox.expand()),
+          child: _SwipeListener(
+            suppressBackSwipe: suppressBackSwipe,
+            child: const SizedBox.expand(),
+          ),
         ),
       ],
     );
@@ -228,8 +249,9 @@ class ProtoBackSwipe extends StatelessWidget {
 }
 
 class _SwipeListener extends StatefulWidget {
-  const _SwipeListener({required this.child});
+  const _SwipeListener({required this.child, this.suppressBackSwipe});
   final Widget child;
+  final ValueListenable<bool>? suppressBackSwipe;
 
   @override
   State<_SwipeListener> createState() => _SwipeListenerState();
@@ -239,6 +261,8 @@ class _SwipeListenerState extends State<_SwipeListener> {
   int? _pointer;
   Offset? _start;
   bool _cancelled = false;
+
+  bool get _suppressed => widget.suppressBackSwipe?.value ?? false;
 
   void _onDown(PointerDownEvent e) {
     // 多指 / 鼠标右键不参与；已有在途手势时直接作废，避免误判。
@@ -250,6 +274,8 @@ class _SwipeListenerState extends State<_SwipeListener> {
       _cancelled = true;
       return;
     }
+    // 调用方要求暂停右滑返回（删除胶囊展开中）：这次按下不作数。
+    if (_suppressed) return;
     _pointer = e.pointer;
     _start = e.localPosition;
     _cancelled = false;
@@ -258,6 +284,11 @@ class _SwipeListenerState extends State<_SwipeListener> {
   void _onMove(PointerMoveEvent e) {
     final start = _start;
     if (e.pointer != _pointer || start == null || _cancelled) return;
+    // 按下后才进入抑制态（卡片正在左滑展开 / 展开态切换）也要立刻放弃。
+    if (_suppressed) {
+      _reset();
+      return;
+    }
 
     final dx = e.localPosition.dx - start.dx;
     final dy = e.localPosition.dy - start.dy;
@@ -306,9 +337,13 @@ class _SwipeListenerState extends State<_SwipeListener> {
 ///
 /// 同时作为全站右滑返回手势的统一挂载点（见 [ProtoBackSwipe]）。
 class ProtoBackground extends StatelessWidget {
-  const ProtoBackground({super.key, required this.child});
+  const ProtoBackground({super.key, required this.child, this.suppressBackSwipe});
 
   final Widget child;
+
+  /// 透传给 [ProtoBackSwipe.suppressBackSwipe]：页面有子手势占着右滑时
+  /// （如翻译记录页删除胶囊展开），暂时禁用右滑返回。
+  final ValueListenable<bool>? suppressBackSwipe;
 
   @override
   Widget build(BuildContext context) {
@@ -323,6 +358,6 @@ class ProtoBackground extends StatelessWidget {
               child: child,
             ),
           );
-    return ProtoBackSwipe(child: body);
+    return ProtoBackSwipe(suppressBackSwipe: suppressBackSwipe, child: body);
   }
 }
