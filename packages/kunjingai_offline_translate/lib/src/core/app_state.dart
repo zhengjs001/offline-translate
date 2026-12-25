@@ -1774,7 +1774,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 删除一条历史记录，返回被删的那条（key 不存在时返回 null）。
+  /// 删除一条翻译记录，返回被删的那条（key 不存在时返回 null）。
   ///
   /// 幂等：重复点删除只会第一次生效，不会抛。选中态若正是这条，一并清空
   /// —— 否则详情页删完再读 [selectedHistory] 会拿到已删记录。

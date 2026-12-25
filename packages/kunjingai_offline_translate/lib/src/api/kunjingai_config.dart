@@ -245,6 +245,7 @@ class KunjingAiPalette {
     this.t3,
     this.primaryBg,
     this.primaryFg,
+    this.accentFg,
   });
 
   /// 主色。不传则走 `brand.accent` / SDK 默认主色。
@@ -315,12 +316,19 @@ class KunjingAiPalette {
   /// 弱化文字（占位符、未选中的图标）。
   final Color? t3;
 
-  /// 弹窗右侧主按钮（「保存」「去资源包」「删除」「知道了」等）与历史记录左滑删除胶囊的底色。
+  /// 弹窗右侧主按钮（「保存」「去资源包」「删除」「知道了」等）与翻译记录左滑删除胶囊的底色。
   /// 不传 = 沿用主色 accent。
   final Color? primaryBg;
 
   /// 弹窗右侧主按钮的文字色 + 历史左滑删除胶囊的垃圾桶图标色。不传 = 沿用 onAccent。
   final Color? primaryFg;
+
+  /// accent 底主按钮（面对面「点击翻译」、文字翻译「翻译」）的文字色。
+  ///
+  /// 与 [primaryFg] 分开：弹窗主按钮是 `primaryBg` 底（awei 为黑底黄字），
+  /// 而翻译主按钮是 `accent` 底（awei 为明黄底），两者前景不能共用。
+  /// 不传 = 按 `accent` 对比度自动选黑/白（明黄底自动黑字）。
+  final Color? accentFg;
 
   /// 一个字段都没给（等价于没配）。
   bool get isEmpty =>
@@ -344,7 +352,8 @@ class KunjingAiPalette {
       t2 == null &&
       t3 == null &&
       primaryBg == null &&
-      primaryFg == null;
+      primaryFg == null &&
+      accentFg == null;
 
   KunjingAiPalette copyWith({
     Color? accent,
@@ -368,6 +377,7 @@ class KunjingAiPalette {
     Color? t3,
     Color? primaryBg,
     Color? primaryFg,
+    Color? accentFg,
   }) {
     return KunjingAiPalette(
       accent: accent ?? this.accent,
@@ -391,6 +401,7 @@ class KunjingAiPalette {
       t3: t3 ?? this.t3,
       primaryBg: primaryBg ?? this.primaryBg,
       primaryFg: primaryFg ?? this.primaryFg,
+      accentFg: accentFg ?? this.accentFg,
     );
   }
 
@@ -417,7 +428,8 @@ class KunjingAiPalette {
       other.t2 == t2 &&
       other.t3 == t3 &&
       other.primaryBg == primaryBg &&
-      other.primaryFg == primaryFg;
+      other.primaryFg == primaryFg &&
+      other.accentFg == accentFg;
 
   @override
   int get hashCode => Object.hash(
@@ -439,7 +451,7 @@ class KunjingAiPalette {
       t1,
       t2,
       t3,
-      Object.hash(bg, primaryBg, primaryFg));
+      Object.hash(bg, primaryBg, primaryFg, accentFg));
 }
 
 /// 顶栏形态。

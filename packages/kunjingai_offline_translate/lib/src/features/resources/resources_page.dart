@@ -18,6 +18,13 @@ import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 import '../shared/proto_widgets.dart';
 
+/// 原型 --tile：浅色 #FFFFFF（panel），深色 rgba(255,255,255,.07) 叠在卡片 #2A2B30 上
+/// 得到 #393A3F —— 比卡片亮一档，格子与按钮才有层次（之前误用 panel2，与卡片同色）。
+Color _tileOf(BuildContext context, Palette p) =>
+    Theme.of(context).brightness == Brightness.dark
+        ? Color.alphaBlend(const Color(0x12FFFFFF), p.panel2)
+        : p.panel;
+
 /// 资源页：ASR / TTS / MT 三个整包卡片。
 /// 2026-12-10 起 MT 只剩 Qwen3-0.6B int4 一个引擎、一个整包，
 /// 不再有引擎选择器，也不再有 ML Kit 的「按语种下载」列表。
@@ -263,7 +270,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        SecHeader(title: context.t('res.asr')),
+                        SecHeader(title: context.t('res.asr'), showLine: false),
                         _fixedCard(p: p, id: 'asr', runsUiId: 'asr', meta: [
                           'res.asr.m1', 'res.asr.m2', 'res.asr.m3',
                         ]),
@@ -275,7 +282,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         // 这个 517 MB 的神经包在 iOS 上用不上 → 整张卡（含小节标题）不显示。
                         // 安卓照常显示、照常下载。
                         if (!_state.isIOS) ...[
-                          SecHeader(title: context.t('res.tts')),
+                          SecHeader(title: context.t('res.tts'), showLine: false),
                           // `runsUiId: 'tts'` —— 这张卡也要过整机内存门槛：
                           // 安卓 < 5 GB（index 的 `tts.all.minDeviceRamMb`）时下载按钮置灰。
                           // 不给下 517 MB 的包，比下完发现一句都念不出来好。
@@ -286,7 +293,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
                         ],
                         // 2026-12-10 起 MT 只剩 Qwen3-0.6B int4 单档：
                         // 不再有引擎选择器，也不再有 ML Kit 按语种下载列表。
-                        SecHeader(title: context.t('res.mt')),
+                        SecHeader(title: context.t('res.mt'), showLine: false),
                         _mtCard(p: p),
                         const SizedBox(height: 28),
                       ],
@@ -308,10 +315,9 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Widget _fixedCard({required Palette p, required String id, required List<String> meta, String? runsUiId}) {
     final blocked = runsUiId != null && !_state.canRun(runsUiId);
     return Container(
-      // 原型 .card：padding 14px 13px 13px、radius 17。原来沿用 16 全边 + 上下
-      // 各 12 额外间距，卡比原型高、左右更窄，真机对比能看出来。
-      padding: const EdgeInsets.fromLTRB(13, 14, 13, 13),
-      decoration: BoxDecoration(color: p.card, border: Border.all(color: p.line), borderRadius: BorderRadius.circular(17)),
+      // 原型 .phone #s-resources .card.flat：panel-2 底、无边框、radius 22、padding 16。
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: p.panel2, borderRadius: BorderRadius.circular(22)),
       child: Column(
         children: [
           Row(
@@ -322,7 +328,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
               ],
             ],
           ),
-          const SizedBox(height: 13), // 原型 .actions margin-top:13
+          const SizedBox(height: 14), // 原型 .pkg margin-top:14
           _pkgActions(p: p, id: id, blocked: blocked),
         ],
       ),
@@ -337,19 +343,17 @@ class _ResourcesPageState extends State<ResourcesPage> {
   /// 真机与原型对比时能看出来，故改成显式固定高。
   Widget _metaCell({required String b, required Palette p}) {
     return Container(
-      height: 56,
+      // 原型 .phone .pkg-cell：高 54、--tile 底、无边框、radius 13、14/w500/t1/0。
+      height: 54,
       padding: const EdgeInsets.symmetric(horizontal: 4),
       alignment: Alignment.center,
       decoration: BoxDecoration(
-        color: p.t3.withValues(alpha: 0.03),
-        border: Border.all(color: p.line),
-        borderRadius: BorderRadius.circular(11),
+        color: _tileOf(context, p),
+        borderRadius: BorderRadius.circular(13),
       ),
       child: Text(
         context.t(b),
-        // 原硬编码 #2b2f36 在追豆等深色皮肤下与卡片同色、完全看不见；
-        // 改走色板主文字 t1（浅色下仍是近黑，深色下自动变白）。
-        style: TextStyle(fontSize: 13.5, height: 1.4, fontWeight: FontWeight.w700, letterSpacing: 0.2, color: p.t1),
+        style: TextStyle(fontSize: 14, height: 1.4, fontWeight: FontWeight.w500, letterSpacing: 0, color: p.t1),
         textAlign: TextAlign.center,
         maxLines: 1,
         overflow: TextOverflow.ellipsis,
@@ -563,12 +567,11 @@ class _ResourcesPageState extends State<ResourcesPage> {
   Widget _mtCard({required Palette p}) {
     final blocked = !_state.canRun('mt1');
     return Container(
-      // 与 [_fixedCard] 同一套原型数值：padding 14/13/13、radius 17。
-      padding: const EdgeInsets.fromLTRB(13, 14, 13, 13),
+      // 与 [_fixedCard] 同一套原型数值：panel-2 底、无边框、radius 22、padding 16。
+      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: p.card,
-        border: Border.all(color: p.line),
-        borderRadius: BorderRadius.circular(17),
+        color: p.panel2,
+        borderRadius: BorderRadius.circular(22),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -580,7 +583,7 @@ class _ResourcesPageState extends State<ResourcesPage> {
             const SizedBox(width: 8),
             Expanded(child: _metaCell(b: 'mt2.m3b', p: p)),
           ]),
-          const SizedBox(height: 13), // 原型 .actions margin-top:13
+          const SizedBox(height: 14), // 原型 .pkg margin-top:14
           _pkgActions(p: p, id: 'mt1', blocked: blocked),
         ],
       ),
@@ -621,29 +624,28 @@ class _Btn extends StatelessWidget {
         onTap: enabled ? onTap : null,
         child: Container(
           padding: proto
-              ? const EdgeInsets.symmetric(horizontal: 14, vertical: 6)
+              ? const EdgeInsets.symmetric(horizontal: 16, vertical: 9)
               : const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
           decoration: BoxDecoration(
-            // 次按钮底色原来硬编码 #F7F8F9/#E2E5E9/#3A3F45（白底黑字），
-            // 追豆等深色皮肤下面片发白违和且不统一；统一走色板：
-            // panel2 填充 + line 描边 + t1 文字（awei 的 fill=#EDEDE3 也落在这里）。
-            color: primary ? p.accent : (proto ? p.panel2 : p.t3.withValues(alpha: 0.06)),
-            border: primary ? null : Border.all(color: p.line),
-            borderRadius: BorderRadius.circular(proto ? 8 : 10),
+            // 原型 .phone #s-resources .pkg-actions .btn.ghost：--tile 底、无边框、全圆胶囊。
+            // 非 proto 分支保留客户皮肤兼容（panel2 + line 描边）。
+            color: primary
+                ? p.accent
+                : (proto ? _tileOf(context, p) : p.t3.withValues(alpha: 0.06)),
+            border: primary || proto ? null : Border.all(color: p.line),
+            borderRadius: BorderRadius.circular(proto ? 999 : 10),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               if (icon != null) ...[ProtoIconWidget(icon!, size: 13, color: primary ? p.onAccent : p.t2), const SizedBox(width: 8)],
-              // 原型 .btn：`font-size:12px; color:#3a3f45`，**未设 font-weight**
-              // → 浏览器默认 400（普通）。此前写 w600 是对的旧视觉，与原型不符。
-              // 原型 .btn 的 letter-spacing 是 .02em = 12 × 0.02 = 0.24。
+              // 12-25 原型 .phone .btn.sm：14/w600/t1（主按钮 onAccent）、无字距。
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: proto ? FontWeight.w400 : FontWeight.w600,
-                  letterSpacing: 0.24,
+                  fontSize: proto ? 14 : 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: proto ? 0 : 0.24,
                   color: primary ? p.onAccent : p.t1,
                 ),
               ),

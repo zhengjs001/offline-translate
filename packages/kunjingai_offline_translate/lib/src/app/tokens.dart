@@ -113,6 +113,9 @@ class Palette {
   /// 覆盖（awei ai 弹窗统一黑底黄字）。
   final Color primaryBg, primaryFg;
 
+  /// 客户显式指定的 accent 底主按钮文字色；null = 按 [onAccent] 自动对比度选。
+  final Color? accentFgOverride;
+
   const Palette({
     required this.accent,
     required this.accentDeep,
@@ -133,6 +136,7 @@ class Palette {
     required this.t3,
     required this.primaryBg,
     required this.primaryFg,
+    this.accentFgOverride,
     Color? pillLine,
   }) : pillLine = pillLine ?? line;
 
@@ -165,6 +169,10 @@ class Palette {
       _contrast(accent, const Color(0xFFFFFFFF)) >= 2.8
           ? const Color(0xFFFFFFFF)
           : const Color(0xFF111111);
+
+  /// accent 底主按钮（面对面「点击翻译」、文字翻译「翻译」）的文字色。
+  /// 客户显式覆盖优先，否则按 accent 对比度自动选黑/白。
+  Color get accentFg => accentFgOverride ?? onAccent;
 
   /// WCAG 相对对比度（1~21）。
   static double _contrast(Color a, Color b) {
@@ -212,6 +220,7 @@ class Palette {
       t3: o.t3 ?? t3,
       primaryBg: o.primaryBg ?? primaryBg,
       primaryFg: o.primaryFg ?? primaryFg,
+      accentFgOverride: o.accentFg ?? accentFgOverride,
     );
   }
 
@@ -251,6 +260,8 @@ class Palette {
       primaryFg: (override?.primaryFg == null && primaryFg == onAccent)
           ? nextOnAccent
           : primaryFg,
+      // 显式 accentFg 原样保留；没显式给时 getter 自动按新 accent 重算。
+      accentFgOverride: accentFgOverride,
     );
   }
 

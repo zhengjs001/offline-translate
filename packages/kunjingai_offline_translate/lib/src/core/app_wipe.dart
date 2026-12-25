@@ -72,7 +72,7 @@ class AppWipe {
   /// 缓存目录：临时目录 + 缓存目录（ML Kit / TTS / 录音中间文件、下载分片）。
   ///
   /// Q3（12-25 改版）：「清理缓存」只清这两处 —— 模型（support/models）、
-  /// 历史记录与拍照原图（support）、偏好与协议同意状态都保留。
+  /// 翻译记录与拍照原图（support）、偏好与协议同意状态都保留。
   static Future<List<Directory>> _cacheTargets() async {
     final out = <Directory>[];
     final seen = <String>{};

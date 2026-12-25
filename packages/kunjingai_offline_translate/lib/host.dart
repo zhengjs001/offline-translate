@@ -72,7 +72,7 @@ export 'src/features/diag/self_check_page.dart' show SelfCheckPage;
 export 'src/core/app_wipe.dart';
 export 'src/core/app_links.dart';
 export 'src/features/shared/proto_icon.dart';
-export 'src/features/shared/proto_scaffold.dart' show ProtoTopNav;
+export 'src/features/shared/proto_scaffold.dart' show ProtoTopNav, ProtoBackSwipe;
 export 'src/features/shared/proto_widgets.dart' show SecHeader, showProtoToast;
 export 'src/features/shared/proto_dialogs.dart'
     show ProtoSheet, ProtoDialog, showGateDialog;

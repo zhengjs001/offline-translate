@@ -699,7 +699,7 @@ Future<bool?> showSaveConfirm(BuildContext context) {
   );
 }
 
-/// 删除历史记录的二次确认。
+/// 删除翻译记录的二次确认。
 ///
 /// 视觉与「是否保存记录？」「确定要离开吗？」等返回/离开弹窗完全一致：
 /// 同一套 [ProtoDialog]（标题 + 取消/主按钮 + 右上角 X），右侧按钮走

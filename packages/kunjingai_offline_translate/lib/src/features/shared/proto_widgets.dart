@@ -16,6 +16,15 @@ class SecHeader extends StatelessWidget {
   /// 原型 .sec 默认 margin:22px 2px 12px；局部覆写时传 0 / 其他值。
   final double? marginTop;
   final double? marginBottom;
+
+  /// 原型 .phone #s-resources .sec .line{display:none}：资源包管理页不画横线。
+  final bool showLine;
+
+  /// 原型 .phone .sec h2 默认 13/w600/t2/.03em；白噪音定时面板覆写为 14/w600/t1/0。
+  final Color? titleColor;
+  final double? titleSize;
+  final double titleLetterSpacing;
+
   const SecHeader({
     super.key,
     required this.title,
@@ -24,6 +33,10 @@ class SecHeader extends StatelessWidget {
     this.model,
     this.marginTop,
     this.marginBottom,
+    this.showLine = true,
+    this.titleColor,
+    this.titleSize,
+    this.titleLetterSpacing = 0.03,
   });
 
   @override
@@ -40,7 +53,15 @@ class SecHeader extends StatelessWidget {
         children: [
           // 原型 .sec h2 不参与压缩；可压缩的是中间横线 .line。
           // 之前 title 用 Flexible + ellipsis，ASR 型号更长时会把标题挤成「语音识别 ...」。
-          Text(title, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: p.t1)),
+          Text(
+            title,
+            style: TextStyle(
+              fontSize: titleSize ?? 13,
+              fontWeight: FontWeight.w600,
+              letterSpacing: titleLetterSpacing,
+              color: titleColor ?? p.t2,
+            ),
+          ),
           if (fixedTag != null) ...[
             const SizedBox(width: 6),
             _DashedTag(text: fixedTag!, color: p.t3),
@@ -57,8 +78,10 @@ class SecHeader extends StatelessWidget {
               child: Text(chipTag!, style: TextStyle(fontSize: 10, color: p.accent)),
             ),
           ],
-          const SizedBox(width: 6),
-          Expanded(child: Container(height: 1, color: p.line)),
+          if (showLine) ...[
+            const SizedBox(width: 6),
+            Expanded(child: Container(height: 1, color: p.line)),
+          ],
           if (model != null) ...[
             const SizedBox(width: 6),
             // 360dp 真机上 Android 中文字体比浏览器宽，收紧间距 + 8.5px

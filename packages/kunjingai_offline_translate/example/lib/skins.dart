@@ -126,8 +126,7 @@ const demoSkins = <DemoSkin>[
     dark: true,
   ),
   // 参考 awei ai 登录页稿配色：浅灰底、白卡片、浅黄灰填充的输入框/胶囊、明黄主按钮 + 黑字。
-  // 黄色很亮，`Palette.onAccent` 的对比度判据（白字 < 2.8）会自动选深字，
-  // 不用也不该另外写死「按钮文字颜色」。
+  // 翻译主按钮走 accentFg（awei 指定白字），弹窗主按钮走 primaryFg（黑底黄字）。
   DemoSkin(
     name: 'awei ai',
     note: '浅灰底 + 明黄按钮黑字，白卡片/输入框（参考登录页稿）',
@@ -158,15 +157,16 @@ const demoSkins = <DemoSkin>[
         t1: Color(0xFF1A1A1A), // 主文字：近黑
         t2: Color(0xFF6B6E76), // 次级文字
         t3: Color(0xFFA0A3AA), // 占位符
-        // 弹窗主按钮（右侧按钮）与历史记录左滑删除胶囊共用这一组色：
+        // 弹窗主按钮（右侧按钮）与翻译记录左滑删除胶囊共用这一组色：
         //   · 所有 ProtoDialog 弹窗的右侧主按钮（okText，全 App 弹窗）：
         //       「是否保存记录？」→保存、「确定要删除这条数据吗？」→删除、「全部下载完成」→知道了、
         //       「翻译模型未就绪」→去资源包、进页拦截弹窗→去资源包、「翻译模型已升级」→去下载、
         //       「相机权限未开启」→去设置、「需要下载语音包」→去下载
         //     （弹窗左侧次按钮 / 遮罩 / 右上角 X / 选项行不在这里）
-        //   · 历史记录列表左滑露出的删除胶囊（底色 primaryBg、垃圾桶图标 primaryFg）
+        //   · 翻译记录列表左滑露出的删除胶囊（底色 primaryBg、垃圾桶图标 primaryFg）
         primaryBg: Color(0xFF111111),
-        primaryFg: Color(0xFFFFF100),
+        primaryFg: Color(0xFFFFF100), // 仅弹窗主按钮 / 翻译记录左滑删除胶囊（黑底黄字）
+        accentFg: Color(0xFFFFFFFF), // 翻译主按钮（面对面「点击翻译」、文字翻译「翻译」）：按客户要求用白字
       ),
       // 关掉「常规 1px 描边」总开关（awei 稿是白卡片 + 浅灰底，无边框）。
       // 不只面对面两枚大按钮：还包括录音浮层卡片、对话气泡、语种栏两枚语种胶囊
@@ -215,7 +215,8 @@ const demoSkins = <DemoSkin>[
         primaryBg: Color(0xFF66D4AF), // 弹窗主按钮 + 历史左滑删除胶囊：薄荷绿底
         // 薄荷绿上的白字对比度约 1.8（< 2.8，不达标）→ 用深字（与追豆同一判据）；
         // 稿里的白色播放三角是听译录音条写死的白色图标，不走 onAccent。
-        primaryFg: Color(0xFFFFFFFF), // 主色底文字用白色（面对面「点击翻译」），minimal 弹窗按钮走 accent 不受影响
+        primaryFg: Color(0xFFFFFFFF), // 弹窗主按钮 / 历史左滑删除胶囊：薄荷绿底白字
+        accentFg: Color(0xFFFFFFFF), // 翻译主按钮（面对面「点击翻译」、文字翻译「翻译」）：薄荷绿底白字
       ),
       // 顶栏用 minimal：透明底 + 细箭头（稿子顶栏就是叠在墨绿渐变上的）
       chrome: KunjingAiChrome(topNav: KunjingAiTopNav.minimal),

@@ -33,7 +33,7 @@ class AppRoutes {
 /// 同一条路由，避免 MaterialPageRoute 在 Android 上默认的转场把平级切换
 /// 看起来像进入下一级页面。
 ///
-/// 二/三级页面（同传听译 / 面对面 / 文字 / 拍照 / 资源包 / 历史记录 / 记录详情）
+/// 二/三级页面（同传听译 / 面对面 / 文字 / 拍照 / 资源包 / 翻译记录 / 记录详情）
 /// 已改用 [SlidePageRoute]：新页从右往左进、返回时从左往右退（iOS push 手感）。
 class InstantPageRoute<T> extends PageRouteBuilder<T> {
   InstantPageRoute({required Widget page, super.settings})

@@ -75,7 +75,8 @@ class ProtoTopNav extends StatelessWidget {
       }
     }
 
-    // minimal 只留一根细箭头；normal 是原型那颗 32×32 的方块。
+    // minimal 只留一根细箭头；normal 对齐原型 .phone .topnav .back：
+    // 40×40 透明圆形（无底色/无描边）+ 24px 返回箭头，视觉不画圆圈。
     final backVisual = GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: handleBack,
@@ -85,27 +86,22 @@ class ProtoTopNav extends StatelessWidget {
               height: 32,
               child: ProtoIconWidget('back', size: 18, color: p.t2),
             )
-          : Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                // 12-25 Q6：结构样式全局统一 —— 圆形、panel-2 底、无描边（原型 .topnav .back）
-                color: p.panel2,
-                shape: BoxShape.circle,
-              ),
-              child: ProtoIconWidget('back', size: 18, color: p.t1),
+          : SizedBox(
+              width: 40,
+              height: 40,
+              child: Center(child: ProtoIconWidget('back', size: 24, color: p.t1)),
             ),
     );
 
     return Container(
+      // 原型 .phone .topnav{border-bottom:0} —— 全页顶栏下沿都没有分隔线。
       decoration: minimal
           ? const BoxDecoration(color: Colors.transparent)
-          : BoxDecoration(color: p.panel, border: Border(bottom: BorderSide(color: p.line))),
+          : BoxDecoration(color: p.panel),
       child: Stack(
         children: [
-          // 返回键的 48×48 触控热区：左/上各向外扩 8，仍落在顶栏自己的留白内，
-          // 不挡标题（标题从 x=58 起，热区到 x=56 为止），也不改视觉尺寸。
-          // 放在视觉内容下层：点箭头本身由方块承接，点外侧留白才落到这层。
+          // 返回键的 48×48 触控热区：左/上各向外扩 8，仍落在顶栏自己的留白内。
+          // 放在视觉内容下层：点箭头本身由 backVisual 承接，点外侧留白才落到这层。
           Positioned(
             left: Tokens.topnavPadH - 8,
             top: padTop - 8,
@@ -124,35 +120,61 @@ class ProtoTopNav extends StatelessWidget {
               right: Tokens.topnavPadH,
               bottom: Tokens.topnavPadBottom,
             ),
-            child: Row(
-              children: [
-                // 视觉仍是 32×32，外侧 16px 留白不参与这部分命中；
-                // 同层 Positioned 的 48×48 透明层会把热区补到留白里。
-                backVisual,
-                const SizedBox(width: 10),
-                Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
-                // 无条件 Spacer：没有右侧内容时它只占住剩余宽度的空白，
-                // 视觉与原来自动靠左一致；有内容时才把内容顶到右端。
-                const Spacer(),
-                if (showConnBadge) ...[
-                  ProtoIconWidget('bluetooth', size: 16, color: p.t3),
-                  const SizedBox(width: 6),
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      // 12-25 P4：颜色走色板（原型 .phone .dot-on{background:var(--accent)}），
-                      // 不再写死绿色 Tokens.ok，宿主换黑白色板时绿点不再扎眼。
-                      color: connected ? p.accent : const Color(0xFF8B9099),
-                    ),
+            child: minimal
+                ? Row(
+                    children: [
+                      backVisual,
+                      const SizedBox(width: 10),
+                      Text(title, style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600, color: p.t1)),
+                      const Spacer(),
+                      ?trailing,
+                    ],
+                  )
+                : Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      // 原型 .phone .topnav{justify-content:center}：标题 18 w700 居中。
+                      Center(
+                        child: Text(
+                          title,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700, color: p.t1),
+                        ),
+                      ),
+                      Positioned(
+                        left: 0,
+                        bottom: 0,
+                        child: backVisual,
+                      ),
+                      if (showConnBadge)
+                        Positioned(
+                          right: -2,
+                          bottom: 8,
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              ProtoIconWidget('bluetooth', size: 16, color: p.t3),
+                              const SizedBox(width: 6),
+                              Container(
+                                width: 7,
+                                height: 7,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  // 原型 .phone .dot-on{background:var(--accent)}
+                                  color: connected ? p.accent : const Color(0xFF8B9099),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                connected ? context.t('conn.on') : context.t('conn.off'),
+                                style: TextStyle(fontSize: 12, color: p.t2),
+                              ),
+                            ],
+                          ),
+                        ),
+                      if (trailing != null) Positioned(right: 0, bottom: 0, child: trailing!),
+                    ],
                   ),
-                  const SizedBox(width: 6),
-                  Text(connected ? context.t('conn.on') : context.t('conn.off'), style: TextStyle(fontSize: 11, color: connected ? p.t2 : p.t3)),
-                ],
-                ?trailing,
-              ],
-            ),
           ),
         ],
       ),
@@ -170,22 +192,50 @@ class ProtoTopNav extends StatelessWidget {
 ///   * 根页面（栈里没有上一页）`maybePop` 自然返回 false，不会误跳或崩。
 ///
 /// 触发后由 [SlidePageRoute] 的反向转场把页面从左往右滑出，手势方向与动画一致。
-class ProtoBackSwipe extends StatefulWidget {
+class ProtoBackSwipe extends StatelessWidget {
   /// 触发返回所需的最小右滑距离（逻辑像素）。
   static const double minDistance = 64;
 
   /// 横向位移需明显大于纵向位移，避免竖向滚动误触。
   static const double minHorizontalRatio = 1.2;
 
-  const ProtoBackSwipe({super.key, required this.child});
+  const ProtoBackSwipe({super.key, required this.child, this.edgeOverlay = false});
 
   final Widget child;
 
+  /// 页面内含原生 View（如 WebView 协议页）时原生层会吃掉触摸事件，
+  /// 打开此项在左缘叠一条透明手势带，保证从左侧右滑仍能触发返回。
+  final bool edgeOverlay;
+
   @override
-  State<ProtoBackSwipe> createState() => _ProtoBackSwipeState();
+  Widget build(BuildContext context) {
+    if (!edgeOverlay) return _SwipeListener(child: child);
+    // 两条手势带各自持有独立指针状态，不能共用同一份 State，否则
+    // 两个 translucent Listener 同时收到 down 时会把对方的 in-flight 手势作废。
+    return Stack(
+      children: [
+        _SwipeListener(child: child),
+        Positioned(
+          left: 0,
+          top: 0,
+          bottom: 0,
+          width: 28,
+          child: _SwipeListener(child: const SizedBox.expand()),
+        ),
+      ],
+    );
+  }
 }
 
-class _ProtoBackSwipeState extends State<ProtoBackSwipe> {
+class _SwipeListener extends StatefulWidget {
+  const _SwipeListener({required this.child});
+  final Widget child;
+
+  @override
+  State<_SwipeListener> createState() => _SwipeListenerState();
+}
+
+class _SwipeListenerState extends State<_SwipeListener> {
   int? _pointer;
   Offset? _start;
   bool _cancelled = false;

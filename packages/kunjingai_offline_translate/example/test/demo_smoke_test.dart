@@ -34,7 +34,7 @@ void main() {
     await tester.pumpWidget(const DemoApp());
     await tester.pumpAndSettle();
 
-    for (final label in ['同传听译', '面对面', '文字翻译', '拍照翻译', '资源包', '历史记录']) {
+    for (final label in ['同传听译', '面对面', '文字翻译', '拍照翻译', '资源包', '翻译记录']) {
       expect(find.text(label), findsOneWidget, reason: '$label 不在宫格里');
     }
   });

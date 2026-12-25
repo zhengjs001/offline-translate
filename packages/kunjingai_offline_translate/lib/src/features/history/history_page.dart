@@ -13,7 +13,7 @@ import '../shared/proto_dialogs.dart';
 import '../shared/proto_icon.dart';
 import '../shared/proto_scaffold.dart';
 
-/// 高保真原型 s-history：历史记录列表。
+/// 高保真原型 s-history：翻译记录列表。
 ///
 /// 默认主题用「白卡片 + 浅灰底」的分层卡片模式（参考图 2）：
 /// 每张卡片自上而下是标题/时间、语种对、摘要原文、分隔线、图标 + 句数。
@@ -647,7 +647,7 @@ class _SelectDeleteBar extends StatelessWidget {
   }
 }
 
-/// 历史记录卡片（图 2）：白底圆角卡 + 轻阴影，无描边。
+/// 翻译记录卡片（图 2）：白底圆角卡 + 轻阴影，无描边。
 class _RecordCard extends StatelessWidget {
   /// (记录本体, 图标, 标题, 语种对, 摘要, 时间, 句数)
   final ({

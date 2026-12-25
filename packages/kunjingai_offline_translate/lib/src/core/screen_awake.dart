@@ -17,7 +17,7 @@ import '../api/kunjingai_platform.dart';
 ///
 /// **必须引用计数，不能直接 toggle**：页面栈切换时 `initState` 与 `dispose`
 /// 的先后**没有保证**（新页 initState 可能早于旧页 dispose）。直接关就会互相
-/// 覆盖——从听译页点进历史记录，两个回调一前一后，最终亮不亮取决于谁后跑，
+/// 覆盖——从听译页点进翻译记录，两个回调一前一后，最终亮不亮取决于谁后跑，
 /// 用户看到的是「有时候亮有时候不亮」，而且没法复现。
 ///
 /// 失败一律静默：拿不到通道（web / 桌面 / 宿主没注册）最多是不常亮，
@@ -80,7 +80,7 @@ class ScreenAwake {
   }
 }
 
-/// 给**无状态页面**用的常亮壳（历史记录页是 StatelessWidget）。
+/// 给**无状态页面**用的常亮壳（翻译记录页是 StatelessWidget）。
 ///
 /// 有状态页面直接在 `initState` / `dispose` 里调 [ScreenAwake.hold] /
 /// [ScreenAwake.release] 就行；这个壳只是把同样两行包成一个 widget，
