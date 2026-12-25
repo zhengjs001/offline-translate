@@ -1,3 +1,6 @@
+import 'dart:ui' show PointerDeviceKind;
+
+import 'package:flutter/gestures.dart' show kPrimaryButton;
 import 'package:flutter/material.dart';
 
 import '../../api/kunjingai_config.dart';
@@ -86,14 +89,11 @@ class ProtoTopNav extends StatelessWidget {
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                // 原型 L122：background:rgba(255,255,255,.05)
-                color: Tokens.white05,
-                border: KunjingAiTheme.config.value.hairlineBorder
-                    ? Border.all(color: p.line)
-                    : null,
-                borderRadius: BorderRadius.circular(10),
+                // 12-25 Q6：结构样式全局统一 —— 圆形、panel-2 底、无描边（原型 .topnav .back）
+                color: p.panel2,
+                shape: BoxShape.circle,
               ),
-              child: ProtoIconWidget('back', size: 18, color: p.t2),
+              child: ProtoIconWidget('back', size: 18, color: p.t1),
             ),
     );
 
@@ -142,10 +142,9 @@ class ProtoTopNav extends StatelessWidget {
                     height: 7,
                     decoration: BoxDecoration(
                       shape: BoxShape.circle,
-                      // 原型 `.dot-off{background:#8B9099}` 是**写死的字面色**，不是
-                      // `var(--t2)` —— 浅色主题下它也保持这个灰（核对过高保真原型 L319）。
-                      // 所以这里跟主题无关，客户的色板也不该改它。
-                      color: connected ? Tokens.ok : const Color(0xFF8B9099),
+                      // 12-25 P4：颜色走色板（原型 .phone .dot-on{background:var(--accent)}），
+                      // 不再写死绿色 Tokens.ok，宿主换黑白色板时绿点不再扎眼。
+                      color: connected ? p.accent : const Color(0xFF8B9099),
                     ),
                   ),
                   const SizedBox(width: 6),
@@ -161,12 +160,101 @@ class ProtoTopNav extends StatelessWidget {
   }
 }
 
+/// 右滑返回手势：SDK 所有页面统一挂在 [ProtoBackground] 上。
+///
+/// 为什么用 [Listener] 原始指针事件而不是 [GestureDetector]：
+///   * **不参与手势竞技场**，不会抢走历史卡片左滑删除、文本选择等子控件手势；
+///   * 只在「明确向右、横向位移占优、超过阈值」时触发一次 [Navigator.maybePop]；
+///   * 走 `maybePop` 而不是 `pop`，因此各页 `PopScope` 的离开前收尾（停麦克风 /
+///     停播报 / 放相机 / 未保存确认 / 历史多选态退出）与顶栏返回完全一致；
+///   * 根页面（栈里没有上一页）`maybePop` 自然返回 false，不会误跳或崩。
+///
+/// 触发后由 [SlidePageRoute] 的反向转场把页面从左往右滑出，手势方向与动画一致。
+class ProtoBackSwipe extends StatefulWidget {
+  /// 触发返回所需的最小右滑距离（逻辑像素）。
+  static const double minDistance = 64;
+
+  /// 横向位移需明显大于纵向位移，避免竖向滚动误触。
+  static const double minHorizontalRatio = 1.2;
+
+  const ProtoBackSwipe({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<ProtoBackSwipe> createState() => _ProtoBackSwipeState();
+}
+
+class _ProtoBackSwipeState extends State<ProtoBackSwipe> {
+  int? _pointer;
+  Offset? _start;
+  bool _cancelled = false;
+
+  void _onDown(PointerDownEvent e) {
+    // 多指 / 鼠标右键不参与；已有在途手势时直接作废，避免误判。
+    if (e.kind == PointerDeviceKind.mouse && e.buttons != kPrimaryButton) {
+      _cancelled = true;
+      return;
+    }
+    if (_pointer != null) {
+      _cancelled = true;
+      return;
+    }
+    _pointer = e.pointer;
+    _start = e.localPosition;
+    _cancelled = false;
+  }
+
+  void _onMove(PointerMoveEvent e) {
+    final start = _start;
+    if (e.pointer != _pointer || start == null || _cancelled) return;
+
+    final dx = e.localPosition.dx - start.dx;
+    final dy = e.localPosition.dy - start.dy;
+    // 左滑交给子控件（历史左滑删除等）；竖向滚动直接放弃本次手势。
+    if (dx < -16 || (dy.abs() > 24 && dy.abs() > dx)) {
+      _reset();
+      return;
+    }
+    if (dx >= ProtoBackSwipe.minDistance &&
+        dx > dy.abs() * ProtoBackSwipe.minHorizontalRatio) {
+      _reset();
+      Navigator.maybePop(context);
+    }
+  }
+
+  void _onEnd(PointerEvent e) {
+    if (e.pointer == _pointer) _reset();
+  }
+
+  void _reset() {
+    _pointer = null;
+    _start = null;
+    _cancelled = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      // translucent：连 Scaffold 透明背景区也能收到指针，且不阻挡子控件命中。
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onDown,
+      onPointerMove: _onMove,
+      onPointerUp: _onEnd,
+      onPointerCancel: _onEnd,
+      child: widget.child,
+    );
+  }
+}
+
 /// 页面背景：客户配了 `KunjingAiPalette.bgGradient` 时，在页面底下铺一整屏
 /// 顶 → 底渐变；没配就原样返回（Scaffold 照旧吃宿主背景色）。
 ///
 /// 为什么用 `DecoratedBox` 包 Scaffold 而不是给 Scaffold 设 backgroundColor：
 /// Scaffold 只吃纯色，渐变只能画在它下面；这里把内层 Scaffold 的背景临时置透明，
 /// 渐变才透得出来。没配渐变时整棵树与原来完全一样（golden 零像素变化）。
+///
+/// 同时作为全站右滑返回手势的统一挂载点（见 [ProtoBackSwipe]）。
 class ProtoBackground extends StatelessWidget {
   const ProtoBackground({super.key, required this.child});
 
@@ -176,13 +264,15 @@ class ProtoBackground extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Tokens.of(context);
     final gradient = p.bgLinearGradient;
-    if (gradient == null) return child;
-    return DecoratedBox(
-      decoration: BoxDecoration(color: p.bg, gradient: gradient),
-      child: Theme(
-        data: Theme.of(context).copyWith(scaffoldBackgroundColor: Colors.transparent),
-        child: child,
-      ),
-    );
+    final Widget body = gradient == null
+        ? child
+        : DecoratedBox(
+            decoration: BoxDecoration(color: p.bg, gradient: gradient),
+            child: Theme(
+              data: Theme.of(context).copyWith(scaffoldBackgroundColor: Colors.transparent),
+              child: child,
+            ),
+          );
+    return ProtoBackSwipe(child: body);
   }
 }
